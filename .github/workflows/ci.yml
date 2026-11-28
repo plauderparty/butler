@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    container: golang:1.27.4-alpine3.23
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install test prerequisites
+        run: apk add --no-cache bash gcc musl-dev
+
+      - name: Verify pinned toolchain
+        run: bash scripts/version-check.sh
+
+      - name: Check formatting
+        run: |
+          files=$(find . -name '*.go' -not -path './.cache/*')
+          unformatted=$(gofmt -l $files)
+          if [ -n "$unformatted" ]; then
+            echo "unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet -tags goolm ./...
+
+      - name: Unit tests
+        run: go test -tags goolm -count=1 ./...
+
+      - name: Race tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -tags goolm -count=1 ./...
+
+      - name: Build
+        run: go build -trimpath -tags goolm -o /tmp/butler .
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: golangci-lint
+        run: |
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e GOTOOLCHAIN=local \
+            -v "$PWD":/src -w /src \
+            golangci/golangci-lint:v2.15.0 \
+            golangci-lint run --build-tags goolm --timeout 10m
+
+  vuln:
+    name: vulnerabilities
+    runs-on: ubuntu-latest
+    container: golang:1.27.4-alpine3.23
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 -tags goolm ./...

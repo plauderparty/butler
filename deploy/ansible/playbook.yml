@@ -1,0 +1,129 @@
+---
+# Deploys butler from a git checkout using Docker Compose.
+#
+# Usage:
+#   ansible-playbook -i inventory.yml playbook.yml --ask-vault-pass
+#
+# Secrets belong in an Ansible Vault, not in the inventory.
+- name: butler
+  hosts: butler
+  become: true
+
+  vars:
+    butler_dir: /opt/butler
+    butler_repo: https://github.com/plauderparty/butler.git
+    butler_repo_version: main
+    butler_image: ghcr.io/plauderparty/butler
+    butler_tag: latest
+    butler_bind_addr: 127.0.0.1
+    butler_port: 8090
+    butler_tz: UTC
+
+    # Required secrets (provide via --extra-vars or vault).
+    butler_homeserver_url: https://matrix.example.org
+    butler_user_id: "@butler:example.org"
+    butler_access_token: ""
+    butler_device_id: BUTLER
+    butler_device_name: Butler
+    butler_display_name: Butler
+    butler_pickle_key: ""
+    butler_pb_settings_key: ""
+    butler_owner_mxids: ""
+    butler_admin_room_id: ""
+
+  tasks:
+    - name: Install Docker prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+          - git
+        state: present
+        update_cache: true
+
+    - name: Install Docker Engine and Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+
+    - name: Enable Docker
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Create service user
+      ansible.builtin.user:
+        name: butler
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Check out butler
+      ansible.builtin.git:
+        repo: "{{ butler_repo }}"
+        dest: "{{ butler_dir }}"
+        version: "{{ butler_repo_version }}"
+        force: true
+
+    - name: Create data directory
+      ansible.builtin.file:
+        path: "{{ butler_dir }}/data"
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0750"
+
+    - name: Render environment file
+      ansible.builtin.template:
+        src: templates/env.j2
+        dest: "{{ butler_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Pull image
+      community.docker.docker_compose_v2:
+        project_src: "{{ butler_dir }}"
+        pull: always
+        state: present
+      environment:
+        COMPOSE_PROJECT_NAME: butler
+
+    - name: Start stack
+      community.docker.docker_compose_v2:
+        project_src: "{{ butler_dir }}"
+        state: present
+        remove_orphans: true
+
+    - name: Install backup timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/butler-backup.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=butler offline backup
+          [Service]
+          Type=oneshot
+          WorkingDirectory={{ butler_dir }}
+          ExecStart=/usr/bin/docker compose stop butler
+          ExecStart=/usr/bin/tar -czf {{ butler_dir }}/backups/butler-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).tar.gz -C {{ butler_dir }} data
+          ExecStart=/usr/bin/docker compose start butler
+          [Install]
+          WantedBy=multi-user.target
+      notify: reload systemd
+
+    - name: Enable backup timer
+      ansible.builtin.systemd:
+        name: butler-backup.timer
+        enabled: true
+        state: started
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true

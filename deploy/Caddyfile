@@ -1,0 +1,26 @@
+# Reverse proxy for the PocketBase dashboard and the butler API.
+# The Matrix bot makes outbound connections only; no Matrix endpoint is exposed.
+{$BUTLER_DOMAIN} {
+	encode zstd gzip
+
+	# Optional HTTP basic auth: uncomment and set a bcrypt hash via
+	# `docker run --rm caddy caddy hash-password --plaintext 'secret'`.
+	# basic_auth {
+	# 	admin $2a$14$REPLACE_WITH_HASH
+	# }
+
+	reverse_proxy butler:8090
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

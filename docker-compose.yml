@@ -1,0 +1,73 @@
+name: butler
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  butler:
+    image: ${BUTLER_IMAGE:-ghcr.io/plauderparty/butler}:${BUTLER_TAG:-latest}
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+        COMMIT: ${COMMIT:-none}
+        BUILD_DATE: ${BUILD_DATE:-unknown}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PB_DATA_DIR: /pb_data
+      PB_HTTP_ADDR: 0.0.0.0:8090
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/pb_data
+    ports:
+      - "${BUTLER_BIND_ADDR:-127.0.0.1}:${BUTLER_PORT:-8090}:8090"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/butler/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *default-logging
+
+  # Optional TLS termination. Enable with: docker compose --profile tls up -d
+  caddy:
+    image: caddy:${CADDY_VERSION:-2.11.9}
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      butler:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      BUTLER_DOMAIN: ${BUTLER_DOMAIN:?set BUTLER_DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  caddy_data:
+  caddy_config:

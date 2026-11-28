@@ -1,0 +1,4 @@
+butler:
+  hosts:
+    butler.example.org:
+      ansible_user: deploy

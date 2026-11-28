@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Every build and test command runs inside Docker, so the host only needs
+# make, docker, git and tar.
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DEFAULT_GOAL := help
+
+include versions.env
+export
+
+VERSION ?= $(shell cat VERSION)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+IMAGE ?= $(IMAGE_REGISTRY)/$(IMAGE_OWNER)/$(IMAGE_NAME)
+TAG ?= $(VERSION)
+
+DOCKER ?= docker
+COMPOSE ?= $(DOCKER) compose
+
+# Persistent, gitignored caches so repeated Docker runs stay fast.
+CACHE_DIR := $(CURDIR)/.cache
+
+DOCKER_GO := $(DOCKER) run --rm \
+	-u $(shell id -u):$(shell id -g) \
+	-e HOME=/tmp \
+	-e CGO_ENABLED=0 \
+	-e GOTOOLCHAIN=local \
+	-e GOMODCACHE=/src/.cache/gomod \
+	-e GOCACHE=/src/.cache/gobuild \
+	-v $(CURDIR):/src \
+	-w /src \
+	$(GO_IMAGE)
+
+.PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update \
+	env login up down restart logs ps pull shell backup restore version-bump release-check clean
+
+help: ## Show this help (default)
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
+		/^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf "\nContainer image: %s:%s\nGo: %s\n" "$(IMAGE)" "$(TAG)" "$(GO_VERSION)"
+
+# ---------------------------------------------------------------------------
+# Build and test
+# ---------------------------------------------------------------------------
+
+build: ## Build the container image
+	$(DOCKER) build \
+		--build-arg VERSION=$(VERSION) \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		-t $(IMAGE):$(TAG) \
+		-t $(IMAGE):latest \
+		.
+
+build-bin: ## Compile the binary into ./bin
+	@mkdir -p bin .cache
+	$(DOCKER_GO) go build -trimpath -tags goolm \
+		-ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(BUILD_DATE)" \
+		-o bin/butler .
+
+test: ## Run all unit tests
+	@mkdir -p .cache
+	$(DOCKER_GO) go test -tags goolm -count=1 ./...
+
+test-race: ## Run tests with the race detector (requires CGO)
+	@mkdir -p .cache
+	$(DOCKER) run --rm \
+		-u $(shell id -u):$(shell id -g) \
+		-e HOME=/tmp -e CGO_ENABLED=1 -e GOTOOLCHAIN=local \
+		-e GOMODCACHE=/src/.cache/gomod -e GOCACHE=/src/.cache/gobuild-race \
+		-v $(CURDIR):/src -w /src $(GO_IMAGE) \
+		apk add --no-cache gcc musl-dev >/dev/null && go test -race -tags goolm -count=1 ./...
+
+vet: ## Run go vet
+	@mkdir -p .cache
+	$(DOCKER_GO) go vet -tags goolm ./...
+
+fmt: ## Format Go sources
+	@mkdir -p .cache
+	$(DOCKER_GO) gofmt -w $$(find . -name '*.go' -not -path './.cache/*')
+
+fmt-check: ## Fail if sources are not formatted
+	@mkdir -p .cache
+	@out=$$( $(DOCKER_GO) gofmt -l $$(find . -name '*.go' -not -path './.cache/*') ); \
+	if [ -n "$$out" ]; then echo "unformatted files:"; echo "$$out"; exit 1; fi
+
+lint: ## Run golangci-lint
+	$(DOCKER) run --rm \
+		-u $(shell id -u):$(shell id -g) \
+		-e HOME=/tmp -e GOTOOLCHAIN=local \
+		-e GOMODCACHE=/src/.cache/gomod -e GOCACHE=/src/.cache/gobuild-lint \
+		-v $(CURDIR):/src -w /src \
+		golangci/golangci-lint:$(GOLANGCI_LINT_VERSION) \
+		golangci-lint run --build-tags goolm --timeout 10m
+
+vuln: ## Run govulncheck
+	@mkdir -p .cache
+	$(DOCKER_GO) go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -tags goolm ./...
+
+deps-check: ## Show available module updates (read-only)
+	@mkdir -p .cache
+	$(DOCKER_GO) go list -m -u all
+
+deps-update: ## Update dependencies in compatibility order, then verify
+	@echo "==> 1/6 toolchain consistency"
+	@bash scripts/version-check.sh
+	@echo "==> 2/6 update modules"
+	@mkdir -p .cache
+	$(DOCKER_GO) sh -c 'go get -u ./... && go mod tidy && go mod verify'
+	@echo "==> 3/6 format, vet"
+	$(MAKE) fmt vet
+	@echo "==> 4/6 tests"
+	$(MAKE) test
+	@echo "==> 5/6 vulnerability scan"
+	$(MAKE) vuln
+	@echo "==> 6/6 container build"
+	$(MAKE) build
+	@echo "Dependencies updated. Review go.mod/go.sum, then commit."
+	@echo "GitHub Actions versions are managed by Dependabot, not silently rewritten."
+
+# ---------------------------------------------------------------------------
+# Runtime
+# ---------------------------------------------------------------------------
+
+env: ## Create .env from the example if it does not exist
+	@test -f .env || { cp .env.example .env; chmod 600 .env; echo "created .env from .env.example - fill in the secrets"; }
+
+login: env ## Create the bot device and print its access token
+	$(COMPOSE) run --rm --build butler login
+
+up: env ## Build and start the stack
+	$(COMPOSE) up -d --build
+
+down: ## Stop the stack
+	$(COMPOSE) down
+
+restart: ## Restart the bot container
+	$(COMPOSE) restart butler
+
+logs: ## Follow container logs
+	$(COMPOSE) logs -f --tail=200 butler
+
+ps: ## Show container status
+	$(COMPOSE) ps
+
+pull: ## Pull the released image
+	$(COMPOSE) pull butler
+
+shell: ## Open a shell in the running container
+	$(COMPOSE) exec butler sh
+
+backup: ## Stop the bot and archive ./data (offline, consistent)
+	@mkdir -p backups
+	$(COMPOSE) stop butler || true
+	@tar -C . -czf backups/butler-$$(date -u +%Y%m%dT%H%M%SZ).tar.gz data
+	$(COMPOSE) start butler || true
+	@ls -1t backups | head -1
+
+restore: ## Restore ./data from FILE=backups/butler-....tar.gz
+	@test -n "$(FILE)" || { echo "usage: make restore FILE=backups/butler-....tar.gz"; exit 1; }
+	@test -f "$(FILE)" || { echo "missing $(FILE)"; exit 1; }
+	$(COMPOSE) stop butler || true
+	@rm -rf data
+	@tar -C . -xzf "$(FILE)"
+	@echo "restored $(FILE)"
+
+# ---------------------------------------------------------------------------
+# Release
+# ---------------------------------------------------------------------------
+
+version-bump: ## Bump VERSION to YY.MM.N for the current UTC month
+	@bash scripts/version-bump.sh
+	@cat VERSION
+
+release-check: ## Validate VERSION and release preconditions
+	@bash scripts/release-check.sh
+
+clean: ## Remove build artifacts (never touches ./data)
+	rm -rf bin .cache

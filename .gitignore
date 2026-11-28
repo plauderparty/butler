@@ -10,9 +10,11 @@ data/
 .env.*
 !.env.example
 
-# Build output
+# Build output and caches
 bin/
 dist/
+.cache/
+backups/
 butler
 butler-*
 
