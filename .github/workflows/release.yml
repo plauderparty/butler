@@ -78,7 +78,7 @@ jobs:
       - name: Image metadata
         if: steps.version.outputs.exists == 'false'
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ steps.version.outputs.image }}
           tags: |
