@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package matrix
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/pb"
+
+	_ "github.com/plauderparty/butler/migrations"
+)
+
+func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
+	t.Helper()
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	cli, err := mautrix.NewClient(homeserver, "@butler:example.org", "token")
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	b := &Bot{
+		cfg:      &config.Config{},
+		app:      app,
+		log:      zerolog.Nop(),
+		cli:      cli,
+		settings: pb.DefaultSettings(config.Matrix{}),
+		rooms:    map[id.RoomID]*RoomInfo{},
+		members:  map[id.RoomID]map[id.UserID]MemberState{},
+		spaces:   map[id.RoomID][]id.RoomID{},
+		roomIDs:  map[id.RoomID]string{},
+		memberCh: make(chan MemberUpdate, 8),
+	}
+	b.outbox = NewOutbox(b)
+	return b, app
+}
+
+// TestOutboxRefusesPlaintextInEncryptedRoom is the security regression test:
+// with E2EE unavailable, the message must be dead-lettered and nothing may
+// reach the homeserver.
+func TestOutboxRefusesPlaintextInEncryptedRoom(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$sent:example.org"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!secret:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Encrypted: true, Membership: event.MembershipJoin}
+	b.crypto = nil
+
+	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    "hello",
+	}, "test", ""); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("homeserver received %d request(s); plaintext must never be sent", got)
+	}
+
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:r}", map[string]any{"r": string(roomID)})
+	if err != nil {
+		t.Fatalf("outbox record: %v", err)
+	}
+	if rec.GetString(pb.FieldStatus) != pb.OutboxDead {
+		t.Fatalf("status = %q, want dead", rec.GetString(pb.FieldStatus))
+	}
+	if rec.GetString(pb.FieldLastError) == "" {
+		t.Fatal("expected an error reason")
+	}
+}
+
+// TestOutboxSendsUnencrypted exercises the happy path against a fake server.
+func TestOutboxSendsUnencrypted(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$sent:example.org"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+
+	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    "hello",
+	}, "test", ""); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("expected one send, got %d", requests.Load())
+	}
+
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:r}", map[string]any{"r": string(roomID)})
+	if err != nil {
+		t.Fatalf("outbox record: %v", err)
+	}
+	if rec.GetString(pb.FieldStatus) != pb.OutboxSent {
+		t.Fatalf("status = %q, want sent (%s)", rec.GetString(pb.FieldStatus), rec.GetString(pb.FieldLastError))
+	}
+}
+
+// TestOutboxRetriesServerErrors verifies that a 500 is rescheduled, not lost.
+func TestOutboxRetriesServerErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"boom"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+
+	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    "hello",
+	}, "test", ""); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:r}", map[string]any{"r": string(roomID)})
+	if err != nil {
+		t.Fatalf("outbox record: %v", err)
+	}
+	if rec.GetString(pb.FieldStatus) != pb.OutboxFailed {
+		t.Fatalf("status = %q, want failed", rec.GetString(pb.FieldStatus))
+	}
+	if next := pb.TimeOf(rec, pb.FieldNextAttemptAt); !next.After(time.Now()) {
+		t.Fatalf("next attempt %s is not in the future", next)
+	}
+}
+
+// TestInboxLedgerIsIdempotent makes sure a re-delivered event is processed once.
+func TestInboxLedgerIsIdempotent(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	evt := &event.Event{
+		ID:     "$event:example.org",
+		RoomID: "!room:example.org",
+		Sender: "@alice:example.org",
+		Type:   event.EventMessage,
+		Content: event.Content{
+			Raw: map[string]any{"msgtype": "m.text", "body": "hi"},
+		},
+	}
+	evt.Type.Class = event.MessageEventType
+
+	_, fresh, err := b.claimEvent(evt)
+	if err != nil || !fresh {
+		t.Fatalf("first claim: fresh=%v err=%v", fresh, err)
+	}
+	b.finishEvent(mustRecord(t, b, evt), "done", "")
+
+	_, fresh, err = b.claimEvent(evt)
+	if err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if fresh {
+		t.Fatal("re-delivered event must not be processed twice")
+	}
+}
+
+func mustRecord(t *testing.T, b *Bot, evt *event.Event) *core.Record {
+	t.Helper()
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInbox, "event_id = {:id}", map[string]any{"id": string(evt.ID)})
+	if err != nil {
+		t.Fatalf("lookup inbox: %v", err)
+	}
+	return rec
+}

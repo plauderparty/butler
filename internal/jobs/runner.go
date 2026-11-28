@@ -55,7 +55,7 @@ func (r *Runner) Tick(ctx context.Context) {
 	records, err := r.bot.App().FindRecordsByFilter(pb.CollectionJobs,
 		"status = {:status} && next_run_at <= {:now}",
 		"next_run_at", 50, 0,
-		map[string]any{"status": pb.JobActive, "now": now})
+		map[string]any{"status": pb.JobActive, "now": pb.FilterDate(now)})
 	if err != nil {
 		r.log.Warn().Err(err).Msg("failed to load due jobs")
 		return

@@ -251,7 +251,7 @@ func (a *App) cleanup(pbApp core.App) {
 		}
 		cutoff := now.AddDate(0, 0, -days)
 		if _, err := pbApp.DB().NewQuery("DELETE FROM " + table + " WHERE created < {:cutoff}").
-			Bind(dbx.Params{"cutoff": cutoff}).Execute(); err != nil {
+			Bind(dbx.Params{"cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
 			a.log.Warn().Err(err).Str("table", table).Msg("retention cleanup failed")
 		}
 	}
@@ -260,13 +260,13 @@ func (a *App) cleanup(pbApp core.App) {
 
 	if _, err := pbApp.DB().NewQuery(
 		"DELETE FROM bot_outbox WHERE status IN ({:sent}, {:dead}) AND created < {:cutoff}").
-		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": now.AddDate(0, 0, -14)}).
+		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": pb.FilterDate(now.AddDate(0, 0, -14))}).
 		Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("outbox cleanup failed")
 	}
 	if _, err := pbApp.DB().NewQuery(
 		"DELETE FROM bot_jobs WHERE status IN ({:done}, {:dead}) AND created < {:cutoff}").
-		Bind(dbx.Params{"done": pb.JobDone, "dead": pb.JobDead, "cutoff": now.AddDate(0, 0, -30)}).
+		Bind(dbx.Params{"done": pb.JobDone, "dead": pb.JobDead, "cutoff": pb.FilterDate(now.AddDate(0, 0, -30))}).
 		Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("job cleanup failed")
 	}

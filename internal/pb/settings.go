@@ -256,3 +256,10 @@ func TimeOf(rec *core.Record, field string) time.Time {
 	}
 	return dt.Time()
 }
+
+// FilterDate formats a time for use as a date filter parameter. PocketBase
+// compares date columns lexicographically, so a raw time.Time binds with a
+// different layout and silently matches nothing.
+func FilterDate(t time.Time) string {
+	return t.UTC().Format(types.DefaultDateLayout)
+}

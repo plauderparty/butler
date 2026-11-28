@@ -108,7 +108,7 @@ func (o *Outbox) dispatchDue(ctx context.Context) error {
 		map[string]any{
 			"pending": pb.OutboxPending,
 			"failed":  pb.OutboxFailed,
-			"now":     now,
+			"now":     pb.FilterDate(now),
 		},
 	)
 	if err != nil {

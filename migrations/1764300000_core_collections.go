@@ -74,6 +74,7 @@ func upCoreCollections(app core.App) error {
 		boolean(pb.FieldIsDirect),
 		boolean(pb.FieldEncrypted),
 		text(pb.FieldJoinRule, false),
+		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
 		integer(pb.FieldBotPowerLevel),
 		jsonField(pb.FieldPowerLevels),
 		selectOne(pb.FieldJoinSource, "invite", "space", "allowlist", "manual", "rejoin", "direct", "other"),

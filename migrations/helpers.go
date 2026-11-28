@@ -9,7 +9,17 @@ import (
 )
 
 // createCollection saves a collection and wraps the error with its name.
+//
+// PocketBase v0.42 no longer adds created/updated columns implicitly, so every
+// butler collection gets explicit autodate fields. Several features sort by
+// created and the retention cleanup depends on it.
 func createCollection(app core.App, c *core.Collection) error {
+	if c.Fields.GetByName("created") == nil {
+		c.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true, System: true})
+	}
+	if c.Fields.GetByName("updated") == nil {
+		c.Fields.Add(&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true, System: true})
+	}
 	if err := app.Save(c); err != nil {
 		return fmt.Errorf("create collection %s: %w", c.Name, err)
 	}
