@@ -62,6 +62,10 @@ type Bot struct {
 	usersMu  sync.Mutex
 	userSeen map[string]string
 
+	rejoinMu      sync.Mutex
+	rejoinAt      map[id.RoomID]time.Time
+	intentionalAt map[id.RoomID]time.Time
+
 	sink Sink
 
 	outbox *Outbox
@@ -86,17 +90,19 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		return nil, err
 	}
 	b := &Bot{
-		cfg:      cfg,
-		app:      app,
-		log:      log.With().Str("component", "matrix").Logger(),
-		mdb:      mdb,
-		settings: settings,
-		rooms:    make(map[id.RoomID]*RoomInfo),
-		members:  make(map[id.RoomID]map[id.UserID]MemberState),
-		spaces:   make(map[id.RoomID][]id.RoomID),
-		roomIDs:  make(map[id.RoomID]string),
-		memberCh: make(chan MemberUpdate, 4096),
-		userSeen: make(map[string]string),
+		cfg:           cfg,
+		app:           app,
+		log:           log.With().Str("component", "matrix").Logger(),
+		mdb:           mdb,
+		settings:      settings,
+		rooms:         make(map[id.RoomID]*RoomInfo),
+		members:       make(map[id.RoomID]map[id.UserID]MemberState),
+		spaces:        make(map[id.RoomID][]id.RoomID),
+		roomIDs:       make(map[id.RoomID]string),
+		memberCh:      make(chan MemberUpdate, 4096),
+		userSeen:      make(map[string]string),
+		rejoinAt:      make(map[id.RoomID]time.Time),
+		intentionalAt: make(map[id.RoomID]time.Time),
 	}
 	b.authErr.Store("")
 	b.outbox = NewOutbox(b)

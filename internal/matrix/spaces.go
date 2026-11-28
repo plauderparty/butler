@@ -259,6 +259,7 @@ func (b *Bot) hasOtherJoinedParent(_ context.Context, childID, exclude id.RoomID
 
 // LeaveRoom leaves a room and updates the mirror.
 func (b *Bot) LeaveRoom(ctx context.Context, roomID id.RoomID, reason string) error {
+	b.markIntentionalLeave(roomID)
 	leaveCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := b.cli.LeaveRoom(leaveCtx, roomID, &mautrix.ReqLeave{Reason: reason}); err != nil {

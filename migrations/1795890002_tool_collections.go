@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	m.Register(upToolCollections, downToolCollections, "1764300002_tool_collections.go")
+	m.Register(upToolCollections, downToolCollections, "1795890002_tool_collections.go")
 }
 
 func upToolCollections(app core.App) error {

@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	m.Register(upPermissionCollections, downPermissionCollections, "1764300001_permission_collections.go")
+	m.Register(upPermissionCollections, downPermissionCollections, "1795890001_permission_collections.go")
 }
 
 func upPermissionCollections(app core.App) error {

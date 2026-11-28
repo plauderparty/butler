@@ -74,6 +74,17 @@ admin room and reports the error in `/api/butler/health`.
 - A lost pickle key or a fresh `data.db` starts a new device identity. Old
   encrypted messages remain unreadable; this is a Matrix property, not a bug.
 
+## Rejoins and room upgrades
+
+- `MATRIX_AUTO_REJOIN=true` re-joins a public or restricted room after an
+  unexpected leave or when the room is missing from `/joined_rooms` at
+  startup. It is rate limited to once per room per ten minutes and is
+  suppressed for ten minutes after an intentional `!leave`, invite rejection
+  or space leave, so it never fights an operator.
+- Invite-only and knock rooms are never auto-rejoined; they need a new invite.
+- A tombstone (room upgrade) moves jobs, room scopes, grants and space links to
+  the replacement room and joins it when `MATRIX_FOLLOW_UPGRADES=true`.
+
 ## Space joining
 
 - Accepting a space invite joins public and restricted children.

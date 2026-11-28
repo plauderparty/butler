@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -123,6 +124,7 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 					if info.Type == "space" && b.Settings().SpaceLeaveChildren {
 						go b.LeaveSpaceChildren(context.Background(), evt.RoomID)
 					}
+					b.maybeRejoin(*info, "membership changed to leave")
 				case event.MembershipBan:
 					info.BlockedReason = "banned from room"
 				}
@@ -162,6 +164,7 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 				Str("room_id", string(evt.RoomID)).
 				Str("replacement", string(replacement)).
 				Msg("room upgraded (tombstone)")
+			b.migrateRoomReferences(evt.RoomID, replacement)
 			if b.cfg.Matrix.FollowUpgrade && snap.Membership == event.MembershipJoin && b.joins != nil {
 				b.joins.Enqueue(JoinRequest{
 					RoomID:      replacement,
@@ -452,6 +455,7 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 		})
 		b.persistRoom(snap)
 		b.log.Info().Str("room_id", string(info.RoomID)).Msg("room marked as left during reconciliation")
+		b.maybeRejoin(snap, "missing from /joined_rooms at startup")
 	}
 }
 
@@ -486,4 +490,59 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 	rec.Set(pb.FieldMembership, string(u.Membership))
 	rec.Set(pb.FieldLastSeen, pb.Now())
 	return b.app.Save(rec)
+}
+
+// markIntentionalLeave suppresses auto-rejoin after !leave, invite rejection or
+// a space leave.
+func (b *Bot) markIntentionalLeave(roomID id.RoomID) {
+	b.rejoinMu.Lock()
+	b.intentionalAt[roomID] = time.Now()
+	b.rejoinMu.Unlock()
+}
+
+// maybeRejoin re-joins a public or restricted room after an unexpected leave.
+// It is rate limited per room and never fights an intentional leave.
+func (b *Bot) maybeRejoin(info RoomInfo, reason string) {
+	if !b.cfg.Matrix.AutoRejoin {
+		return
+	}
+	switch info.JoinRule {
+	case event.JoinRuleInvite, event.JoinRuleKnock, event.JoinRulePrivate:
+		return
+	}
+	b.rejoinMu.Lock()
+	if time.Since(b.intentionalAt[info.RoomID]) < 10*time.Minute {
+		b.rejoinMu.Unlock()
+		return
+	}
+	if last, ok := b.rejoinAt[info.RoomID]; ok && time.Since(last) < 10*time.Minute {
+		b.rejoinMu.Unlock()
+		return
+	}
+	b.rejoinAt[info.RoomID] = time.Now()
+	b.rejoinMu.Unlock()
+
+	b.log.Info().Str("room_id", string(info.RoomID)).Str("reason", reason).Msg("rejoining room")
+	b.joins.Enqueue(JoinRequest{RoomID: info.RoomID, Source: "rejoin", Reason: reason})
+}
+
+// migrateRoomReferences moves jobs, scopes, grants and space links to the
+// replacement room after an upgrade. Conflicts (an existing child entry) are
+// ignored so the upgrade itself never fails.
+func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
+	updates := []struct {
+		query string
+		old   string
+	}{
+		{"UPDATE bot_jobs SET target_room_id = {:new} WHERE target_room_id = {:old}", string(oldID)},
+		{"UPDATE tool_scopes SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
+		{"UPDATE permission_grants SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
+		{"UPDATE permission_group_members SET subject_id = {:new} WHERE subject_type = 'room' AND subject_id = {:old}", string(oldID)},
+	}
+	for _, u := range updates {
+		if _, err := b.app.DB().NewQuery(u.query).
+			Bind(dbx.Params{"new": string(newID), "old": u.old}).Execute(); err != nil {
+			b.log.Debug().Err(err).Msg("room reference migration step failed")
+		}
+	}
 }

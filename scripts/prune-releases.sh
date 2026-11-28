@@ -9,6 +9,7 @@
 set -euo pipefail
 
 KEEP="${KEEP:-4}"
+UNTAGGED_DAYS="${UNTAGGED_DAYS:-7}"
 APPLY="${APPLY:-0}"
 PACKAGE="${PACKAGE:-butler}"
 
@@ -41,7 +42,7 @@ versions_file="$(mktemp)"
 trap 'rm -f "$versions_file"' EXIT
 
 gh api --paginate "$base/versions?per_page=100" \
-	--jq '.[] | [.id, ((.metadata.container.tags // []) | join(","))] | @tsv' \
+	--jq '.[] | [.id, ((.metadata.container.tags // []) | join(",")), .created_at] | @tsv' \
 	>"$versions_file"
 
 # Collect every tag that looks like YY.MM.N.
@@ -63,8 +64,25 @@ done
 echo "keeping: ${release_tags[*]:0:$KEEP}"
 
 deleted=0
-while IFS=$'\t' read -r id tags; do
+untagged_cutoff=$(( $(date -u +%s) - UNTAGGED_DAYS * 86400 ))
+while IFS=$'\t' read -r id tags created; do
 	[[ -n "$id" ]] || continue
+
+	# Untagged platform images left behind by a pruned multi-arch release.
+	if [[ -z "${tags//,}" ]]; then
+		created_ts=$(date -u -d "$created" +%s 2>/dev/null || echo 0)
+		if (( created_ts > 0 && created_ts < untagged_cutoff )); then
+			if [[ "$APPLY" == "1" ]]; then
+				echo "deleting untagged version $id ($created)"
+				gh api -X DELETE "$base/versions/$id"
+			else
+				echo "would delete untagged version $id ($created)"
+			fi
+			deleted=$((deleted + 1))
+		fi
+		continue
+	fi
+
 	tags_of_version="$(tr ',' '\n' <<<"$tags" | grep -E '^[0-9][0-9]\.[0-9][0-9]\.[0-9]+$' || true)"
 	[[ -n "$tags_of_version" ]] || continue
 

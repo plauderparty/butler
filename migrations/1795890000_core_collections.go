@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	m.Register(upCoreCollections, downCoreCollections, "1764300000_core_collections.go")
+	m.Register(upCoreCollections, downCoreCollections, "1795890000_core_collections.go")
 }
 
 func upCoreCollections(app core.App) error {

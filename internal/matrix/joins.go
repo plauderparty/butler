@@ -249,6 +249,5 @@ func (b *Bot) resumePendingJoins(ctx context.Context) {
 	}
 }
 
-
 // EnqueueJoin adds a room to the join queue.
 func (b *Bot) EnqueueJoin(req JoinRequest) bool { return b.joins.Enqueue(req) }

@@ -13,7 +13,7 @@ import (
 )
 
 func init() {
-	m.Register(upSeedSystem, downSeedSystem, "1764300003_seed_system.go")
+	m.Register(upSeedSystem, downSeedSystem, "1795890003_seed_system.go")
 }
 
 func upSeedSystem(app core.App) error {
