@@ -9,46 +9,49 @@ on:
 permissions:
   contents: read
 
+env:
+  GO_IMAGE: golang:1.27.4-alpine3.23
+
 jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    container: golang:1.27.4-alpine3.23
-    env:
-      CGO_ENABLED: "0"
-      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Install test prerequisites
-        run: apk add --no-cache bash gcc musl-dev
+      - name: Prepare test image
+        run: docker pull "$GO_IMAGE"
 
-      - name: Verify pinned toolchain
-        run: bash scripts/version-check.sh
-
-      - name: Check formatting
+      - name: Format, vet, test and build
         run: |
-          files=$(find . -name '*.go' -not -path './.cache/*')
-          unformatted=$(gofmt -l $files)
-          if [ -n "$unformatted" ]; then
-            echo "unformatted files:"
-            echo "$unformatted"
-            exit 1
-          fi
-
-      - name: Vet
-        run: go vet -tags goolm ./...
-
-      - name: Unit tests
-        run: go test -tags goolm -count=1 ./...
+          docker run --rm \
+            -v "$PWD":/src -w /src \
+            -v butler-go-mod:/go/pkg/mod \
+            -v butler-go-build:/root/.cache/go-build \
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
+            "$GO_IMAGE" sh -c '
+              set -e
+              apk add --no-cache bash git >/dev/null
+              bash scripts/version-check.sh
+              files=$(find . -name "*.go" -not -path "./.cache/*")
+              unformatted=$(gofmt -l $files)
+              if [ -n "$unformatted" ]; then echo "unformatted:"; echo "$unformatted"; exit 1; fi
+              go vet -tags goolm ./...
+              go test -tags goolm -count=1 ./...
+              go build -trimpath -tags goolm -o /tmp/butler .
+            '
 
       - name: Race tests
-        env:
-          CGO_ENABLED: "1"
-        run: go test -race -tags goolm -count=1 ./...
-
-      - name: Build
-        run: go build -trimpath -tags goolm -o /tmp/butler .
+        run: |
+          docker run --rm \
+            -v "$PWD":/src -w /src \
+            -v butler-go-mod:/go/pkg/mod \
+            -v butler-go-race:/root/.cache/go-build \
+            -e CGO_ENABLED=1 -e GOTOOLCHAIN=local \
+            "$GO_IMAGE" sh -c '
+              apk add --no-cache gcc musl-dev >/dev/null
+              go test -race -tags goolm -count=1 ./...
+            '
 
   lint:
     name: lint
@@ -58,20 +61,24 @@ jobs:
       - name: golangci-lint
         run: |
           docker run --rm \
-            -u "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e GOTOOLCHAIN=local \
             -v "$PWD":/src -w /src \
+            -v butler-go-mod:/go/pkg/mod \
+            -v butler-go-lint:/root/.cache/go-build \
+            -e GOTOOLCHAIN=local \
             golangci/golangci-lint:v2.15.0 \
             golangci-lint run --build-tags goolm --timeout 10m
 
   vuln:
     name: vulnerabilities
     runs-on: ubuntu-latest
-    container: golang:1.27.4-alpine3.23
-    env:
-      CGO_ENABLED: "0"
-      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v7.0.1
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 -tags goolm ./...
+        run: |
+          docker run --rm \
+            -v "$PWD":/src -w /src \
+            -v butler-go-mod:/go/pkg/mod \
+            -v butler-go-vuln:/root/.cache/go-build \
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
+            "$GO_IMAGE" \
+            go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 -tags goolm ./...

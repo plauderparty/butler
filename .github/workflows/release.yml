@@ -52,9 +52,10 @@ jobs:
         if: steps.version.outputs.exists == 'false'
         run: |
           docker run --rm \
-            -u "$(id -u):$(id -g)" \
-            -e HOME=/tmp -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
             -v "$PWD":/src -w /src \
+            -v butler-go-mod:/go/pkg/mod \
+            -v butler-go-build:/root/.cache/go-build \
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
             golang:1.27.4-alpine3.23 \
             go test -tags goolm -count=1 ./...
 

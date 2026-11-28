@@ -65,13 +65,10 @@ test: ## Run all unit tests
 	$(DOCKER_GO) go test -tags goolm -count=1 ./...
 
 test-race: ## Run tests with the race detector (requires CGO)
-	@mkdir -p .cache
 	$(DOCKER) run --rm \
-		-u $(shell id -u):$(shell id -g) \
-		-e HOME=/tmp -e CGO_ENABLED=1 -e GOTOOLCHAIN=local \
-		-e GOMODCACHE=/src/.cache/gomod -e GOCACHE=/src/.cache/gobuild-race \
+		-e HOME=/root -e CGO_ENABLED=1 -e GOTOOLCHAIN=local \
 		-v $(CURDIR):/src -w /src $(GO_IMAGE) \
-		apk add --no-cache gcc musl-dev >/dev/null && go test -race -tags goolm -count=1 ./...
+		sh -c 'apk add --no-cache gcc musl-dev >/dev/null && go test -race -tags goolm -count=1 ./...'
 
 vet: ## Run go vet
 	@mkdir -p .cache
@@ -124,8 +121,10 @@ deps-update: ## Update dependencies in compatibility order, then verify
 # Runtime
 # ---------------------------------------------------------------------------
 
-env: ## Create .env from the example if it does not exist
+env: ## Create .env and a writable data directory
 	@test -f .env || { cp .env.example .env; chmod 600 .env; echo "created .env from .env.example - fill in the secrets"; }
+	@mkdir -p data
+	@$(DOCKER) run --rm -v "$(CURDIR)/data:/data" $(ALPINE_IMAGE) chown -R 10001:10001 /data
 
 login: env ## Create the bot device and print its access token
 	$(COMPOSE) run --rm --build butler login
@@ -154,7 +153,11 @@ shell: ## Open a shell in the running container
 backup: ## Stop the bot and archive ./data (offline, consistent)
 	@mkdir -p backups
 	$(COMPOSE) stop butler || true
-	@tar -C . -czf backups/butler-$$(date -u +%Y%m%dT%H%M%SZ).tar.gz data
+	@$(DOCKER) run --rm \
+		-v "$(CURDIR)/data:/data:ro" \
+		-v "$(CURDIR)/backups:/backups" \
+		$(ALPINE_IMAGE) \
+		tar -czf /backups/butler-$$(date -u +%Y%m%dT%H%M%SZ).tar.gz -C / data
 	$(COMPOSE) start butler || true
 	@ls -1t backups | head -1
 
@@ -162,8 +165,12 @@ restore: ## Restore ./data from FILE=backups/butler-....tar.gz
 	@test -n "$(FILE)" || { echo "usage: make restore FILE=backups/butler-....tar.gz"; exit 1; }
 	@test -f "$(FILE)" || { echo "missing $(FILE)"; exit 1; }
 	$(COMPOSE) stop butler || true
-	@rm -rf data
-	@tar -C . -xzf "$(FILE)"
+	@rm -rf data && mkdir -p data
+	@$(DOCKER) run --rm \
+		-v "$(CURDIR)/data:/data" \
+		-v "$(CURDIR)/$(dir $(FILE)):/backup:ro" \
+		$(ALPINE_IMAGE) \
+		sh -c 'tar -xzf "/backup/$(notdir $(FILE))" -C / && chown -R 10001:10001 /data'
 	@echo "restored $(FILE)"
 
 # ---------------------------------------------------------------------------
