@@ -79,14 +79,14 @@ func fakeSyncServer(t *testing.T) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(payload)
 		}
 		path := r.URL.Path
-		switch {
-		case path == "/_matrix/client/v3/account/whoami":
+		switch path {
+		case "/_matrix/client/v3/account/whoami":
 			writeJSON(map[string]any{"user_id": user, "device_id": "BUTLER"})
-		case path == "/_matrix/client/v3/joined_rooms":
+		case "/_matrix/client/v3/joined_rooms":
 			writeJSON(map[string]any{"joined_rooms": []string{room}})
-		case path == "/_matrix/client/v3/user/"+user+"/filter":
+		case "/_matrix/client/v3/user/" + user + "/filter":
 			writeJSON(map[string]any{"filter_id": "1"})
-		case path == "/_matrix/client/v3/sync":
+		case "/_matrix/client/v3/sync":
 			since := r.URL.Query().Get("since")
 			timeline := []map[string]any{}
 			next := "s1"

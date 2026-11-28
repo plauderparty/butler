@@ -116,7 +116,7 @@ func (b *Bot) uploadAvatar(ctx context.Context, path string) (string, error) {
 
 func (b *Bot) profileHash() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s|%s", b.cfg.Matrix.DisplayName, b.cfg.Matrix.AvatarFile, b.cfg.Matrix.AvatarMXC, b.cfg.Matrix.DeviceName)
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s", b.cfg.Matrix.DisplayName, b.cfg.Matrix.AvatarFile, b.cfg.Matrix.AvatarMXC, b.cfg.Matrix.DeviceName)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

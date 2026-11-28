@@ -320,7 +320,7 @@ func (t *auditTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 		}
 	}
 	filter := "room_id = {:room}"
-	var params map[string]any = map[string]any{"room": string(inv.RoomID)}
+	params := map[string]any{"room": string(inv.RoomID)}
 	if hasOwnerRole(inv.Decision.Roles) {
 		filter = ""
 		params = nil

@@ -1,0 +1,9 @@
+version: "2"
+
+run:
+  build-tags:
+    - goolm
+  timeout: 10m
+
+linters:
+  default: standard
