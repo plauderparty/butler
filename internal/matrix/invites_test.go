@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestDashboardInviteDecisionJoinsRoom(t *testing.T) {
 	var joins atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodPost && len(r.URL.Path) > len("/join") && r.URL.Path[len(r.URL.Path)-5:] == "/join" {
+		if r.Method == http.MethodPost && (strings.Contains(r.URL.Path, "/join/") || strings.HasSuffix(r.URL.Path, "/join")) {
 			joins.Add(1)
 			_, _ = w.Write([]byte(`{"room_id":"!invited:test"}`))
 			return

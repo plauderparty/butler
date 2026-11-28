@@ -89,6 +89,9 @@ func (a *App) bindHooks() {
 	// swap; the process restarts after a restore.
 	a.PB.OnBackupRestore().Bind(&hook.Handler[*core.BackupEvent]{
 		Func: func(e *core.BackupEvent) error {
+			if a.bot != nil {
+				a.bot.Stop()
+			}
 			if a.mdb != nil {
 				if err := a.mdb.Close(); err != nil {
 					a.log.Warn().Err(err).Msg("closing mautrix database before restore")

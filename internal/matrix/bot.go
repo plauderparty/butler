@@ -59,6 +59,9 @@ type Bot struct {
 
 	memberCh chan MemberUpdate
 
+	usersMu  sync.Mutex
+	userSeen map[string]string
+
 	sink Sink
 
 	outbox *Outbox
@@ -93,6 +96,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		spaces:   make(map[id.RoomID][]id.RoomID),
 		roomIDs:  make(map[id.RoomID]string),
 		memberCh: make(chan MemberUpdate, 4096),
+		userSeen: make(map[string]string),
 	}
 	b.authErr.Store("")
 	b.outbox = NewOutbox(b)

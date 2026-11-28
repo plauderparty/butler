@@ -222,6 +222,9 @@ func (b *Bot) flushMembers(ctx context.Context) {
 			if err := b.upsertMemberRecord(u); err != nil {
 				b.log.Debug().Err(err).Str("room_id", string(u.RoomID)).Msg("failed to mirror member")
 			}
+			if err := b.upsertUserRecord(u); err != nil {
+				b.log.Debug().Err(err).Str("user_id", string(u.UserID)).Msg("failed to mirror user")
+			}
 		}
 		batch = batch[:0]
 	}
@@ -450,4 +453,37 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 		b.persistRoom(snap)
 		b.log.Info().Str("room_id", string(info.RoomID)).Msg("room marked as left during reconciliation")
 	}
+}
+
+// upsertUserRecord keeps matrix_users useful for the dashboard without writing
+// a row for every membership event of the same user.
+func (b *Bot) upsertUserRecord(u MemberUpdate) error {
+	fingerprint := string(u.Membership) + "|" + u.DisplayName
+	b.usersMu.Lock()
+	if b.userSeen[string(u.UserID)] == fingerprint {
+		b.usersMu.Unlock()
+		return nil
+	}
+	b.userSeen[string(u.UserID)] = fingerprint
+	b.usersMu.Unlock()
+
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionUsers,
+		"mxid = {:mxid}", map[string]any{"mxid": string(u.UserID)})
+	created := false
+	if err != nil {
+		collection, cerr := b.app.FindCollectionByNameOrId(pb.CollectionUsers)
+		if cerr != nil {
+			return cerr
+		}
+		rec = core.NewRecord(collection)
+		rec.Set(pb.FieldMXID, string(u.UserID))
+		rec.Set(pb.FieldFirstSeen, pb.Now())
+		created = true
+	}
+	if u.DisplayName != "" || created {
+		rec.Set(pb.FieldDisplayName, u.DisplayName)
+	}
+	rec.Set(pb.FieldMembership, string(u.Membership))
+	rec.Set(pb.FieldLastSeen, pb.Now())
+	return b.app.Save(rec)
 }

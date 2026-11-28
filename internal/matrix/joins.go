@@ -4,6 +4,7 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ type JoinRequest struct {
 	RoomID      id.RoomID
 	Source      string
 	ParentSpace id.RoomID
+	Via         []string
 	Reason      string
 }
 
@@ -112,7 +114,10 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	_, err := q.bot.cli.JoinRoomByID(joinCtx, req.RoomID)
+	_, err := q.bot.cli.JoinRoom(joinCtx, string(req.RoomID), &mautrix.ReqJoinRoom{
+		Via:    req.Via,
+		Reason: req.Reason,
+	})
 	if err != nil {
 		q.handleJoinError(ctx, req, err)
 		return
@@ -225,10 +230,17 @@ func (b *Bot) resumePendingJoins(ctx context.Context) {
 		return
 	}
 	for _, rec := range records {
+		via := make([]string, 0, 2)
+		if raw := rec.Get(pb.FieldVia); raw != nil {
+			if data, err := json.Marshal(raw); err == nil {
+				_ = json.Unmarshal(data, &via)
+			}
+		}
 		b.joins.Enqueue(JoinRequest{
 			RoomID:      id.RoomID(rec.GetString(pb.FieldChildID)),
 			Source:      "space",
 			ParentSpace: id.RoomID(rec.GetString(pb.FieldSpaceID)),
+			Via:         via,
 			Reason:      "resume after restart",
 		})
 	}

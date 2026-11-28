@@ -91,7 +91,9 @@ func LoadSettings(app core.App, m config.Matrix) (Settings, error) {
 	}
 	s := DefaultSettings(m)
 	readSettings(rec, &s)
-	if m.AdminRoomID != "" {
+	// The environment bootstraps the admin room; once stored, the dashboard
+	// (or !config set admin_room_id) is authoritative.
+	if s.AdminRoomID == "" && m.AdminRoomID != "" {
 		s.AdminRoomID = m.AdminRoomID
 	}
 	if len(s.CommandPrefixes) == 0 {

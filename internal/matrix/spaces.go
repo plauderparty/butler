@@ -43,7 +43,8 @@ func (b *Bot) walkSpace(ctx context.Context, spaceID id.RoomID) error {
 
 		from := ""
 		for page := 0; page < 50; page++ {
-			resp, err := b.cli.Hierarchy(ctx, current.id, &mautrix.ReqHierarchy{Limit: 200, From: from})
+			depth := 1 // direct children; sub-spaces are walked after joining
+			resp, err := b.cli.Hierarchy(ctx, current.id, &mautrix.ReqHierarchy{Limit: 200, MaxDepth: &depth, From: from})
 			if err != nil {
 				return fmt.Errorf("hierarchy for %s: %w", current.id, err)
 			}
@@ -66,6 +67,7 @@ func (b *Bot) walkSpace(ctx context.Context, spaceID id.RoomID) error {
 						RoomID:      child.RoomID,
 						Source:      "space",
 						ParentSpace: current.id,
+						Via:         via,
 						Reason:      "space hierarchy",
 					})
 					if childType == pb.RoomTypeSpace {
@@ -178,6 +180,7 @@ func (b *Bot) handleSpaceChild(ctx context.Context, evt *event.Event, space Room
 		RoomID:      childID,
 		Source:      "space",
 		ParentSpace: evt.RoomID,
+		Via:         via,
 		Reason:      "new space child",
 	})
 }
@@ -194,6 +197,7 @@ func (b *Bot) upsertChildEvent(spaceID, childID id.RoomID, via []string, order s
 		rec = core.NewRecord(collection)
 		rec.Set(pb.FieldSpaceID, string(spaceID))
 		rec.Set(pb.FieldChildID, string(childID))
+		rec.Set(pb.FieldChildType, pb.RoomTypeRoom)
 		rec.Set(pb.FieldJoinStatus, pb.JoinStatusPending)
 	}
 	rec.Set(pb.FieldVia, via)

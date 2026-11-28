@@ -89,6 +89,17 @@ func (r *Runner) execute(ctx context.Context, rec *core.Record, now time.Time) {
 		return
 	}
 
+	if creator != "" {
+		if member, err := r.bot.App().FindFirstRecordByFilter(pb.CollectionRoomMembers,
+			"room_id = {:room} && user_id = {:user}",
+			map[string]any{"room": string(roomID), "user": creator}); err == nil {
+			if membership := member.GetString(pb.FieldMembership); membership != "join" {
+				r.advance(rec, now, "creator is no longer joined to the room")
+				return
+			}
+		}
+	}
+
 	if creator != "" && r.specs != nil {
 		if spec, err := r.specs.ToolSpec(toolKey); err == nil {
 			env := r.bot.ContextForRoom(id.UserID(creator), roomID)
