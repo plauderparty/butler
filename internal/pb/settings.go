@@ -38,23 +38,40 @@ type Settings struct {
 // DefaultSettings mirrors the documented defaults. Environment variables are
 // used when the singleton is first seeded; afterwards the admin UI is
 // authoritative so restarts never overwrite deliberate changes.
-func DefaultSettings(m config.Matrix) Settings {
+func DefaultSettings(cfg *config.Config) Settings {
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	m := cfg.Matrix
+
+	prefixes := cfg.Bot.CommandPrefixes
+	if len(prefixes) == 0 {
+		prefixes = []string{"!", "/"}
+	}
+	inboxDays := cfg.Retention.InboxDays
+	if inboxDays <= 0 {
+		inboxDays = 14
+	}
+	auditDays := cfg.Retention.AuditDays
+	if auditDays <= 0 {
+		auditDays = 180
+	}
 	return Settings{
-		CommandPrefixes:     []string{"!", "/"},
+		CommandPrefixes:     prefixes,
 		DMPolicy:            "allow",
 		InviteSpaceMode:     m.Invite.Space,
 		InviteRoomMode:      m.Invite.Room,
 		InviteDMMode:        m.Invite.DM,
 		InviteCallMode:      m.Invite.Call,
-		AutoJoinAllowlist:   nil,
-		AutoJoinDenylist:    nil,
+		AutoJoinAllowlist:   m.Allowlist,
+		AutoJoinDenylist:    m.Denylist,
 		AdminRoomID:         m.AdminRoomID,
 		SpaceAutoJoin:       true,
 		SpaceLeaveChildren:  m.LeaveChildren,
 		SpaceMaxDepth:       m.SpaceMaxDepth,
 		JoinRate:            m.JoinRatePerSecond,
-		RetentionInboxDays:  14,
-		RetentionAuditDays:  180,
+		RetentionInboxDays:  inboxDays,
+		RetentionAuditDays:  auditDays,
 		AdminPowerLevel:     100,
 		ModeratorPowerLevel: 50,
 		AuditRedactArgs:     true,
@@ -62,7 +79,7 @@ func DefaultSettings(m config.Matrix) Settings {
 }
 
 // EnsureSettings creates the singleton with defaults if it does not exist.
-func EnsureSettings(app core.App, m config.Matrix) (*core.Record, error) {
+func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
 	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}", map[string]any{"id": SettingsRecordID})
 	if err == nil {
 		return rec, nil
@@ -74,7 +91,7 @@ func EnsureSettings(app core.App, m config.Matrix) (*core.Record, error) {
 	}
 	rec = core.NewRecord(collection)
 	rec.Id = SettingsRecordID
-	applySettings(rec, DefaultSettings(m))
+	applySettings(rec, DefaultSettings(cfg))
 	if err := app.Save(rec); err != nil {
 		return nil, fmt.Errorf("create default settings: %w", err)
 	}
@@ -84,17 +101,20 @@ func EnsureSettings(app core.App, m config.Matrix) (*core.Record, error) {
 // LoadSettings returns the settings singleton, creating it when missing.
 // MATRIX_ADMIN_ROOM_ID overrides the stored value when set, so a deployment
 // can move its admin room without touching the database.
-func LoadSettings(app core.App, m config.Matrix) (Settings, error) {
-	rec, err := EnsureSettings(app, m)
+func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
+	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}",
+		map[string]any{"id": SettingsRecordID})
 	if err != nil {
-		return Settings{}, err
+		// A deleted singleton falls back to defaults instead of being silently
+		// recreated on every read.
+		return DefaultSettings(cfg), nil
 	}
-	s := DefaultSettings(m)
+	s := DefaultSettings(cfg)
 	readSettings(rec, &s)
 	// The environment bootstraps the admin room; once stored, the dashboard
 	// (or !config set admin_room_id) is authoritative.
-	if s.AdminRoomID == "" && m.AdminRoomID != "" {
-		s.AdminRoomID = m.AdminRoomID
+	if s.AdminRoomID == "" && cfg != nil && cfg.Matrix.AdminRoomID != "" {
+		s.AdminRoomID = cfg.Matrix.AdminRoomID
 	}
 	if len(s.CommandPrefixes) == 0 {
 		s.CommandPrefixes = []string{"!"}
@@ -105,11 +125,13 @@ func LoadSettings(app core.App, m config.Matrix) (Settings, error) {
 	if s.ModeratorPowerLevel <= 0 {
 		s.ModeratorPowerLevel = 50
 	}
-	if s.SpaceMaxDepth <= 0 {
-		s.SpaceMaxDepth = m.SpaceMaxDepth
-	}
-	if s.JoinRate <= 0 {
-		s.JoinRate = m.JoinRatePerSecond
+	if cfg != nil {
+		if s.SpaceMaxDepth <= 0 {
+			s.SpaceMaxDepth = cfg.Matrix.SpaceMaxDepth
+		}
+		if s.JoinRate <= 0 {
+			s.JoinRate = cfg.Matrix.JoinRatePerSecond
+		}
 	}
 	return s, nil
 }
@@ -157,8 +179,8 @@ func readSettings(rec *core.Record, s *Settings) {
 }
 
 // SaveSettings persists a settings value.
-func SaveSettings(app core.App, s Settings) error {
-	rec, err := EnsureSettings(app, config.Matrix{})
+func SaveSettings(app core.App, cfg *config.Config, s Settings) error {
+	rec, err := EnsureSettings(app, cfg)
 	if err != nil {
 		return err
 	}

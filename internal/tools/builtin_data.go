@@ -83,6 +83,9 @@ func (t *noteTool) Execute(ctx context.Context, inv *Invocation) (*Result, error
 		if err != nil {
 			return nil, UsageError("note %q not found", inv.Args[1])
 		}
+		if rec.GetString(pb.FieldRoomID) != string(inv.RoomID) && !hasOwnerRole(inv.Decision.Roles) {
+			return nil, UsageError("this note belongs to another room")
+		}
 		if rec.GetString(pb.FieldCreatedBy) != string(inv.Actor) && !hasModeratorRole(inv.Decision.Roles) {
 			return nil, UsageError("only the author or a moderator can delete this note")
 		}
@@ -144,6 +147,9 @@ func (t *remindTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 		if err != nil {
 			return nil, UsageError("reminder %q not found", inv.Args[1])
 		}
+		if rec.GetString(pb.FieldTargetRoomID) != string(inv.RoomID) && !hasOwnerRole(inv.Decision.Roles) {
+			return nil, UsageError("this reminder belongs to another room")
+		}
 		if rec.GetString(pb.FieldCreatedBy) != string(inv.Actor) && !hasModeratorRole(inv.Decision.Roles) {
 			return nil, UsageError("only the creator or a moderator can cancel this reminder")
 		}
@@ -180,6 +186,17 @@ func (t *remindTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 }
 
 func parseWhen(raw string) (time.Time, error) {
+	if len(raw) > 1 && (strings.HasSuffix(raw, "d") || strings.HasSuffix(raw, "w")) {
+		unit := 24 * time.Hour
+		if strings.HasSuffix(raw, "w") {
+			unit = 7 * 24 * time.Hour
+		}
+		n, err := strconv.Atoi(raw[:len(raw)-1])
+		if err == nil && n > 0 {
+			return time.Now().UTC().Add(time.Duration(n) * unit), nil
+		}
+		return time.Time{}, UsageError("time must be a duration like 10m/2h/1d or an RFC3339 timestamp")
+	}
 	if d, err := time.ParseDuration(raw); err == nil {
 		if d <= 0 {
 			return time.Time{}, UsageError("duration must be positive")
@@ -203,7 +220,7 @@ type scheduleTool struct{ baseTool }
 
 func newScheduleTool() *scheduleTool {
 	return &scheduleTool{baseTool{meta: newMeta("schedule", "Scheduled announcements", "Post recurring messages to this room.", "admin",
-		Command{Name: "schedule", Usage: "!schedule add <cron> <text> | !schedule list | !schedule pause|resume|del <id>", Description: "Manage cron announcements"})}}
+		Command{Name: "schedule", Usage: "!schedule add <min> <hour> <dom> <mon> <dow>|@macro <text> | !schedule list | !schedule pause|resume|del <id>", Description: "Manage cron announcements"})}}
 }
 
 func (t *scheduleTool) Execute(ctx context.Context, inv *Invocation) (*Result, error) {
@@ -212,8 +229,14 @@ func (t *scheduleTool) Execute(ctx context.Context, inv *Invocation) (*Result, e
 	}
 	switch strings.ToLower(inv.Args[0]) {
 	case "list":
+		filter := "tool = {:tool}"
+		params := map[string]any{"tool": "schedule"}
+		if !hasOwnerRole(inv.Decision.Roles) {
+			filter += " && target_room_id = {:room}"
+			params["room"] = string(inv.RoomID)
+		}
 		records, err := inv.Bot.App().FindRecordsByFilter(pb.CollectionJobs,
-			"tool = {:tool}", "next_run_at", 50, 0, map[string]any{"tool": "schedule"})
+			filter, "next_run_at", 50, 0, params)
 		if err != nil {
 			return nil, err
 		}
@@ -243,6 +266,9 @@ func (t *scheduleTool) Execute(ctx context.Context, inv *Invocation) (*Result, e
 		if err != nil {
 			return nil, UsageError("job %q not found", inv.Args[1])
 		}
+		if rec.GetString(pb.FieldTargetRoomID) != string(inv.RoomID) && !hasOwnerRole(inv.Decision.Roles) {
+			return nil, UsageError("this job belongs to another room")
+		}
 		if rec.GetString(pb.FieldCreatedBy) != string(inv.Actor) && !hasModeratorRole(inv.Decision.Roles) {
 			return nil, UsageError("only the creator or a moderator can change this job")
 		}
@@ -268,10 +294,21 @@ func (t *scheduleTool) Execute(ctx context.Context, inv *Invocation) (*Result, e
 		return &Result{Text: "Job updated."}, nil
 
 	case "add":
-		if len(inv.Args) < 3 {
+		var expr string
+		var textArgs []string
+		if len(inv.Args) >= 2 && strings.HasPrefix(inv.Args[1], "@") {
+			expr = inv.Args[1]
+			textArgs = inv.Args[2:]
+		} else {
+			if len(inv.Args) < 7 {
+				return nil, UsageError("usage: !schedule add <minute> <hour> <day> <month> <weekday> <text>")
+			}
+			expr = strings.Join(inv.Args[1:6], " ")
+			textArgs = inv.Args[6:]
+		}
+		if len(textArgs) == 0 {
 			return nil, UsageError("usage: !schedule add <cron> <text>")
 		}
-		expr := inv.Args[1]
 		if err := schedule.Validate(expr); err != nil {
 			return nil, err
 		}
@@ -279,7 +316,7 @@ func (t *scheduleTool) Execute(ctx context.Context, inv *Invocation) (*Result, e
 		if err != nil {
 			return nil, err
 		}
-		text := strings.Join(inv.Args[2:], " ")
+		text := strings.Join(textArgs, " ")
 		jobID, err := createJob(inv.Bot.App(), jobParams{
 			Name:       "announcement",
 			Tool:       "schedule",

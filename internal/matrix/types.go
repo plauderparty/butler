@@ -31,6 +31,10 @@ type RoomInfo struct {
 	TombstoneOf id.RoomID
 	UpgradedTo  id.RoomID
 
+	// AutoRejoin persists the auto-rejoin decision for this room so an
+	// intentional !leave survives a restart.
+	AutoRejoin bool
+
 	// JoinSource explains why the bot is in the room (invite, space, ...).
 	JoinSource string
 	// BlockedReason is set when a join attempt was refused by the homeserver.

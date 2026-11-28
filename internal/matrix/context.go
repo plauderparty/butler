@@ -24,15 +24,21 @@ func (b *Bot) ContextFor(actor id.UserID, evt *event.Event) *Context {
 		copyInfo := *info
 		info = &copyInfo
 	}
-	members := b.members[evt.RoomID]
+	actorState, actorKnown := MemberState{}, false
+	if members := b.members[evt.RoomID]; members != nil {
+		actorState, actorKnown = members[actor]
+	}
 	spaces := append([]id.RoomID(nil), b.spaces[evt.RoomID]...)
 	b.roomsMu.RUnlock()
 
-	actorJoined := true
-	if members != nil {
-		if m, ok := members[actor]; ok {
-			actorJoined = m.Membership == event.MembershipJoin
-		}
+	// For live timeline events Matrix guarantees the sender is a member of the
+	// joined room, so a cache miss does not mean "not joined". Jobs use
+	// ContextForRoom (no source) and get the strict default.
+	actorJoined := false
+	if actorKnown {
+		actorJoined = actorState.Membership == event.MembershipJoin
+	} else if evt.Mautrix.EventSource&event.SourceJoin != 0 {
+		actorJoined = true
 	}
 
 	kind := info.Kind()
@@ -110,3 +116,13 @@ func (b *Bot) ContextForRoom(actor id.UserID, roomID id.RoomID) *Context {
 
 // RoomInfo returns a snapshot of a cached room.
 func (b *Bot) RoomInfo(roomID id.RoomID) (RoomInfo, bool) { return b.roomInfo(roomID) }
+
+// ThreadRootOf returns the thread root of an event, or an empty ID when it is
+// not part of a thread.
+func ThreadRootOf(evt *event.Event) id.EventID {
+	root, ok := threadRoot(evt)
+	if !ok {
+		return ""
+	}
+	return root
+}

@@ -30,11 +30,14 @@ func upSeedSystem(app core.App) error {
 }
 
 func seedSettings(app core.App) error {
-	mcfg := config.Matrix{}
-	if cfg, err := config.Load(); err == nil {
-		mcfg = cfg.Matrix
+	if _, err := app.FindRecordById(pb.CollectionSettings, pb.SettingsRecordID); err == nil {
+		return nil
 	}
-	defaults := pb.DefaultSettings(mcfg)
+	seedCfg := &config.Config{}
+	if loaded, err := config.Load(); err == nil {
+		seedCfg = loaded
+	}
+	defaults := pb.DefaultSettings(seedCfg)
 
 	collection, err := app.FindCollectionByNameOrId(pb.CollectionSettings)
 	if err != nil {
@@ -88,6 +91,9 @@ func seedGroups(app core.App) error {
 		{pb.GroupEveryoneID, pb.GroupEveryone, "Everyone", "Every joined Matrix user. Used for safe, read-only tools.", 0},
 	}
 	for _, g := range groups {
+		if _, err := app.FindRecordById(pb.CollectionGroups, g.id); err == nil {
+			continue
+		}
 		rec := core.NewRecord(collection)
 		rec.Id = g.id
 		rec.Set(pb.FieldName, g.name)
@@ -125,6 +131,11 @@ func seedGrants(app core.App) error {
 
 	for _, s := range seeds {
 		for _, tool := range s.tools {
+			if _, err := app.FindFirstRecordByFilter(pb.CollectionGrants,
+				"group = {:group} && tool = {:tool} && scope_type = {:scope}",
+				map[string]any{"group": s.group, "tool": tool, "scope": pb.ScopeGlobal}); err == nil {
+				continue
+			}
 			rec := core.NewRecord(collection)
 			rec.Set(pb.FieldGroup, s.group)
 			rec.Set(pb.FieldTool, tool)
@@ -145,6 +156,9 @@ func seedGrants(app core.App) error {
 }
 
 func seedCryptoStatus(app core.App) error {
+	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err == nil {
+		return nil
+	}
 	collection, err := app.FindCollectionByNameOrId(pb.CollectionCryptoStatus)
 	if err != nil {
 		return fmt.Errorf("load crypto status collection: %w", err)

@@ -59,9 +59,12 @@ restarting never replays old commands.
 ### Idempotency
 
 Every message event is claimed in `matrix_inbox` by unique `event_id` before
-the tool runs. A homeserver retry or a crash after a partial batch therefore
-cannot run a command twice. `event_id` is the natural key; the raw event is
-kept for diagnostics until retention removes it.
+the tool runs. The sync loop is a small replacement for mautrix's default
+loop: it saves `next_batch` **after** a batch has been processed, so a crash
+replays the batch and the ledger prevents a command from running twice. If a
+claim fails, the batch is retried instead of advancing the token.
+`event_id` is the natural key; the raw event is kept for diagnostics until
+retention removes it.
 
 ### State mirror
 
@@ -159,7 +162,7 @@ The backup contains the Olm account and Megolm sessions. Treat it as a secret.
 |---|---|
 | Network / homeserver down | `/sync` retries with exponential backoff and jitter; outbox keeps rows. |
 | Access token revoked | `M_UNKNOWN_TOKEN` is recorded, password re-login is attempted once, otherwise an admin alert is sent and health turns red. |
-| Crash mid-batch | The sync token is only saved after the batch, so events are re-delivered; the inbox ledger makes them idempotent. |
+| Crash mid-batch | The sync token is saved after a successful batch, so events are re-delivered; the inbox ledger makes them idempotent. |
 | Rate limiting | Join queue spaces out joins; 429s reschedule using the server's delay. |
 | Room upgraded | Tombstone triggers a join of the replacement room when enabled. |
 | Bot kicked/banned | Membership is mirrored, jobs targeting the room are re-checked at run time, bans are never retried blindly. |

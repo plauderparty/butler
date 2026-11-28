@@ -4,15 +4,15 @@ package migrations
 
 import (
 	"fmt"
+	"slices"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// createCollection saves a collection and wraps the error with its name.
-//
-// PocketBase v0.42 no longer adds created/updated columns implicitly, so every
-// butler collection gets explicit autodate fields. Several features sort by
-// created and the retention cleanup depends on it.
+// createCollection saves a collection and merges missing fields/indexes when
+// it already exists. The merge makes migrations idempotent: a database created
+// before a schema field was added is upgraded instead of failing with
+// "collection name must be unique".
 func createCollection(app core.App, c *core.Collection) error {
 	if c.Fields.GetByName("created") == nil {
 		c.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true, System: true})
@@ -20,6 +20,30 @@ func createCollection(app core.App, c *core.Collection) error {
 	if c.Fields.GetByName("updated") == nil {
 		c.Fields.Add(&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true, System: true})
 	}
+
+	if existing, err := app.FindCollectionByNameOrId(c.Name); err == nil {
+		changed := false
+		for _, field := range c.Fields {
+			if existing.Fields.GetByName(field.GetName()) == nil {
+				existing.Fields.Add(field)
+				changed = true
+			}
+		}
+		for _, index := range c.Indexes {
+			if !slices.Contains(existing.Indexes, index) {
+				existing.Indexes = append(existing.Indexes, index)
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		if err := app.Save(existing); err != nil {
+			return fmt.Errorf("merge collection %s: %w", c.Name, err)
+		}
+		return nil
+	}
+
 	if err := app.Save(c); err != nil {
 		return fmt.Errorf("create collection %s: %w", c.Name, err)
 	}

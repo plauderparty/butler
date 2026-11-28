@@ -125,6 +125,7 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 
 	snap := q.bot.mutateRoom(req.RoomID, func(info *RoomInfo) {
 		info.Membership = event.MembershipJoin
+		info.AutoRejoin = q.bot.cfg.Matrix.AutoRejoin
 		info.JoinSource = req.Source
 		if req.ParentSpace != "" {
 			info.ParentSpace = req.ParentSpace

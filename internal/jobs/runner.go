@@ -53,7 +53,7 @@ func (r *Runner) Tick(ctx context.Context) {
 
 	now := time.Now().UTC()
 	records, err := r.bot.App().FindRecordsByFilter(pb.CollectionJobs,
-		"status = {:status} && next_run_at <= {:now}",
+		"status = {:status} && enabled = true && next_run_at <= {:now}",
 		"next_run_at", 50, 0,
 		map[string]any{"status": pb.JobActive, "now": pb.FilterDate(now)})
 	if err != nil {
@@ -89,19 +89,29 @@ func (r *Runner) execute(ctx context.Context, rec *core.Record, now time.Time) {
 		return
 	}
 
+	policy := rec.GetString(pb.FieldPermissionPolicy)
+	if policy == "" {
+		policy = "notify"
+	}
+	denyReason := ""
+
 	if creator != "" {
-		if member, err := r.bot.App().FindFirstRecordByFilter(pb.CollectionRoomMembers,
+		member, err := r.bot.App().FindFirstRecordByFilter(pb.CollectionRoomMembers,
 			"room_id = {:room} && user_id = {:user}",
-			map[string]any{"room": string(roomID), "user": creator}); err == nil {
-			if membership := member.GetString(pb.FieldMembership); membership != "join" {
-				r.advance(rec, now, "creator is no longer joined to the room")
-				return
-			}
+			map[string]any{"room": string(roomID), "user": creator})
+		switch {
+		case err != nil:
+			denyReason = "creator membership is unknown"
+		case member.GetString(pb.FieldMembership) != "join":
+			denyReason = "creator is no longer joined to the room"
 		}
 	}
 
-	if creator != "" && r.specs != nil {
-		if spec, err := r.specs.ToolSpec(toolKey); err == nil {
+	if denyReason == "" && r.specs != nil {
+		spec, err := r.specs.ToolSpec(toolKey)
+		if err != nil {
+			denyReason = "tool permission data is unavailable"
+		} else {
 			env := r.bot.ContextForRoom(id.UserID(creator), roomID)
 			decision := r.resolver.Resolve(ctx, perms.Request{
 				Actor:       creator,
@@ -111,24 +121,26 @@ func (r *Runner) execute(ctx context.Context, rec *core.Record, now time.Time) {
 				IsDM:        env.IsDM,
 				IsCall:      env.IsCall,
 				ActorPL:     env.ActorPL,
-				ActorJoined: env.ActorJoined,
+				ActorJoined: memberIsJoined(r.bot, roomID, creator),
 				BotPL:       env.BotPL,
 				Encrypted:   env.Encrypted,
 			}, spec)
 			if !decision.Allowed {
-				policy := rec.GetString(pb.FieldPermissionPolicy)
-				r.log.Info().Str("job_id", rec.Id).Str("reason", decision.Reason).Msg("job permission lost")
-				if policy == "run_as_bot" {
-					r.log.Warn().Str("job_id", rec.Id).Msg("running job as bot despite lost permission")
-				} else {
-					if policy == "notify" {
-						r.bot.Alert(ctx, fmt.Sprintf("Job %s (%s) skipped: %s", rec.Id, rec.GetString(pb.FieldName), decision.Reason))
-					}
-					r.advance(rec, now, "skipped: "+decision.Reason)
-					return
-				}
+				denyReason = decision.Reason
 			}
 		}
+	}
+
+	if denyReason != "" && policy != "run_as_bot" {
+		r.log.Info().Str("job_id", rec.Id).Str("reason", denyReason).Msg("job permission lost")
+		if policy == "notify" {
+			r.bot.Alert(ctx, fmt.Sprintf("Job %s (%s) skipped: %s", rec.Id, rec.GetString(pb.FieldName), denyReason))
+		}
+		r.advance(rec, now, "skipped: "+denyReason)
+		return
+	}
+	if denyReason != "" {
+		r.log.Warn().Str("job_id", rec.Id).Str("reason", denyReason).Msg("running job as bot despite lost permission")
 	}
 
 	opts := matrix.SendOptions{JobID: rec.Id, Origin: "job"}
@@ -224,6 +236,13 @@ func payloadString(rec *core.Record, key string) string {
 	}
 	value, _ := m[key].(string)
 	return value
+}
+
+func memberIsJoined(bot *matrix.Bot, roomID id.RoomID, userID string) bool {
+	member, err := bot.App().FindFirstRecordByFilter(pb.CollectionRoomMembers,
+		"room_id = {:room} && user_id = {:user}",
+		map[string]any{"room": string(roomID), "user": userID})
+	return err == nil && member.GetString(pb.FieldMembership) == "join"
 }
 
 func spacesToStrings(spaces []id.RoomID) []string {

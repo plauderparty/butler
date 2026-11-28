@@ -89,6 +89,12 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 
 		case event.StateMember:
 			content := evt.Content.AsMember()
+			if _, counted := b.counted[evt.RoomID]; !counted {
+				// The initial sync replays every member; do not add that to a
+				// count restored from the database.
+				info.MemberCount = 0
+				b.counted[evt.RoomID] = struct{}{}
+			}
 			if b.members[evt.RoomID] == nil {
 				b.members[evt.RoomID] = make(map[id.UserID]MemberState)
 			}
@@ -100,12 +106,15 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 			if known {
 				if prev.Membership != event.MembershipJoin && content.Membership == event.MembershipJoin {
 					info.MemberCount++
+					dirty = true
 				}
 				if prev.Membership == event.MembershipJoin && content.Membership != event.MembershipJoin && info.MemberCount > 0 {
 					info.MemberCount--
+					dirty = true
 				}
 			} else if content.Membership == event.MembershipJoin {
 				info.MemberCount++
+				dirty = true
 			}
 
 			if id.UserID(stateKey) == b.UserID() {
@@ -131,7 +140,7 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 				case event.MembershipBan:
 					info.BlockedReason = "banned from room"
 				}
-			} else if content.IsDirect && info.Type == "" {
+			} else if content.IsDirect && (info.Type == "" || info.Type == "room") {
 				info.IsDirect = true
 				info.Type = "dm"
 				dirty = true
@@ -149,6 +158,9 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 
 	if dirty {
 		b.persistRoom(snap)
+	}
+	if evt.Type == event.StateCreate && snap.Kind() == pb.RoomTypeSpace && snap.Membership == event.MembershipJoin {
+		b.StartSpaceWalk(evt.RoomID)
 	}
 
 	if evt.Type == event.StateSpaceChild {
@@ -186,7 +198,7 @@ func (b *Bot) mutateRoom(roomID id.RoomID, fn func(*RoomInfo)) RoomInfo {
 	defer b.roomsMu.Unlock()
 	info := b.rooms[roomID]
 	if info == nil {
-		info = &RoomInfo{RoomID: roomID, Type: "room"}
+		info = &RoomInfo{RoomID: roomID, Type: "room", AutoRejoin: b.cfg.Matrix.AutoRejoin}
 		b.rooms[roomID] = info
 	}
 	fn(info)
@@ -280,7 +292,6 @@ func (b *Bot) persistRoom(info RoomInfo) {
 
 	var rec *core.Record
 	var err error
-	created := false
 	if recID != "" {
 		rec, err = b.app.FindRecordById(pb.CollectionRooms, recID)
 	}
@@ -296,7 +307,6 @@ func (b *Bot) persistRoom(info RoomInfo) {
 		}
 		rec = core.NewRecord(collection)
 		rec.Set(pb.FieldRoomID, string(info.RoomID))
-		created = true
 	}
 
 	rec.Set(pb.FieldAlias, string(info.Alias))
@@ -312,9 +322,7 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	rec.Set(pb.FieldParentSpace, string(info.ParentSpace))
 	rec.Set(pb.FieldTombstoneOf, string(info.TombstoneOf))
 	rec.Set(pb.FieldUpgradedTo, string(info.UpgradedTo))
-	if created {
-		rec.Set(pb.FieldAutoRejoin, b.cfg.Matrix.AutoRejoin)
-	}
+	rec.Set(pb.FieldAutoRejoin, info.AutoRejoin)
 	if info.JoinSource != "" {
 		rec.Set(pb.FieldJoinSource, info.JoinSource)
 	}
@@ -376,6 +384,7 @@ func (b *Bot) loadRoomCache(ctx context.Context) {
 			TombstoneOf: id.RoomID(rec.GetString(pb.FieldTombstoneOf)),
 			UpgradedTo:  id.RoomID(rec.GetString(pb.FieldUpgradedTo)),
 			JoinSource:  rec.GetString(pb.FieldJoinSource),
+			AutoRejoin:  rec.GetBool(pb.FieldAutoRejoin),
 			LastEventAt: pb.TimeOf(rec, pb.FieldLastEventAt),
 		}
 		if raw := rec.Get(pb.FieldPowerLevels); raw != nil {
@@ -392,21 +401,7 @@ func (b *Bot) loadRoomCache(ctx context.Context) {
 	b.roomsMu.Unlock()
 
 	// Rebuild the room -> space index from the space_children mirror.
-	if collection, err := b.app.FindCollectionByNameOrId(pb.CollectionSpaceChildren); err == nil {
-		records, err := b.app.FindAllRecords(collection)
-		if err == nil {
-			b.roomsMu.Lock()
-			for _, rec := range records {
-				if rec.GetString(pb.FieldJoinStatus) != pb.JoinStatusJoined {
-					continue
-				}
-				spaceID := id.RoomID(rec.GetString(pb.FieldSpaceID))
-				childID := id.RoomID(rec.GetString(pb.FieldChildID))
-				b.spaces[childID] = appendUniqueRoom(b.spaces[childID], spaceID)
-			}
-			b.roomsMu.Unlock()
-		}
-	}
+	b.rebuildSpaceIndex()
 	b.log.Info().Int("rooms", roomCount).Msg("room cache loaded")
 }
 
@@ -512,11 +507,13 @@ func (b *Bot) markIntentionalLeave(roomID id.RoomID) {
 // maybeRejoin re-joins a public or restricted room after an unexpected leave.
 // It is rate limited per room and never fights an intentional leave.
 func (b *Bot) maybeRejoin(info RoomInfo, reason string) {
-	if !b.cfg.Matrix.AutoRejoin {
+	if !info.AutoRejoin || info.UpgradedTo != "" {
 		return
 	}
+	// Only rooms that can be joined without an invite are candidates.
 	switch info.JoinRule {
-	case event.JoinRuleInvite, event.JoinRuleKnock, event.JoinRulePrivate:
+	case event.JoinRulePublic, event.JoinRuleRestricted:
+	default:
 		return
 	}
 	b.rejoinMu.Lock()
@@ -547,13 +544,19 @@ func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
 		{"UPDATE tool_scopes SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
 		{"UPDATE permission_grants SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
 		{"UPDATE permission_group_members SET subject_id = {:new} WHERE subject_type = 'room' AND subject_id = {:old}", string(oldID)},
-		{"UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed')", string(oldID)},
+		{"UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed', 'sending')", string(oldID)},
 		{"UPDATE OR IGNORE space_children SET child_id = {:new} WHERE child_id = {:old}", string(oldID)},
+		{"UPDATE OR IGNORE space_children SET space_id = {:new} WHERE space_id = {:old}", string(oldID)},
+		{"UPDATE matrix_rooms SET parent_space = {:new} WHERE parent_space = {:old}", string(oldID)},
 	}
 	for _, u := range updates {
 		if _, err := b.app.DB().NewQuery(u.query).
 			Bind(dbx.Params{"new": string(newID), "old": u.old}).Execute(); err != nil {
 			b.log.Debug().Err(err).Msg("room reference migration step failed")
 		}
+	}
+	b.rebuildSpaceIndex()
+	if b.onRoomUpgrade != nil {
+		b.onRoomUpgrade()
 	}
 }

@@ -56,6 +56,7 @@ type Bot struct {
 	members map[id.RoomID]map[id.UserID]MemberState
 	spaces  map[id.RoomID][]id.RoomID
 	roomIDs map[id.RoomID]string
+	counted map[id.RoomID]struct{}
 
 	memberCh chan MemberUpdate
 
@@ -66,8 +67,9 @@ type Bot struct {
 	rejoinAt      map[id.RoomID]time.Time
 	intentionalAt map[id.RoomID]time.Time
 
-	walkMu  sync.Mutex
-	walking map[id.RoomID]struct{}
+	walkMu        sync.Mutex
+	walking       map[id.RoomID]struct{}
+	onRoomUpgrade func()
 
 	sink Sink
 
@@ -79,6 +81,7 @@ type Bot struct {
 	lastSyncAt  atomic.Int64
 	cryptoReady atomic.Bool
 	authErr     atomic.Value
+	syncErr     atomic.Value
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -88,7 +91,7 @@ type Bot struct {
 
 // New constructs the bot without connecting. Call Start to connect.
 func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (*Bot, error) {
-	settings, err := pb.LoadSettings(app, cfg.Matrix)
+	settings, err := pb.LoadSettings(app, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +105,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		members:       make(map[id.RoomID]map[id.UserID]MemberState),
 		spaces:        make(map[id.RoomID][]id.RoomID),
 		roomIDs:       make(map[id.RoomID]string),
+		counted:       make(map[id.RoomID]struct{}),
 		memberCh:      make(chan MemberUpdate, 4096),
 		userSeen:      make(map[string]string),
 		rejoinAt:      make(map[id.RoomID]time.Time),
@@ -109,6 +113,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		walking:       make(map[id.RoomID]struct{}),
 	}
 	b.authErr.Store("")
+	b.syncErr.Store("")
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
 	return b, nil
@@ -122,6 +127,10 @@ func (b *Bot) Version() string { return b.version }
 
 // ApplyProfile pushes the configured profile to the homeserver.
 func (b *Bot) ApplyProfile(ctx context.Context) error { return b.applyProfile(ctx) }
+
+// SetRoomUpgradeHook runs after a room-upgrade reference migration, e.g. to
+// invalidate the permission resolver cache.
+func (b *Bot) SetRoomUpgradeHook(fn func()) { b.onRoomUpgrade = fn }
 
 // SetSink wires the command dispatcher.
 func (b *Bot) SetSink(s Sink) { b.sink = s }
@@ -150,7 +159,7 @@ func (b *Bot) Settings() pb.Settings {
 
 // ReloadSettings refreshes settings from PocketBase.
 func (b *Bot) ReloadSettings() error {
-	s, err := pb.LoadSettings(b.app, b.cfg.Matrix)
+	s, err := pb.LoadSettings(b.app, b.cfg)
 	if err != nil {
 		return err
 	}
@@ -245,6 +254,9 @@ func (b *Bot) Start(parent context.Context) error {
 		return err
 	}
 
+	// Invite room state arrives as separate state events; move it onto the
+	// invite event so the policy can see the create/join-rules/name events.
+	syncer.OnSync(cli.MoveInviteState)
 	syncer.OnEvent(b.handleEvent)
 	syncer.OnSync(func(ctx context.Context, resp *mautrix.RespSync, since string) bool {
 		b.lastSyncAt.Store(time.Now().UnixMilli())
@@ -259,11 +271,12 @@ func (b *Bot) Start(parent context.Context) error {
 	b.cancel = cancel
 	b.startedAt = time.Now()
 
-	b.wg.Add(4)
-	go func() {
-		defer b.wg.Done()
-		b.runSync(ctx)
-	}()
+	// Hydrate and reconcile before /sync starts so a batch can never race the
+	// cache rebuild or the stale-room scan.
+	b.loadRoomCache(ctx)
+	b.reconcileJoinedRooms(ctx)
+
+	b.wg.Add(3)
 	go func() {
 		defer b.wg.Done()
 		b.outbox.Run(ctx)
@@ -276,10 +289,13 @@ func (b *Bot) Start(parent context.Context) error {
 		defer b.wg.Done()
 		b.flushMembers(ctx)
 	}()
-
-	b.loadRoomCache(ctx)
-	b.reconcileJoinedRooms(ctx)
 	b.resumePendingJoins(ctx)
+
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		b.runSync(ctx)
+	}()
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).
 		Str("device_id", string(cli.DeviceID)).
@@ -362,44 +378,142 @@ func (b *Bot) loginWithPassword(ctx context.Context) error {
 }
 
 func (b *Bot) runSync(ctx context.Context) {
+	// This is a deliberate replacement for mautrix's SyncWithContext, which
+	// saves the next_batch token *before* dispatching events. Saving after a
+	// successful pass makes the inbox ledger at-least-once: a crash replays the
+	// batch and event_id de-duplication prevents double execution.
+	filterID, err := b.cli.Store.LoadFilterID(ctx, b.cli.UserID)
+	if err != nil {
+		b.log.Error().Err(err).Msg("cannot load sync filter")
+		return
+	}
+	if filterID == "" {
+		resFilter, ferr := b.cli.CreateFilter(ctx, b.cli.Syncer.GetFilterJSON(b.cli.UserID))
+		if ferr != nil {
+			b.log.Error().Err(ferr).Msg("cannot create sync filter")
+			return
+		}
+		filterID = resFilter.FilterID
+		if serr := b.cli.Store.SaveFilterID(ctx, b.cli.UserID, filterID); serr != nil {
+			b.log.Error().Err(serr).Msg("cannot persist sync filter")
+			return
+		}
+	}
+
+	since, err := b.cli.Store.LoadNextBatch(ctx, b.cli.UserID)
+	if err != nil {
+		b.log.Error().Err(err).Msg("cannot load sync token")
+		return
+	}
+
 	backoff := time.Second
+	failures := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := b.cli.SyncWithContext(ctx)
+		timeout := 30000
+		if since == "" || failures > 0 {
+			timeout = 0
+		}
+		resp, err := b.cli.SyncRequest(ctx, timeout, since, filterID, false, b.cli.SyncPresence)
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil {
+		if err != nil {
+			failures++
+			if errors.Is(err, mautrix.MUnknownToken) {
+				b.authErr.Store(err.Error())
+				b.log.Error().Err(err).Msg("token rejected; trying password re-login if configured")
+				if b.cfg.Matrix.Password != "" {
+					if lerr := b.loginWithPassword(ctx); lerr == nil {
+						b.authErr.Store("")
+						b.syncErr.Store("")
+						failures = 0
+						continue
+					}
+				}
+				b.Alert(ctx, "Matrix access token was rejected. Update MATRIX_ACCESS_TOKEN and restart the bot.")
+				return
+			}
+			wait, fatal := b.failedSyncWait(resp, err)
+			if fatal != nil {
+				b.log.Error().Err(fatal).Msg("fatal sync error")
+				return
+			}
+			if wait <= 0 {
+				wait = backoff
+			}
+			jitter := time.Duration(rand.Int63n(int64(wait/2 + 1)))
+			b.log.Warn().Err(err).Dur("retry_in", wait+jitter).Msg("sync failed")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait + jitter):
+			}
+			if backoff < 2*time.Minute {
+				backoff *= 2
+			}
 			continue
 		}
-		if errors.Is(err, mautrix.MUnknownToken) {
-			b.authErr.Store(err.Error())
-			b.log.Error().Err(err).Msg("access token rejected; attempting re-login if a password is configured")
-			if b.cfg.Matrix.Password != "" {
-				if lerr := b.loginWithPassword(ctx); lerr == nil {
-					b.authErr.Store("")
-					backoff = time.Second
-					continue
-				}
+		failures = 0
+		backoff = time.Second
+
+		processed := false
+		for attempt := 0; attempt < 3; attempt++ {
+			perr := b.cli.Syncer.ProcessResponse(ctx, resp, since)
+			if perr == nil {
+				perr = b.takeSyncErr()
 			}
-			b.Alert(ctx, "Matrix access token was rejected. Update MATRIX_ACCESS_TOKEN and restart the bot.")
-			return
+			if perr != nil {
+				b.log.Error().Err(perr).Int("attempt", attempt+1).Msg("sync processing failed; retrying batch")
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Duration(attempt+1) * 2 * time.Second):
+				}
+				continue
+			}
+			processed = true
+			break
+		}
+		if !processed {
+			b.Alert(ctx, "A sync batch could not be processed after retries and was skipped. Check the logs.")
 		}
 
-		jitter := time.Duration(rand.Int63n(int64(backoff / 2)))
-		wait := backoff + jitter
-		b.log.Warn().Err(err).Dur("retry_in", wait).Msg("sync failed")
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
+		if err := b.cli.Store.SaveNextBatch(ctx, b.cli.UserID, resp.NextBatch); err != nil {
+			b.log.Error().Err(err).Msg("cannot persist sync token; will retry the same batch")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			continue
 		}
-		if backoff < 2*time.Minute {
-			backoff *= 2
-		}
+		since = resp.NextBatch
+		b.lastSyncAt.Store(time.Now().UnixMilli())
 	}
+}
+
+func (b *Bot) takeSyncErr() error {
+	msg, _ := b.syncErr.Load().(string)
+	if msg == "" {
+		return nil
+	}
+	b.syncErr.Store("")
+	return errors.New(msg)
+}
+
+// failedSyncWait mirrors mautrix's backoff hook and lets it veto retries.
+func (b *Bot) failedSyncWait(resp *mautrix.RespSync, err error) (time.Duration, error) {
+	if b.cli.Syncer == nil {
+		return time.Second, nil
+	}
+	wait, ferr := b.cli.Syncer.OnFailedSync(resp, err)
+	if ferr != nil {
+		return 0, ferr
+	}
+	return wait, nil
 }
 
 // Alert sends an operational warning to the admin room when one is configured.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -49,18 +50,20 @@ func (b *Bot) walkSpace(ctx context.Context, spaceID id.RoomID) error {
 				return fmt.Errorf("hierarchy for %s: %w", current.id, err)
 			}
 			for _, child := range resp.Rooms {
-				if _, seen := visited[child.RoomID]; seen {
-					continue
-				}
-				visited[child.RoomID] = struct{}{}
-
 				childType := pb.RoomTypeRoom
 				if child.RoomType == event.RoomTypeSpace {
 					childType = pb.RoomTypeSpace
 				}
 				via, order, suggested := childMeta(child, current.id)
 				status, joinable := joinStatusForRule(child.JoinRule)
+				// Record every parent edge, even for a room reached through
+				// another space, so space-scoped grants stay accurate.
 				b.upsertSpaceChild(current.id, child, childType, via, order, suggested, status)
+
+				if _, seen := visited[child.RoomID]; seen {
+					continue
+				}
+				visited[child.RoomID] = struct{}{}
 
 				if joinable {
 					b.joins.Enqueue(JoinRequest{
@@ -153,7 +156,11 @@ func (b *Bot) upsertSpaceChild(spaceID id.RoomID, child *mautrix.ChildRoomsChunk
 	}
 	if err := b.app.Save(rec); err != nil {
 		b.log.Debug().Err(err).Str("child_id", string(child.RoomID)).Msg("failed to mirror space child")
+		return
 	}
+	b.roomsMu.Lock()
+	b.spaces[child.RoomID] = appendUniqueRoom(b.spaces[child.RoomID], spaceID)
+	b.roomsMu.Unlock()
 }
 
 // handleSpaceChild reacts to a new m.space.child event. New children of an
@@ -168,7 +175,7 @@ func (b *Bot) handleSpaceChild(ctx context.Context, evt *event.Event, space Room
 	}
 	// m.space.child is only valid in space rooms, so the create event may not
 	// have been processed yet during an initial sync. Trust the event type.
-	if space.Membership != event.MembershipJoin {
+	if space.Membership != event.MembershipJoin || space.Kind() != pb.RoomTypeSpace {
 		return
 	}
 	childID := id.RoomID(*evt.StateKey)
@@ -176,6 +183,11 @@ func (b *Bot) handleSpaceChild(ctx context.Context, evt *event.Event, space Room
 		return
 	}
 	content := evt.Content.AsSpaceChild()
+	if len(content.Via) == 0 && content.Order == "" {
+		// An m.space.child event with empty content removes the child.
+		b.removeSpaceChild(evt.RoomID, childID)
+		return
+	}
 	via := content.Via
 	if len(via) == 0 {
 		via = []string{serverName(childID)}
@@ -273,11 +285,13 @@ func (b *Bot) LeaveRoom(ctx context.Context, roomID id.RoomID, reason string) er
 	}
 	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
 		info.Membership = event.MembershipLeave
+		info.AutoRejoin = false
 		if reason != "" {
 			info.BlockedReason = reason
 		}
 	})
 	b.persistRoom(snap)
+	b.dropRoomEdges(roomID)
 	return nil
 }
 
@@ -332,4 +346,79 @@ func (b *Bot) StartSpaceWalk(spaceID id.RoomID) {
 			b.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("space walk failed")
 		}
 	}()
+}
+
+// removeSpaceChild applies an m.space.child removal: the row is deleted, the
+// in-memory space edge disappears and jobs keep running in the child room.
+func (b *Bot) removeSpaceChild(spaceID, childID id.RoomID) {
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionSpaceChildren,
+		"space_id = {:space} && child_id = {:child}",
+		map[string]any{"space": string(spaceID), "child": string(childID)})
+	if err == nil {
+		_ = b.app.Delete(rec)
+	}
+	b.roomsMu.Lock()
+	parents := b.spaces[childID][:0]
+	for _, parent := range b.spaces[childID] {
+		if parent != spaceID {
+			parents = append(parents, parent)
+		}
+	}
+	if len(parents) == 0 {
+		delete(b.spaces, childID)
+	} else {
+		b.spaces[childID] = parents
+	}
+	b.roomsMu.Unlock()
+}
+
+// dropRoomEdges removes a room from the space index and marks its children
+// rows as left when it was itself a space.
+func (b *Bot) dropRoomEdges(roomID id.RoomID) {
+	b.roomsMu.Lock()
+	delete(b.spaces, roomID)
+	for child, parents := range b.spaces {
+		kept := parents[:0]
+		for _, parent := range parents {
+			if parent != roomID {
+				kept = append(kept, parent)
+			}
+		}
+		if len(kept) == 0 {
+			delete(b.spaces, child)
+		} else {
+			b.spaces[child] = kept
+		}
+	}
+	b.roomsMu.Unlock()
+
+	if _, err := b.app.DB().NewQuery(
+		"UPDATE space_children SET join_status = {:left} WHERE space_id = {:space}").
+		Bind(dbx.Params{"left": pb.JoinStatusLeft, "space": string(roomID)}).Execute(); err != nil {
+		b.log.Debug().Err(err).Msg("failed to mark space children as left")
+	}
+}
+
+// rebuildSpaceIndex reconstructs the room -> space mapping from the database,
+// only counting parents the bot is actually joined to.
+func (b *Bot) rebuildSpaceIndex() {
+	records, err := b.app.FindAllRecords(pb.CollectionSpaceChildren)
+	if err != nil {
+		return
+	}
+	index := make(map[id.RoomID][]id.RoomID)
+	for _, rec := range records {
+		if rec.GetString(pb.FieldJoinStatus) != pb.JoinStatusJoined {
+			continue
+		}
+		spaceID := id.RoomID(rec.GetString(pb.FieldSpaceID))
+		childID := id.RoomID(rec.GetString(pb.FieldChildID))
+		if info, ok := b.roomInfo(spaceID); !ok || info.Membership != event.MembershipJoin {
+			continue
+		}
+		index[childID] = appendUniqueRoom(index[childID], spaceID)
+	}
+	b.roomsMu.Lock()
+	b.spaces = index
+	b.roomsMu.Unlock()
 }

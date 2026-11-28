@@ -148,11 +148,11 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	sendType := evtType
 	sendContent := content
 	if o.bot.IsEncrypted(roomID) {
-		if o.bot.cli.Crypto == nil {
+		if o.bot.Crypto() == nil {
 			o.fail(rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
 			return
 		}
-		encrypted, err := o.bot.cli.Crypto.Encrypt(ctx, roomID, evtType, content)
+		encrypted, err := o.bot.Crypto().Encrypt(ctx, roomID, evtType, content)
 		if err != nil {
 			o.fail(rec, fmt.Errorf("encrypt message: %w", err), false)
 			return
@@ -163,7 +163,8 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 
 	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	resp, err := o.bot.cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent)
+	resp, err := o.bot.cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
+		mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
 	if err != nil {
 		o.fail(rec, err, isPermanentSendError(err))
 		return

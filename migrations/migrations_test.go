@@ -93,3 +93,45 @@ func TestMigrationsAreSuperuserOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestMigrationsAreIdempotent ensures a database created before a schema
+// field was added is upgraded by re-running the migration, instead of failing
+// with a duplicate-collection error.
+func TestMigrationsAreIdempotent(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("create test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	for i := 0; i < 2; i++ {
+		if err := upCoreCollections(app); err != nil {
+			t.Fatalf("upCoreCollections pass %d: %v", i+1, err)
+		}
+		if err := upPermissionCollections(app); err != nil {
+			t.Fatalf("upPermissionCollections pass %d: %v", i+1, err)
+		}
+		if err := upToolCollections(app); err != nil {
+			t.Fatalf("upToolCollections pass %d: %v", i+1, err)
+		}
+	}
+
+	rooms, err := app.FindCollectionByNameOrId(pb.CollectionRooms)
+	if err != nil {
+		t.Fatalf("rooms collection: %v", err)
+	}
+	if rooms.Fields.GetByName(pb.FieldMembership) == nil {
+		t.Fatal("membership field was not merged into matrix_rooms")
+	}
+	if rooms.Fields.GetByName("created") == nil || rooms.Fields.GetByName("updated") == nil {
+		t.Fatal("autodate fields are missing")
+	}
+
+	invites, err := app.FindCollectionByNameOrId(pb.CollectionInvites)
+	if err != nil {
+		t.Fatalf("invites collection: %v", err)
+	}
+	if invites.Fields.GetByName(pb.FieldHandledAt) == nil {
+		t.Fatal("handled_at field is missing")
+	}
+}

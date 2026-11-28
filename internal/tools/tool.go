@@ -236,7 +236,10 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	tool, exists := r.byCommand[command]
 	r.mu.RUnlock()
 	if !exists {
-		r.reply(ctx, evt, fmt.Sprintf("Unknown command %q. Try %shelp.", command, prefix))
+		if ok, _ := r.limiter.Allow("__unknown", string(evt.Sender), string(evt.RoomID),
+			perms.ToolSpec{CooldownSeconds: 2}); ok {
+			r.reply(ctx, evt, fmt.Sprintf("Unknown command %q. Try %shelp.", command, prefix))
+		}
 		return
 	}
 
@@ -264,6 +267,12 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	}
 	decision := r.resolver.Resolve(ctx, req, spec)
 	if !decision.Allowed {
+		// Rate limit denial replies and audit rows too, otherwise any user can
+		// flood the database by repeating a forbidden command.
+		if ok, _ := r.limiter.Allow("deny|"+tool.Key(), string(evt.Sender), string(evt.RoomID),
+			perms.ToolSpec{CooldownSeconds: 2}); !ok {
+			return
+		}
 		r.Audit(AuditEntry{
 			Actor:   string(evt.Sender),
 			Role:    strings.Join(decision.Roles, ","),
@@ -322,9 +331,9 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		r.reply(ctx, evt, "Error: "+err.Error())
 	} else if result != nil && !result.NoReply && result.Text != "" {
 		if result.HTML != "" {
-			r.send(ctx, evt.RoomID, result.Text, result.HTML, result.Notice, result.Mentions)
+			r.send(ctx, evt.RoomID, result.Text, result.HTML, result.Notice, result.Mentions, env.ThreadRoot)
 		} else {
-			r.send(ctx, evt.RoomID, result.Text, "", result.Notice, result.Mentions)
+			r.send(ctx, evt.RoomID, result.Text, "", result.Notice, result.Mentions, env.ThreadRoot)
 		}
 	}
 	r.Audit(entry)
@@ -400,11 +409,11 @@ func (r *Registry) ToolRow(key string) (*core.Record, error) {
 }
 
 func (r *Registry) reply(ctx context.Context, evt *event.Event, text string) {
-	_, _ = r.bot.Reply(ctx, evt, text)
+	_, _ = r.bot.Reply(ctx, evt, text, matrix.SendOptions{ThreadRoot: matrix.ThreadRootOf(evt)})
 }
 
-func (r *Registry) send(ctx context.Context, roomID id.RoomID, text, htmlBody string, notice bool, mentions []id.UserID) {
-	opts := matrix.SendOptions{Notice: notice, Mentions: mentions}
+func (r *Registry) send(ctx context.Context, roomID id.RoomID, text, htmlBody string, notice bool, mentions []id.UserID, threadRoot id.EventID) {
+	opts := matrix.SendOptions{Notice: notice, Mentions: mentions, ThreadRoot: threadRoot}
 	if htmlBody != "" {
 		opts.HTML = htmlBody
 	}

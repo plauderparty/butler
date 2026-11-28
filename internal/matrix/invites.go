@@ -128,9 +128,6 @@ func inviteFromStripped(evt *event.Event) inviteDetails {
 			d.Alias = string(stateEvt.Content.AsCanonicalAlias().Alias)
 		}
 	}
-	if d.Kind == "" {
-		d.Kind = pb.RoomTypeRoom
-	}
 	return d
 }
 
@@ -152,14 +149,21 @@ func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails) *core.Record
 	rec.Set(pb.FieldInviter, string(evt.Sender))
 	rec.Set(pb.FieldJoinRule, string(details.JoinRule))
 	rec.Set(pb.FieldIsDirect, details.IsDirect)
-	rec.Set(pb.FieldAttempts, rec.GetInt(pb.FieldAttempts)+1)
-	// A fresh invite restarts the policy: clear any previous decision so the
-	// dashboard can decide again and the poller picks it up.
-	rec.Set(pb.FieldStatus, pb.InviteStatusPending)
-	rec.Set(pb.FieldDecidedBy, "")
-	rec.Set(pb.FieldDecidedAt, time.Time{})
-	rec.Set(pb.FieldHandledAt, time.Time{})
-	rec.Set(pb.FieldError, "")
+	// Only a genuinely newer invite restarts the policy. A re-delivered invite
+	// from sync must not erase a dashboard decision that is waiting for the
+	// poller (or one that already ran).
+	updated := pb.TimeOf(rec, "updated")
+	reset := updated.IsZero() || evt.Timestamp > updated.UnixMilli()
+	if reset {
+		rec.Set(pb.FieldStatus, pb.InviteStatusPending)
+		rec.Set(pb.FieldDecidedBy, "")
+		rec.Set(pb.FieldDecidedAt, time.Time{})
+		rec.Set(pb.FieldHandledAt, time.Time{})
+		rec.Set(pb.FieldError, "")
+		rec.Set(pb.FieldAttempts, 1)
+	} else {
+		rec.Set(pb.FieldAttempts, rec.GetInt(pb.FieldAttempts)+1)
+	}
 	if err := b.app.Save(rec); err != nil {
 		b.log.Warn().Err(err).Msg("failed to persist invite")
 		return nil
@@ -224,11 +228,19 @@ func (b *Bot) ApproveInvite(ctx context.Context, roomID id.RoomID, approve bool,
 	if err != nil {
 		return fmt.Errorf("invite for %s not found", roomID)
 	}
+	info, known := b.roomInfo(roomID)
 	if approve {
-		// Always enqueue: a dashboard decision sets the status to accepted
-		// before this runs, so an early return would never join. The join
-		// queue de-duplicates concurrent requests.
+		if known && info.Membership == event.MembershipJoin {
+			b.setInviteStatus(rec, pb.InviteStatusAccepted, by, "")
+			return nil
+		}
+		// A dashboard decision sets the status to accepted before this runs, so
+		// always enqueue; the join queue de-duplicates concurrent requests.
 		b.acceptInvite(ctx, rec, roomID, by)
+		return nil
+	}
+	if known && info.Membership != event.MembershipInvite {
+		// Never leave a room the bot actually joined because of an old record.
 		return nil
 	}
 	b.rejectInvite(ctx, rec, roomID, "rejected by "+by)

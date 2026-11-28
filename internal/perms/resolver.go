@@ -214,6 +214,9 @@ func (r *Resolver) Resolve(ctx context.Context, req Request, spec ToolSpec) Deci
 			if !g.Enabled || !hasAction(g.Actions, ActionInvoke) {
 				continue
 			}
+			if g.Effect != pb.EffectAllow && g.Effect != pb.EffectDeny {
+				continue
+			}
 			if !scopeMatches(g, req) || !conditionsMatch(g.Conditions, req) {
 				continue
 			}
@@ -311,7 +314,7 @@ func (r *Resolver) roles(req Request, snap *snapshot) []string {
 
 func (r *Resolver) inGroup(req Request, snap *snapshot, slug string) bool {
 	g := snap.bySlug[slug]
-	if g == nil {
+	if g == nil || !g.Enabled {
 		return false
 	}
 	for _, m := range snap.members {
@@ -552,9 +555,9 @@ func (r *Resolver) settings() pb.Settings {
 	if !r.settingsAt.IsZero() && time.Since(r.settingsAt) < 5*time.Second {
 		return r.settingsVal
 	}
-	s, err := pb.LoadSettings(r.app, r.cfg.Matrix)
+	s, err := pb.LoadSettings(r.app, r.cfg)
 	if err != nil {
-		s = pb.DefaultSettings(r.cfg.Matrix)
+		s = pb.DefaultSettings(r.cfg)
 	}
 	r.settingsVal = s
 	r.settingsAt = time.Now()

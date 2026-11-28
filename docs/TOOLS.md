@@ -42,14 +42,14 @@ type Invocation struct {
 | `!whoami` | Actor, roles, room kind, power levels, spaces |
 | `!echo <text>` | Reference tool |
 | `!note add\|list\|del` | Room notes in `tool_notes` |
-| `!remind <duration\|RFC3339> <text>`, `!remind list`, `!remind cancel <id>` | One-shot job |
+| `!remind <10m\|2h\|1d\|RFC3339> <text>`, `!remind list`, `!remind cancel <id>` | One-shot job |
 | `!warn <user> <reason>`, `!warn list [user]`, `!warn clear <user>` | Warnings in `tool_warnings` |
 | `!mod kick\|ban\|unban <user> [reason]`, `!mod redact <event> [reason]` | Moderation with power-level checks |
 | `!invite list\|accept\|deny\|info <room>` | Manual invite approvals |
 | `!join <room-or-alias>` | Rate-limited join |
 | `!leave [room]` | Leave a room; a space also leaves children when configured |
 | `!space list\|sync\|children\|leave <space>` | Space management |
-| `!schedule add <cron> <text>`, `!schedule list\|pause\|resume\|del` | Cron announcements |
+| `!schedule add <min> <hour> <dom> <mon> <dow>\|@macro <text>`, `!schedule list\|pause\|resume\|del` | Cron announcements |
 | `!audit [n]` | Recent audit entries |
 | `!profile show\|apply` | Show or push profile and presence |
 | `!config show` / `!config set <key> <value>` | Runtime policy settings |

@@ -40,14 +40,13 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 			Str("sender", string(evt.Sender)).
 			Msg("failed to decrypt event")
 	}
-	b.cli.Crypto = helper
-
 	if err := helper.Init(ctx); err != nil {
 		return b.cryptoFailure(ctx, fmt.Errorf(
 			"initialise crypto: %w (hint: if this device was logged out or deleted on the homeserver, "+
 				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
 	}
 	b.crypto = helper
+	b.cli.Crypto = helper
 	b.cryptoReady.Store(true)
 
 	if err := b.saveCryptoStatus(ctx, helper, ""); err != nil {
@@ -60,6 +59,11 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 }
 
 func (b *Bot) cryptoFailure(ctx context.Context, err error) error {
+	if b.cli != nil {
+		b.cli.Crypto = nil
+	}
+	b.crypto = nil
+	b.cryptoReady.Store(false)
 	_ = b.saveCryptoStatus(ctx, nil, err.Error())
 	if b.cfg.Matrix.RequireE2EE {
 		return err
@@ -97,15 +101,23 @@ func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoH
 // IsEncrypted reports whether messages to the room must be encrypted. It is
 // driven by the crypto state store so it stays correct after restarts.
 func (b *Bot) IsEncrypted(roomID id.RoomID) bool {
-	if b.crypto != nil {
-		if enc, err := b.crypto.Machine().StateStore.IsEncrypted(context.Background(), roomID); err == nil {
-			return enc
-		}
-	}
 	b.roomsMu.RLock()
-	defer b.roomsMu.RUnlock()
+	cached := false
 	if info, ok := b.rooms[roomID]; ok {
-		return info.Encrypted
+		cached = info.Encrypted
 	}
-	return false
+	b.roomsMu.RUnlock()
+	if cached {
+		return true
+	}
+	if b.crypto == nil {
+		return false
+	}
+	enc, err := b.crypto.Machine().StateStore.IsEncrypted(context.Background(), roomID)
+	if err != nil {
+		// Fail closed: an unreadable state store must never turn an unknown room
+		// into a plaintext send.
+		return true
+	}
+	return enc
 }

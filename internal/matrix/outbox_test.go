@@ -40,7 +40,7 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		app:      app,
 		log:      zerolog.Nop(),
 		cli:      cli,
-		settings: pb.DefaultSettings(config.Matrix{}),
+		settings: pb.DefaultSettings(&config.Config{}),
 		rooms:    map[id.RoomID]*RoomInfo{},
 		members:  map[id.RoomID]map[id.UserID]MemberState{},
 		spaces:   map[id.RoomID][]id.RoomID{},

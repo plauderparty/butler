@@ -97,21 +97,33 @@ func (a *App) bindHooks() {
 					a.log.Warn().Err(err).Msg("closing mautrix database before restore")
 				}
 			}
-			return e.Next()
+			if err := e.Next(); err != nil {
+				// PocketBase reverts a failed restore but only restarts on
+				// success, which would leave a stopped bot behind. Restart the
+				// process so it reconnects with the unchanged data.
+				a.log.Error().Err(err).Msg("restore failed; restarting to recover")
+				if rerr := e.App.Restart(); rerr != nil {
+					a.log.Error().Err(rerr).Msg("restart after failed restore also failed")
+				}
+				return err
+			}
+			return nil
 		},
 	})
 
-	newRecordHook := func() *hook.Handler[*core.RecordEvent] {
+	newRecordHook := func(reloadSettings bool) *hook.Handler[*core.RecordEvent] {
 		return &hook.Handler[*core.RecordEvent]{
 			Func: func(e *core.RecordEvent) error {
-				a.onRecordChange(e)
+				a.onRecordChange(e, reloadSettings)
 				return e.Next()
 			},
 		}
 	}
-	a.PB.OnRecordAfterCreateSuccess().Bind(newRecordHook())
-	a.PB.OnRecordAfterUpdateSuccess().Bind(newRecordHook())
-	a.PB.OnRecordAfterDeleteSuccess().Bind(newRecordHook())
+	a.PB.OnRecordAfterCreateSuccess().Bind(newRecordHook(true))
+	a.PB.OnRecordAfterUpdateSuccess().Bind(newRecordHook(true))
+	// A delete must not call ReloadSettings: EnsureSettings would recreate the
+	// singleton and silently undo the deletion.
+	a.PB.OnRecordAfterDeleteSuccess().Bind(newRecordHook(false))
 }
 
 func (a *App) start(pbApp core.App) error {
@@ -143,6 +155,7 @@ func (a *App) start(pbApp core.App) error {
 		return fmt.Errorf("register built-in tools: %w", err)
 	}
 	bot.SetSink(a.registry)
+	bot.SetRoomUpgradeHook(a.resolver.Invalidate)
 
 	a.jobs = jobs.New(bot, a.resolver, a.registry, a.log)
 
@@ -189,14 +202,14 @@ func (a *App) shutdown() {
 }
 
 // onRecordChange keeps in-memory state in sync with admin UI edits.
-func (a *App) onRecordChange(e *core.RecordEvent) {
+func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
 	if e.Record == nil {
 		return
 	}
 	collection := e.Record.Collection().Name
 	switch collection {
 	case pb.CollectionSettings:
-		if a.bot != nil {
+		if reloadSettings && a.bot != nil {
 			_ = a.bot.ReloadSettings()
 		}
 	case pb.CollectionGroups, pb.CollectionGroupMembers, pb.CollectionGrants, pb.CollectionToolScopes:
@@ -226,7 +239,7 @@ func (a *App) inviteLoop(ctx context.Context) {
 }
 
 func (a *App) cleanup(pbApp core.App) {
-	settings, err := pb.LoadSettings(pbApp, a.cfg.Matrix)
+	settings, err := pb.LoadSettings(pbApp, a.cfg)
 	if err != nil {
 		return
 	}

@@ -12,7 +12,7 @@ superuser-only; the dashboard is an admin surface, not a user portal.
 | `name`, `slug` | Display name and stable identifier |
 | `priority` | Informational ordering, also used for grant tie-breaks |
 | `is_system` | Set for the four seeded groups |
-| `enabled` | Disabled groups grant nothing |
+| `enabled` | Disabled groups grant nothing, including their role implication |
 
 Seeded groups: `owner`, `admin`, `moderator`, `everyone`.
 

@@ -12,12 +12,13 @@ import (
 
 // SendOptions customises an outgoing message.
 type SendOptions struct {
-	HTML     string
-	Mentions []id.UserID
-	JobID    string
-	Origin   string
-	Notice   bool
-	ReplyTo  id.EventID
+	HTML       string
+	Mentions   []id.UserID
+	JobID      string
+	Origin     string
+	Notice     bool
+	ReplyTo    id.EventID
+	ThreadRoot id.EventID
 }
 
 // SendText queues a plain text message in the outbox and returns its
@@ -41,7 +42,16 @@ func (b *Bot) SendText(ctx context.Context, roomID id.RoomID, text string, opts 
 	if len(o.Mentions) > 0 {
 		content.Mentions = &event.Mentions{UserIDs: o.Mentions}
 	}
-	if o.ReplyTo != "" {
+	if o.ThreadRoot != "" {
+		content.RelatesTo = &event.RelatesTo{
+			Type:      event.RelThread,
+			EventID:   o.ThreadRoot,
+			InReplyTo: &event.InReplyTo{EventID: o.ReplyTo},
+		}
+		if o.ReplyTo == "" {
+			content.RelatesTo.InReplyTo = nil
+		}
+	} else if o.ReplyTo != "" {
 		content.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: o.ReplyTo}}
 	}
 	origin := o.Origin

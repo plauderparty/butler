@@ -295,7 +295,7 @@ func (t *configTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 	if err := applySetting(&s, key, value); err != nil {
 		return nil, err
 	}
-	if err := pb.SaveSettings(inv.Bot.App(), s); err != nil {
+	if err := pb.SaveSettings(inv.Bot.App(), inv.Bot.Config(), s); err != nil {
 		return nil, err
 	}
 	if err := inv.Bot.ReloadSettings(); err != nil {

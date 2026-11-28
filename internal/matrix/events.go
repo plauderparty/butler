@@ -52,7 +52,11 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 
 	rec, fresh, err := b.claimEvent(evt)
 	if err != nil {
-		b.log.Warn().Err(err).Str("event_id", string(evt.ID)).Msg("failed to claim event")
+		// Signal the sync loop so the batch is retried instead of silently
+		// advancing the token. Never panic from this handler: it also runs in
+		// cryptohelper's session-wait goroutine where nothing recovers.
+		b.log.Warn().Err(err).Str("event_id", string(evt.ID)).Msg("failed to claim event; retrying batch")
+		b.syncErr.Store(err.Error())
 		return
 	}
 	if !fresh {
@@ -61,8 +65,10 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 
 	defer func() {
 		if r := recover(); r != nil {
+			// Never re-panic: mautrix advances the sync token before dispatch,
+			// so a panic would drop the rest of the batch.
+			b.log.Error().Interface("panic", r).Str("event_id", string(evt.ID)).Msg("tool dispatch panicked")
 			b.finishEvent(rec, "failed", fmt.Sprintf("panic: %v", r))
-			panic(r)
 		}
 	}()
 
@@ -90,19 +96,22 @@ func (b *Bot) handleAccountData(ctx context.Context, evt *event.Event) {
 	if direct == nil {
 		return
 	}
+	b.roomsMu.Lock()
 	for _, rooms := range *direct {
 		for _, roomID := range rooms {
-			b.roomsMu.Lock()
 			info := b.rooms[roomID]
-			if info != nil {
-				info.IsDirect = true
-				if info.Type == "" || info.Type == "room" {
-					info.Type = "dm"
-				}
+			if info == nil {
+				info = &RoomInfo{RoomID: roomID, Type: "dm", IsDirect: true, AutoRejoin: b.cfg.Matrix.AutoRejoin}
+				b.rooms[roomID] = info
+				continue
 			}
-			b.roomsMu.Unlock()
+			info.IsDirect = true
+			if info.Type == "" || info.Type == "room" {
+				info.Type = "dm"
+			}
 		}
 	}
+	b.roomsMu.Unlock()
 	b.log.Debug().Msg("refreshed direct chat map from account data")
 }
 
@@ -145,8 +154,13 @@ func (b *Bot) claimEvent(evt *event.Event) (rec *core.Record, fresh bool, err er
 		}
 	}
 	if err := b.app.Save(rec); err != nil {
-		// A concurrent insert would surface as a unique constraint error.
-		return nil, false, nil
+		// A concurrent insert surfaces as a unique-constraint error; any other
+		// failure must be retried, not silently dropped.
+		if existing, ferr := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
+			"event_id = {:id}", map[string]any{"id": string(evt.ID)}); ferr == nil {
+			return existing, false, nil
+		}
+		return nil, false, err
 	}
 	return rec, true, nil
 }
