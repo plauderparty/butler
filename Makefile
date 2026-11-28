@@ -130,7 +130,7 @@ login: env ## Create the bot device and print its access token
 	$(COMPOSE) run --rm --build butler login
 
 up: env ## Build and start the stack
-	$(COMPOSE) up -d --build
+	VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) $(COMPOSE) up -d --build
 
 down: ## Stop the stack
 	$(COMPOSE) down

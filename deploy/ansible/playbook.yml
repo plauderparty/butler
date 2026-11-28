@@ -117,6 +117,20 @@
           WantedBy=multi-user.target
       notify: reload systemd
 
+    - name: Install backup timer unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/butler-backup.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Daily butler offline backup
+          [Timer]
+          OnCalendar=*-*-* 03:30:00
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+      notify: reload systemd
+
     - name: Enable backup timer
       ansible.builtin.systemd:
         name: butler-backup.timer
