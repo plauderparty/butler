@@ -1,0 +1,44 @@
+butler
+Copyright (C) 2026 Plauder.Party
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program. If not, see <https://www.gnu.org/licenses/>.
+
+---
+
+Third-party components
+======================
+
+PocketBase
+  Copyright (c) 2022-present Gani Georgiev
+  License: MIT
+  https://github.com/pocketbase/pocketbase
+
+mautrix-go
+  Copyright (c) Tulir Asokan and contributors
+  License: Mozilla Public License 2.0
+  https://github.com/mautrix/go
+
+go.mau.fi/util
+  Copyright (c) Tulir Asokan and contributors
+  License: Mozilla Public License 2.0
+  https://github.com/mautrix/go-util
+
+modernc.org/sqlite
+  Copyright (c) The ModernC authors
+  License: BSD-3-Clause
+
+goolm and other Matrix crypto components are distributed under the Mozilla
+Public License 2.0. Source for MPL-covered files is available from the
+upstream repositories linked above.
+
+The full text of the GNU General Public License version 3 is in LICENSE.

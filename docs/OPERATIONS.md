@@ -1,0 +1,120 @@
+# Operations
+
+## First deployment checklist
+
+1. Create the Matrix user (for example `@butler:example.org`). Do not use a
+   personal account.
+2. Copy `.env.example` to `.env`, set `MATRIX_HOMESERVER_URL`,
+   `MATRIX_USER_ID`, `MATRIX_DEVICE_ID`, `MATRIX_PASSWORD`,
+   `MATRIX_CRYPTO_PICKLE_KEY` and `OWNER_MXIDS`.
+3. `make login`, put the printed `MATRIX_ACCESS_TOKEN` into `.env`, remove
+   `MATRIX_PASSWORD` if you do not want the recovery path.
+4. `make up`.
+5. Create the dashboard superuser and enable MFA:
+   `docker compose exec butler /app/butler superuser upsert you@example.org 'password'`.
+6. Keep `PB_HTTP_ADDR`/`BUTLER_BIND_ADDR` on `127.0.0.1` or put the TLS
+   profile in front of it.
+7. Invite the bot to the admin room and set `MATRIX_ADMIN_ROOM_ID`.
+8. Adjust `admin_power_level`/`moderator_power_level` and grants in the
+   dashboard.
+
+## Invariants
+
+| Value | Rule |
+|---|---|
+| `MATRIX_DEVICE_ID` | Never change after the first start. It is part of the E2EE identity. |
+| `MATRIX_CRYPTO_PICKLE_KEY` | Never change. It decrypts the stored Olm account and sessions. |
+| `data.db` | Contains the Olm account, sessions and all configuration. Losing it loses encrypted history. |
+| One replica | SQLite is single-writer; never run two containers against the same `./data`. |
+
+## Backups
+
+Two supported methods:
+
+1. **Offline archive** — `make backup`. Stops the container, tars `./data`,
+   restarts it. Simple and easy to verify.
+2. **PocketBase backup** — dashboard → Settings → Backups, or the REST API.
+   Uses `VACUUM INTO` and includes the mautrix tables in `data.db`. A restore
+   replaces `pb_data`, restarts the process and reopens the database.
+
+Backups contain E2EE private keys. Encrypt them at rest (S3 SSE, encrypted
+volume, `age`/`gpg`) and restrict access.
+
+Recommended: keep the PocketBase backup cron enabled (daily) and ship the
+archives off-host, plus a weekly `make backup`.
+
+## Restore
+
+```bash
+make restore FILE=backups/butler-20261128T030000Z.tar.gz
+```
+
+The bot starts with the restored database. Verify with `!status` that the
+device ID and fingerprint match the old ones; a mismatch means an incomplete
+restore.
+
+## Token rotation
+
+1. Run `make login` again (same `MATRIX_DEVICE_ID`).
+2. Replace `MATRIX_ACCESS_TOKEN` in `.env`.
+3. `make restart`.
+
+The device and crypto store stay the same. If the homeserver returns
+`M_UNKNOWN_TOKEN`, the bot tries the configured password once, then alerts the
+admin room and reports the error in `/api/butler/health`.
+
+## E2EE notes
+
+- Users' clients must share room keys with the bot device. Element does this
+  for unverified devices by default, but accounts configured to "never send to
+  unverified devices" must verify the bot device first. The fingerprint is in
+  `!status` and in the `bot_crypto_status` collection.
+- Messages to encrypted rooms are refused if the crypto stack is unavailable;
+  they are never sent in plaintext.
+- A lost pickle key or a fresh `data.db` starts a new device identity. Old
+  encrypted messages remain unreadable; this is a Matrix property, not a bug.
+
+## Space joining
+
+- Accepting a space invite joins public and restricted children.
+- Invite-only children are reported as `needs_invite` in `space_children`.
+  Invite the bot to that room (or change its join rule) and run
+  `!space sync <space>`.
+- Knock rooms are recorded as `knocked`; Matrix does not let a bot force a
+  knock approval.
+- `MATRIX_JOIN_RATE_PER_SECOND` spaces out joins. A large space can take a
+  while; progress is persisted and resumes after a restart.
+- `MATRIX_LEAVE_CHILDREN_ON_SPACE_LEAVE=true` makes `!space leave` leave child
+  rooms that have no other joined parent space.
+
+## Health and alerts
+
+- `GET /api/butler/health`: `ok`, `last_sync_age_seconds`, `sync_stalled`,
+  `crypto_ready`, `rooms`, `outbox_pending`, `auth_error`.
+- `GET /api/butler/status` (superuser): adds crypto status and counters.
+- The Docker healthcheck probes the health endpoint.
+- Operational alerts go to `MATRIX_ADMIN_ROOM_ID`: token loss, permanent
+  delivery failures, dead jobs, manually pending invites.
+
+## Upgrades
+
+```bash
+make pull       # or: git pull && make up
+make ps
+make logs
+```
+
+Database migrations run automatically on start. Downgrades are not supported;
+restore a backup instead.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Bot online but ignores commands | Room encrypted and crypto not ready (`!status`), permission denied (`!audit`), wrong prefix, or the tool is disabled. |
+| Commands work in a DM but not a room | `tools.room_allowed`, grants, or `dm_policy`. |
+| Element users cannot decrypt bot messages | Device verification policy, or the bot sent before the room's encryption state was known (`!status`, logs). |
+| Space join stuck | `space_children.join_status`, `last_error`, rate limits, invite-only children. |
+| Dashboard unreachable | `PB_HTTP_ADDR`, `BUTLER_BIND_ADDR`, firewall, reverse proxy. |
+| 502 from Caddy | Container unhealthy; `make logs`, `/api/butler/health`. |
+| Outbox grows | Homeserver down, token invalid, bot kicked from the target room. Check `bot_outbox.last_error`. |
