@@ -98,7 +98,9 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 		b.rejectInvite(ctx, rec, evt.RoomID, reason)
 	default: // manual
 		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", "")
-		b.notifyInvite(ctx, evt, details, rec)
+		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
+			b.notifyInvite(ctx, evt, details, rec)
+		}
 	}
 }
 

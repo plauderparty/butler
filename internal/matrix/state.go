@@ -120,6 +120,9 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 						info.IsDirect = true
 						info.Type = "dm"
 					}
+					if info.Type == "space" {
+						b.StartSpaceWalk(evt.RoomID)
+					}
 				case event.MembershipLeave:
 					if info.Type == "space" && b.Settings().SpaceLeaveChildren {
 						go b.LeaveSpaceChildren(context.Background(), evt.RoomID)
@@ -489,7 +492,13 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 	}
 	rec.Set(pb.FieldMembership, string(u.Membership))
 	rec.Set(pb.FieldLastSeen, pb.Now())
-	return b.app.Save(rec)
+	if err := b.app.Save(rec); err != nil {
+		b.usersMu.Lock()
+		delete(b.userSeen, string(u.UserID))
+		b.usersMu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // markIntentionalLeave suppresses auto-rejoin after !leave, invite rejection or

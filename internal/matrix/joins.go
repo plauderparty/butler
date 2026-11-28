@@ -135,11 +135,7 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 
 	// If the room turns out to be a space, walk its children as well.
 	if q.bot.isSpaceRoom(joinCtx, req.RoomID) {
-		go func() {
-			if err := q.bot.walkSpace(ctx, req.RoomID); err != nil {
-				q.log.Warn().Err(err).Str("space_id", string(req.RoomID)).Msg("space walk failed")
-			}
-		}()
+		q.bot.StartSpaceWalk(req.RoomID)
 	}
 }
 

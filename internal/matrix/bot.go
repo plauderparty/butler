@@ -66,6 +66,9 @@ type Bot struct {
 	rejoinAt      map[id.RoomID]time.Time
 	intentionalAt map[id.RoomID]time.Time
 
+	walkMu  sync.Mutex
+	walking map[id.RoomID]struct{}
+
 	sink Sink
 
 	outbox *Outbox
@@ -103,6 +106,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		userSeen:      make(map[string]string),
 		rejoinAt:      make(map[id.RoomID]time.Time),
 		intentionalAt: make(map[id.RoomID]time.Time),
+		walking:       make(map[id.RoomID]struct{}),
 	}
 	b.authErr.Store("")
 	b.outbox = NewOutbox(b)

@@ -299,3 +299,31 @@ func serverName(idLike any) string {
 func (b *Bot) WalkSpace(ctx context.Context, spaceID id.RoomID) error {
 	return b.walkSpace(ctx, spaceID)
 }
+
+// StartSpaceWalk runs a hierarchy walk in the background, de-duplicated per
+// space. It is safe to call from event handlers.
+func (b *Bot) StartSpaceWalk(spaceID id.RoomID) {
+	if spaceID == "" {
+		return
+	}
+	b.walkMu.Lock()
+	if _, running := b.walking[spaceID]; running {
+		b.walkMu.Unlock()
+		return
+	}
+	b.walking[spaceID] = struct{}{}
+	b.walkMu.Unlock()
+
+	go func() {
+		defer func() {
+			b.walkMu.Lock()
+			delete(b.walking, spaceID)
+			b.walkMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if err := b.walkSpace(ctx, spaceID); err != nil {
+			b.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("space walk failed")
+		}
+	}()
+}

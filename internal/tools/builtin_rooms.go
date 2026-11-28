@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"maunium.net/go/mautrix/event"
@@ -199,12 +198,8 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 
 	switch action {
 	case "sync":
-		walkCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		defer cancel()
-		if err := inv.Bot.WalkSpace(walkCtx, spaceID); err != nil {
-			return nil, err
-		}
-		return &Result{Text: fmt.Sprintf("Space %s synchronised. Children are joined through the queue.", spaceID)}, nil
+		inv.Bot.StartSpaceWalk(spaceID)
+		return &Result{Text: fmt.Sprintf("Space %s synchronisation started. Children are joined through the queue; progress is persisted.", spaceID)}, nil
 	case "children":
 		records, err := inv.Bot.App().FindRecordsByFilter(pb.CollectionSpaceChildren,
 			"space_id = {:space}", "order_key,child_id", 200, 0,

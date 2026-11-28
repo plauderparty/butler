@@ -500,7 +500,6 @@ func EnsureUsage(inv *Invocation, n int, usage string) error {
 	return nil
 }
 
-
 // AllowedTools returns the tools the actor may invoke in this context. It is
 // used by !help and the permission simulator.
 func (r *Registry) AllowedTools(ctx context.Context, env *matrix.Context) []Tool {
