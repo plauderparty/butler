@@ -103,18 +103,27 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 				Membership:  content.Membership,
 				DisplayName: content.Displayname,
 			}
+			countChanged := false
 			if known {
 				if prev.Membership != event.MembershipJoin && content.Membership == event.MembershipJoin {
 					info.MemberCount++
-					dirty = true
+					countChanged = true
 				}
 				if prev.Membership == event.MembershipJoin && content.Membership != event.MembershipJoin && info.MemberCount > 0 {
 					info.MemberCount--
-					dirty = true
+					countChanged = true
 				}
 			} else if content.Membership == event.MembershipJoin {
 				info.MemberCount++
-				dirty = true
+				countChanged = true
+			}
+			// Persisting the count on every member event would turn an initial
+			// sync into thousands of room-row writes. Throttle it per room.
+			if countChanged {
+				if last := b.lastCountWrite[evt.RoomID]; time.Since(last) > 30*time.Second {
+					b.lastCountWrite[evt.RoomID] = time.Now()
+					dirty = true
+				}
 			}
 
 			if id.UserID(stateKey) == b.UserID() {

@@ -84,6 +84,7 @@ fmt-check: ## Fail if sources are not formatted
 	if [ -n "$$out" ]; then echo "unformatted files:"; echo "$$out"; exit 1; fi
 
 lint: ## Run golangci-lint
+	@mkdir -p .cache
 	$(DOCKER) run --rm \
 		-u $(shell id -u):$(shell id -g) \
 		-e HOME=/tmp -e GOTOOLCHAIN=local \

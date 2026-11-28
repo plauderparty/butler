@@ -51,12 +51,13 @@ type Bot struct {
 	settingsMu sync.RWMutex
 	settings   pb.Settings
 
-	roomsMu sync.RWMutex
-	rooms   map[id.RoomID]*RoomInfo
-	members map[id.RoomID]map[id.UserID]MemberState
-	spaces  map[id.RoomID][]id.RoomID
-	roomIDs map[id.RoomID]string
-	counted map[id.RoomID]struct{}
+	roomsMu        sync.RWMutex
+	rooms          map[id.RoomID]*RoomInfo
+	members        map[id.RoomID]map[id.UserID]MemberState
+	spaces         map[id.RoomID][]id.RoomID
+	roomIDs        map[id.RoomID]string
+	counted        map[id.RoomID]struct{}
+	lastCountWrite map[id.RoomID]time.Time
 
 	memberCh chan MemberUpdate
 
@@ -96,21 +97,22 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		return nil, err
 	}
 	b := &Bot{
-		cfg:           cfg,
-		app:           app,
-		log:           log.With().Str("component", "matrix").Logger(),
-		mdb:           mdb,
-		settings:      settings,
-		rooms:         make(map[id.RoomID]*RoomInfo),
-		members:       make(map[id.RoomID]map[id.UserID]MemberState),
-		spaces:        make(map[id.RoomID][]id.RoomID),
-		roomIDs:       make(map[id.RoomID]string),
-		counted:       make(map[id.RoomID]struct{}),
-		memberCh:      make(chan MemberUpdate, 4096),
-		userSeen:      make(map[string]string),
-		rejoinAt:      make(map[id.RoomID]time.Time),
-		intentionalAt: make(map[id.RoomID]time.Time),
-		walking:       make(map[id.RoomID]struct{}),
+		cfg:            cfg,
+		app:            app,
+		log:            log.With().Str("component", "matrix").Logger(),
+		mdb:            mdb,
+		settings:       settings,
+		rooms:          make(map[id.RoomID]*RoomInfo),
+		members:        make(map[id.RoomID]map[id.UserID]MemberState),
+		spaces:         make(map[id.RoomID][]id.RoomID),
+		roomIDs:        make(map[id.RoomID]string),
+		counted:        make(map[id.RoomID]struct{}),
+		lastCountWrite: make(map[id.RoomID]time.Time),
+		memberCh:       make(chan MemberUpdate, 4096),
+		userSeen:       make(map[string]string),
+		rejoinAt:       make(map[id.RoomID]time.Time),
+		intentionalAt:  make(map[id.RoomID]time.Time),
+		walking:        make(map[id.RoomID]struct{}),
 	}
 	b.authErr.Store("")
 	b.syncErr.Store("")
