@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package migrations
+
+import (
+	"testing"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+
+	"github.com/plauderparty/butler/internal/pb"
+)
+
+func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("create test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	for _, name := range []string{
+		pb.CollectionSettings,
+		pb.CollectionState,
+		pb.CollectionUsers,
+		pb.CollectionRooms,
+		pb.CollectionRoomMembers,
+		pb.CollectionSpaceChildren,
+		pb.CollectionInvites,
+		pb.CollectionInbox,
+		pb.CollectionCryptoStatus,
+		pb.CollectionGroups,
+		pb.CollectionGroupMembers,
+		pb.CollectionGrants,
+		pb.CollectionTools,
+		pb.CollectionToolScopes,
+		pb.CollectionJobs,
+		pb.CollectionOutbox,
+		pb.CollectionAudit,
+		pb.CollectionNotes,
+		pb.CollectionWarnings,
+	} {
+		if _, err := app.FindCollectionByNameOrId(name); err != nil {
+			t.Errorf("missing collection %s: %v", name, err)
+		}
+	}
+
+	settings, err := app.FindRecordById(pb.CollectionSettings, pb.SettingsRecordID)
+	if err != nil {
+		t.Fatalf("settings singleton missing: %v", err)
+	}
+	if settings.GetString(pb.FieldInviteSpaceMode) != "manual" {
+		t.Errorf("seeded space mode = %q", settings.GetString(pb.FieldInviteSpaceMode))
+	}
+	if settings.GetString(pb.FieldInviteRoomMode) != "allowlist" {
+		t.Errorf("seeded room mode = %q", settings.GetString(pb.FieldInviteRoomMode))
+	}
+
+	groups, err := app.FindAllRecords(pb.CollectionGroups)
+	if err != nil {
+		t.Fatalf("groups: %v", err)
+	}
+	if len(groups) != 4 {
+		t.Errorf("expected 4 seeded groups, got %d", len(groups))
+	}
+
+	grants, err := app.FindAllRecords(pb.CollectionGrants)
+	if err != nil {
+		t.Fatalf("grants: %v", err)
+	}
+	if len(grants) == 0 {
+		t.Error("expected seeded grants")
+	}
+
+	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err != nil {
+		t.Errorf("crypto status singleton missing: %v", err)
+	}
+}
+
+func TestMigrationsAreSuperuserOnly(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("create test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	for _, name := range []string{pb.CollectionSettings, pb.CollectionGrants, pb.CollectionTools} {
+		collection, err := app.FindCollectionByNameOrId(name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if collection.ListRule != nil || collection.ViewRule != nil ||
+			collection.CreateRule != nil || collection.UpdateRule != nil || collection.DeleteRule != nil {
+			t.Errorf("%s must not expose API rules", name)
+		}
+	}
+}

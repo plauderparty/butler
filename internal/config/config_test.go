@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package config
+
+import (
+	"encoding/base64"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	clearEnv(t)
+	// Load requires no Matrix credentials; only shape validation.
+	t.Setenv("MATRIX_CRYPTO_PICKLE_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Runtime.HTTPAddr != "127.0.0.1:8090" {
+		t.Errorf("HTTPAddr = %q", cfg.Runtime.HTTPAddr)
+	}
+	if !cfg.Matrix.E2EE || !cfg.Matrix.RequireE2EE {
+		t.Errorf("E2EE defaults should be enabled")
+	}
+	if cfg.Matrix.Invite.Space != InviteManual {
+		t.Errorf("space invite default = %q", cfg.Matrix.Invite.Space)
+	}
+	if cfg.Matrix.Invite.Room != InviteAllowlist {
+		t.Errorf("room invite default = %q", cfg.Matrix.Invite.Room)
+	}
+	if cfg.Matrix.SpaceMaxDepth != 12 {
+		t.Errorf("SpaceMaxDepth = %d", cfg.Matrix.SpaceMaxDepth)
+	}
+	if len(cfg.Bot.CommandPrefixes) != 2 {
+		t.Errorf("prefixes = %v", cfg.Bot.CommandPrefixes)
+	}
+	if cfg.Matrix.ValidateForServe() == nil {
+		t.Errorf("expected missing Matrix credentials to fail")
+	}
+}
+
+func TestLoadInvalidInviteMode(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_INVITE_ROOM_MODE", "sometimes")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for invalid invite mode")
+	}
+}
+
+func TestLoadInvalidPickleKey(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_CRYPTO_PICKLE_KEY", "short")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for short pickle key")
+	}
+}
+
+func TestDecodeKeyAcceptsHexAndBase64(t *testing.T) {
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = byte(i)
+	}
+	for name, encoded := range map[string]string{
+		"base64": base64.StdEncoding.EncodeToString(raw),
+		"hex":    hexEncode(raw),
+	} {
+		got, err := decodeKey(encoded)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if string(got) != string(raw) {
+			t.Fatalf("%s: decoded value mismatch", name)
+		}
+	}
+}
+
+func TestInviteModeFor(t *testing.T) {
+	m := Matrix{Invite: InvitePolicy{Space: "manual", Room: "allowlist", DM: "deny", Call: "auto_accept"}}
+	cases := map[string]string{
+		"space": "manual",
+		"room":  "allowlist",
+		"dm":    "deny",
+		"call":  "auto_accept",
+		"other": "allowlist",
+	}
+	for kind, want := range cases {
+		if got := m.InviteModeFor(kind); got != want {
+			t.Errorf("InviteModeFor(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+func TestValidateForServe(t *testing.T) {
+	valid := Matrix{
+		HomeserverURL: "https://matrix.example.org",
+		UserID:        "@butler:example.org",
+		AccessToken:   "token",
+		DeviceID:      "BUTLER",
+		PickleKey:     make([]byte, 32),
+		E2EE:          true,
+	}
+	if err := valid.ValidateForServe(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+
+	bad := valid
+	bad.UserID = "butler"
+	if err := bad.ValidateForServe(); err == nil {
+		t.Error("expected invalid MXID to fail")
+	}
+
+	noKey := valid
+	noKey.PickleKey = nil
+	if err := noKey.ValidateForServe(); err == nil {
+		t.Error("expected missing pickle key to fail")
+	}
+
+	noToken := valid
+	noToken.AccessToken = ""
+	if err := noToken.ValidateForServe(); err == nil {
+		t.Error("expected missing credentials to fail")
+	}
+}
+
+func TestEnvListDedupe(t *testing.T) {
+	t.Setenv("MATRIX_AUTO_JOIN_ALLOWLIST", "@a:x, *:y;@a:x")
+	got := envList("MATRIX_AUTO_JOIN_ALLOWLIST")
+	if len(got) != 2 || got[0] != "@a:x" || got[1] != "*:y" {
+		t.Fatalf("envList = %v", got)
+	}
+}
+
+func TestEnvDuration(t *testing.T) {
+	t.Setenv("X", "45s")
+	if got := envDuration("X", time.Second); got != 45*time.Second {
+		t.Fatalf("envDuration = %v", got)
+	}
+	t.Setenv("X", "nonsense")
+	if got := envDuration("X", time.Minute); got != time.Minute {
+		t.Fatalf("fallback = %v", got)
+	}
+}
+
+func clearEnv(t *testing.T) {
+	t.Helper()
+	vars := []string{
+		"MATRIX_HOMESERVER_URL", "MATRIX_USER_ID", "MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD",
+		"MATRIX_DEVICE_ID", "MATRIX_DEVICE_NAME", "MATRIX_DISPLAY_NAME", "MATRIX_PRESENCE",
+		"MATRIX_PROFILE_SYNC_MODE", "MATRIX_E2EE_ENABLED", "MATRIX_E2EE_REQUIRED",
+		"MATRIX_CRYPTO_PICKLE_KEY", "MATRIX_INVITE_SPACE_MODE", "MATRIX_INVITE_ROOM_MODE",
+		"MATRIX_INVITE_DM_MODE", "MATRIX_INVITE_CALL_MODE", "MATRIX_AUTO_JOIN_ALLOWLIST",
+		"MATRIX_AUTO_JOIN_DENYLIST", "MATRIX_ADMIN_ROOM_ID", "MATRIX_SPACE_MAX_DEPTH",
+		"MATRIX_JOIN_RATE_PER_SECOND", "BOT_COMMAND_PREFIXES", "OWNER_MXIDS",
+		"BUTLER_LOG_LEVEL", "PB_DATA_DIR", "PB_HTTP_ADDR",
+	}
+	for _, v := range vars {
+		_ = os.Unsetenv(v)
+	}
+}
+
+func hexEncode(data []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 0, len(data)*2)
+	for _, b := range data {
+		out = append(out, digits[b>>4], digits[b&0x0f])
+	}
+	return string(out)
+}
