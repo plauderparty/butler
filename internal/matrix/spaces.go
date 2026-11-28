@@ -58,9 +58,9 @@ func (b *Bot) walkSpace(ctx context.Context, spaceID id.RoomID) error {
 				if child.RoomType == event.RoomTypeSpace {
 					childType = pb.RoomTypeSpace
 				}
-				via := childVia(child, current.id)
+				via, order, suggested := childMeta(child, current.id)
 				status, joinable := joinStatusForRule(child.JoinRule)
-				b.upsertSpaceChild(current.id, child, childType, via, status)
+				b.upsertSpaceChild(current.id, child, childType, via, order, suggested, status)
 
 				if joinable {
 					b.joins.Enqueue(JoinRequest{
@@ -106,7 +106,7 @@ func joinStatusForRule(rule event.JoinRule) (string, bool) {
 	}
 }
 
-func childVia(child *mautrix.ChildRoomsChunk, parent id.RoomID) []string {
+func childMeta(child *mautrix.ChildRoomsChunk, parent id.RoomID) (via []string, order string, suggested bool) {
 	for _, evt := range child.ChildrenState {
 		if evt.Type != event.StateSpaceChild {
 			continue
@@ -115,18 +115,23 @@ func childVia(child *mautrix.ChildRoomsChunk, parent id.RoomID) []string {
 			continue
 		}
 		_ = evt.Content.ParseRaw(event.StateSpaceChild)
-		via := evt.Content.AsSpaceChild().Via
-		if len(via) > 0 {
-			return via
+		content := evt.Content.AsSpaceChild()
+		order = content.Order
+		suggested = content.Suggested
+		via = content.Via
+		break
+	}
+	if len(via) == 0 {
+		if server := serverName(child.RoomID); server != "" {
+			via = []string{server}
+		} else {
+			via = []string{serverName(parent)}
 		}
 	}
-	if server := serverName(child.RoomID); server != "" {
-		return []string{server}
-	}
-	return []string{serverName(parent)}
+	return via, order, suggested
 }
 
-func (b *Bot) upsertSpaceChild(spaceID id.RoomID, child *mautrix.ChildRoomsChunk, childType string, via []string, status string) {
+func (b *Bot) upsertSpaceChild(spaceID id.RoomID, child *mautrix.ChildRoomsChunk, childType string, via []string, order string, suggested bool, status string) {
 	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionSpaceChildren,
 		"space_id = {:space} && child_id = {:child}",
 		map[string]any{"space": string(spaceID), "child": string(child.RoomID)})
@@ -141,7 +146,8 @@ func (b *Bot) upsertSpaceChild(spaceID id.RoomID, child *mautrix.ChildRoomsChunk
 	}
 	rec.Set(pb.FieldChildType, childType)
 	rec.Set(pb.FieldVia, via)
-	rec.Set(pb.FieldSuggested, false)
+	rec.Set(pb.FieldOrderKey, order)
+	rec.Set(pb.FieldSuggested, suggested)
 	if rec.GetString(pb.FieldJoinStatus) == "" || rec.GetString(pb.FieldJoinStatus) == pb.JoinStatusPending {
 		rec.Set(pb.FieldJoinStatus, status)
 	}

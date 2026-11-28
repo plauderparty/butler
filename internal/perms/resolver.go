@@ -202,26 +202,12 @@ func (r *Resolver) Resolve(ctx context.Context, req Request, spec ToolSpec) Deci
 		}
 	}
 
+	// Exact and wildcard grants are evaluated together: a user-scoped wildcard
+	// deny must beat a global exact allow. Treating "*" only as a fallback
+	// would silently bypass such denies.
 	candidates := make([]grant, 0, 8)
-	for _, g := range snap.grants[spec.Key] {
-		if _, ok := groupSet[g.GroupID]; !ok {
-			continue
-		}
-		if !g.Enabled || !hasAction(g.Actions, ActionInvoke) {
-			continue
-		}
-		if !scopeMatches(g, req) {
-			continue
-		}
-		if !conditionsMatch(g.Conditions, req) {
-			continue
-		}
-		candidates = append(candidates, g)
-	}
-
-	if len(candidates) == 0 {
-		// Wildcard grants apply to every tool.
-		for _, g := range snap.grants["*"] {
+	for _, list := range [][]grant{snap.grants[spec.Key], snap.grants["*"]} {
+		for _, g := range list {
 			if _, ok := groupSet[g.GroupID]; !ok {
 				continue
 			}

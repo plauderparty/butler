@@ -289,3 +289,63 @@ func addGrant(t *testing.T, app *tests.TestApp, groupID, tool, effect, scope, sc
 		t.Fatalf("save grant: %v", err)
 	}
 }
+
+func TestWildcardDenyBeatsExactGlobalAllow(t *testing.T) {
+	app := newTestApp(t)
+	r := newResolver(t, app)
+
+	blocked := addGroup(t, app, "blocked-user")
+	addMember(t, app, blocked.Id, pb.SubjectUser, alice)
+	addGrant(t, app, blocked.Id, "*", pb.EffectDeny, pb.ScopeUser, alice, 0)
+	r.Invalidate()
+
+	decision := r.Resolve(context.Background(), baseRequest(alice, 0), helpSpec())
+	if decision.Allowed {
+		t.Fatalf("user-scoped wildcard deny must beat the seeded global allow: %+v", decision)
+	}
+
+	if other := r.Resolve(context.Background(), baseRequest(bob, 0), helpSpec()); !other.Allowed {
+		t.Fatalf("bob should still be allowed: %+v", other)
+	}
+}
+
+func TestGrantConditions(t *testing.T) {
+	app := newTestApp(t)
+	r := newResolver(t, app)
+
+	group := addGroup(t, app, "dm-only")
+	addMember(t, app, group.Id, pb.SubjectEveryone, "")
+	addGrantWithConditions(t, app, group.Id, "join", pb.EffectAllow, map[string]any{"require_dm": true})
+	r.Invalidate()
+
+	room := baseRequest(alice, 0)
+	if decision := r.Resolve(context.Background(), room, joinSpec()); decision.Allowed {
+		t.Fatalf("DM-only grant must not apply in a room: %+v", decision)
+	}
+
+	dm := baseRequest(alice, 0)
+	dm.IsDM = true
+	dm.RoomType = pb.RoomTypeDM
+	if decision := r.Resolve(context.Background(), dm, joinSpec()); !decision.Allowed {
+		t.Fatalf("DM-only grant should apply in a DM: %+v", decision)
+	}
+}
+
+func addGrantWithConditions(t *testing.T, app *tests.TestApp, groupID, tool, effect string, conditions map[string]any) {
+	t.Helper()
+	collection, err := app.FindCollectionByNameOrId(pb.CollectionGrants)
+	if err != nil {
+		t.Fatalf("grants collection: %v", err)
+	}
+	rec := core.NewRecord(collection)
+	rec.Set(pb.FieldGroup, groupID)
+	rec.Set(pb.FieldTool, tool)
+	rec.Set(pb.FieldActions, []string{ActionInvoke})
+	rec.Set(pb.FieldEffect, effect)
+	rec.Set(pb.FieldScopeType, pb.ScopeGlobal)
+	rec.Set(pb.FieldConditions, conditions)
+	rec.Set(pb.FieldEnabled, true)
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("save grant: %v", err)
+	}
+}

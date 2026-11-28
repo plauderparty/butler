@@ -82,8 +82,9 @@ For an invocation, the resolver:
 4. Collects group slugs: implicit roles, explicit memberships matching the
    user, the room, any containing space, or `everyone`.
 5. Applies `required_groups` as a filter.
-6. Collects enabled grants for the tool (or `*`) whose group and action match
-   and whose scope and conditions match.
+6. Collects enabled grants for the tool and for the `*` wildcard together,
+   whose group and action match and whose scope and conditions match. A
+   user-scoped wildcard deny therefore beats a global exact allow.
 7. Sorts by scope specificity (`user` 4 > `room` 3 > `space` 2 > `global` 1),
    then priority.
 8. Within the highest specificity that matched, **any deny wins**; otherwise
