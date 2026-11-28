@@ -43,7 +43,9 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 	b.cli.Crypto = helper
 
 	if err := helper.Init(ctx); err != nil {
-		return b.cryptoFailure(ctx, fmt.Errorf("initialise crypto: %w", err))
+		return b.cryptoFailure(ctx, fmt.Errorf(
+			"initialise crypto: %w (hint: if this device was logged out or deleted on the homeserver, "+
+				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
 	}
 	b.crypto = helper
 	b.cryptoReady.Store(true)

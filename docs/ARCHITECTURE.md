@@ -103,8 +103,10 @@ inviter MXID, `*:server`, room alias and room ID. The deny list always wins.
 DM policy `deny` overrides the DM mode.
 
 Approval happens in three equivalent ways: `!invite accept|deny`, the
-dashboard (changing `status` on a `matrix_invites` record), or
-`POST /api/butler/invites/decide` with superuser auth.
+dashboard (change `status` to `accepted`, `denied` or `blocked`), or
+`POST /api/butler/invites/decide` with superuser auth. Dashboard decisions
+are applied by a 15-second poller that only acts on terminal rows without a
+`handled_at` stamp, so bot-driven updates never loop.
 
 ## Spaces
 

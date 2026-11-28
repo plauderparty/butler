@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/event"
@@ -150,6 +151,13 @@ func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails) *core.Record
 	rec.Set(pb.FieldJoinRule, string(details.JoinRule))
 	rec.Set(pb.FieldIsDirect, details.IsDirect)
 	rec.Set(pb.FieldAttempts, rec.GetInt(pb.FieldAttempts)+1)
+	// A fresh invite restarts the policy: clear any previous decision so the
+	// dashboard can decide again and the poller picks it up.
+	rec.Set(pb.FieldStatus, pb.InviteStatusPending)
+	rec.Set(pb.FieldDecidedBy, "")
+	rec.Set(pb.FieldDecidedAt, time.Time{})
+	rec.Set(pb.FieldHandledAt, time.Time{})
+	rec.Set(pb.FieldError, "")
 	if err := b.app.Save(rec); err != nil {
 		b.log.Warn().Err(err).Msg("failed to persist invite")
 		return nil
@@ -164,6 +172,10 @@ func (b *Bot) setInviteStatus(rec *core.Record, status, by, lastErr string) {
 	rec.Set(pb.FieldStatus, status)
 	rec.Set(pb.FieldDecidedBy, by)
 	rec.Set(pb.FieldDecidedAt, pb.Now())
+	if status == pb.InviteStatusAccepted || status == pb.InviteStatusDenied ||
+		status == pb.InviteStatusBlocked || status == pb.InviteStatusFailed {
+		rec.Set(pb.FieldHandledAt, pb.Now())
+	}
 	rec.Set(pb.FieldError, lastErr)
 	if err := b.app.Save(rec); err != nil {
 		b.log.Warn().Err(err).Msg("failed to update invite status")
@@ -211,9 +223,9 @@ func (b *Bot) ApproveInvite(ctx context.Context, roomID id.RoomID, approve bool,
 		return fmt.Errorf("invite for %s not found", roomID)
 	}
 	if approve {
-		if rec.GetString(pb.FieldStatus) == pb.InviteStatusAccepted {
-			return nil
-		}
+		// Always enqueue: a dashboard decision sets the status to accepted
+		// before this runs, so an early return would never join. The join
+		// queue de-duplicates concurrent requests.
 		b.acceptInvite(ctx, rec, roomID, by)
 		return nil
 	}
@@ -282,4 +294,40 @@ func (b *Bot) markInviteFailed(roomID id.RoomID, cause error) {
 		return
 	}
 	b.setInviteStatus(rec, pb.InviteStatusFailed, "join", cause.Error())
+}
+
+// ProcessInviteDecisions applies decisions made in the PocketBase dashboard.
+// The dashboard only changes the status, so terminal rows without handled_at
+// are picked up here and joined or rejected.
+func (b *Bot) ProcessInviteDecisions(ctx context.Context) {
+	records, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
+		"status = {:accepted} || status = {:denied} || status = {:blocked}",
+		"-updated", 50, 0,
+		map[string]any{
+			"accepted": pb.InviteStatusAccepted,
+			"denied":   pb.InviteStatusDenied,
+			"blocked":  pb.InviteStatusBlocked,
+		})
+	if err != nil {
+		return
+	}
+	for _, rec := range records {
+		if !pb.TimeOf(rec, pb.FieldHandledAt).IsZero() {
+			continue
+		}
+		roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
+		if roomID == "" {
+			continue
+		}
+		status := rec.GetString(pb.FieldStatus)
+		rec.Set(pb.FieldHandledAt, pb.Now())
+		if err := b.app.Save(rec); err != nil {
+			b.log.Warn().Err(err).Msg("failed to claim invite decision")
+			continue
+		}
+		b.log.Info().Str("room_id", string(roomID)).Str("status", status).Msg("applying dashboard invite decision")
+		if err := b.ApproveInvite(ctx, roomID, status == pb.InviteStatusAccepted, "dashboard"); err != nil {
+			b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to apply invite decision")
+		}
+	}
 }

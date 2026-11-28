@@ -15,7 +15,6 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"github.com/rs/zerolog"
-	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/httpapi"
@@ -164,6 +163,8 @@ func (a *App) start(pbApp core.App) error {
 		return fmt.Errorf("start matrix client: %w", err)
 	}
 
+	go a.inviteLoop(a.ctx)
+
 	a.started = true
 	a.log.Info().Str("version", a.version).Msg("butler started")
 	return nil
@@ -202,41 +203,22 @@ func (a *App) onRecordChange(e *core.RecordEvent) {
 		if a.resolver != nil {
 			a.resolver.Invalidate()
 		}
-	case pb.CollectionInvites:
-		a.onInviteEdited(e)
 	}
 }
 
-// onInviteEdited lets an administrator approve or deny an invite directly in
-// the PocketBase dashboard by changing its status.
-func (a *App) onInviteEdited(e *core.RecordEvent) {
-	if a.bot == nil {
-		return
-	}
-	status := e.Record.GetString(pb.FieldStatus)
-	if status != pb.InviteStatusAccepted && status != pb.InviteStatusDenied && status != pb.InviteStatusBlocked {
-		return
-	}
-	if e.Record.GetString(pb.FieldDecidedBy) == "admin-ui" {
-		return
-	}
-	roomID := e.Record.GetString(pb.FieldRoomID)
-	if roomID == "" {
-		return
-	}
-	e.Record.Set(pb.FieldDecidedBy, "admin-ui")
-	if err := e.App.Save(e.Record); err != nil {
-		a.log.Warn().Err(err).Msg("failed to mark invite as handled")
-		return
-	}
-	approve := status == pb.InviteStatusAccepted
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		if err := a.bot.ApproveInvite(ctx, id.RoomID(roomID), approve, "admin-ui"); err != nil {
-			a.log.Warn().Err(err).Str("room_id", roomID).Msg("failed to apply invite decision")
+// inviteLoop applies dashboard invite decisions within a few seconds.
+func (a *App) inviteLoop(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	a.bot.ProcessInviteDecisions(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.bot.ProcessInviteDecisions(ctx)
 		}
-	}()
+	}
 }
 
 func (a *App) cleanup(pbApp core.App) {

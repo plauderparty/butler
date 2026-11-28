@@ -82,6 +82,10 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 			info.PowerLevels = evt.Content.AsPowerLevels()
 			dirty = true
 
+		case event.StateTombstone:
+			info.UpgradedTo = evt.Content.AsTombstone().ReplacementRoom
+			dirty = true
+
 		case event.StateMember:
 			content := evt.Content.AsMember()
 			if b.members[evt.RoomID] == nil {
@@ -114,6 +118,10 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 					if content.IsDirect {
 						info.IsDirect = true
 						info.Type = "dm"
+					}
+				case event.MembershipLeave:
+					if info.Type == "space" && b.Settings().SpaceLeaveChildren {
+						go b.LeaveSpaceChildren(context.Background(), evt.RoomID)
 					}
 				case event.MembershipBan:
 					info.BlockedReason = "banned from room"

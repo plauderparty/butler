@@ -11,7 +11,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -501,7 +500,6 @@ func EnsureUsage(inv *Invocation, n int, usage string) error {
 	return nil
 }
 
-var errNoPermission = errors.New("permission denied")
 
 // AllowedTools returns the tools the actor may invoke in this context. It is
 // used by !help and the permission simulator.

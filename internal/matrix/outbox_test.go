@@ -48,6 +48,7 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		memberCh: make(chan MemberUpdate, 8),
 	}
 	b.outbox = NewOutbox(b)
+	b.joins = NewJoinQueue(b)
 	return b, app
 }
 

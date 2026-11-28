@@ -142,6 +142,7 @@ const (
 	FieldStatus    = "status"
 	FieldDecidedBy = "decided_by"
 	FieldDecidedAt = "decided_at"
+	FieldHandledAt = "handled_at"
 	FieldError     = "error"
 )
 

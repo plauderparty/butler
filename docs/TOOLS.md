@@ -113,8 +113,9 @@ Kinds:
 
 - `once`: `next_run_at` is required; the job is marked `done` after delivery.
 - `interval`: `schedule` is a Go duration (`1h`, `24h`).
-- `cron`: `schedule` is a five-field cron expression, validated by
-  `internal/schedule`.
+- `cron`: `schedule` is a five-field numeric cron expression (minute, hour,
+  day of month, month, day of week). Names such as `mon` are not supported by
+  PocketBase's parser; use numbers (`1-5`) or macros like `@daily`.
 
 ## Rate limits
 

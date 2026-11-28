@@ -86,6 +86,8 @@ admin room and reports the error in `/api/butler/health`.
   while; progress is persisted and resumes after a restart.
 - `MATRIX_LEAVE_CHILDREN_ON_SPACE_LEAVE=true` makes `!space leave` leave child
   rooms that have no other joined parent space.
+- Dashboard invite decisions are applied within 15 seconds; `!invite accept`
+  is immediate.
 
 ## Health and alerts
 

@@ -204,6 +204,9 @@ func (b *Bot) Start(parent context.Context) error {
 	}
 	cli.Log = b.log
 	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
+	if b.cfg.Matrix.SyncTimeout > 0 {
+		cli.Client.Timeout = b.cfg.Matrix.SyncTimeout
+	}
 	b.cli = cli
 
 	syncer, ok := cli.Syncer.(*mautrix.DefaultSyncer)

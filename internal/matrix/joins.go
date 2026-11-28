@@ -5,7 +5,6 @@ package matrix
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -238,7 +237,6 @@ func (b *Bot) resumePendingJoins(ctx context.Context) {
 	}
 }
 
-var errJoinQueueClosed = fmt.Errorf("join queue closed")
 
 // EnqueueJoin adds a room to the join queue.
 func (b *Bot) EnqueueJoin(req JoinRequest) bool { return b.joins.Enqueue(req) }

@@ -4,9 +4,7 @@ package matrix
 
 import (
 	"context"
-	"fmt"
 	"html"
-	"strings"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -75,17 +73,3 @@ func (b *Bot) SendHTML(ctx context.Context, roomID id.RoomID, text, htmlBody str
 
 // EscapeHTML is the small set of escaping tools need for formatted bodies.
 func EscapeHTML(s string) string { return html.EscapeString(s) }
-
-// Linkify converts bare URLs into anchors for a simple formatted body. It is
-// intentionally conservative: no Markdown parser, no HTML passthrough.
-func Linkify(text string) string {
-	escaped := html.EscapeString(text)
-	lines := strings.Split(escaped, "\n")
-	for i, line := range lines {
-		lines[i] = strings.ReplaceAll(line, "&amp;", "&amp;")
-	}
-	return strings.Join(lines, "<br/>")
-}
-
-// ErrNotJoined is returned by tools when the bot is not in a room.
-var ErrNotJoined = fmt.Errorf("bot is not joined to the room")

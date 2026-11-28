@@ -142,6 +142,7 @@ func upCoreCollections(app core.App) error {
 			pb.InviteStatusBlocked, pb.InviteStatusFailed),
 		text(pb.FieldDecidedBy, false),
 		date(pb.FieldDecidedAt),
+		date(pb.FieldHandledAt),
 		text(pb.FieldError, false),
 		integer(pb.FieldAttempts),
 	)

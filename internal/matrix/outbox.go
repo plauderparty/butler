@@ -82,6 +82,17 @@ func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, orig
 
 // Run processes the queue until the context is cancelled.
 func (o *Outbox) Run(ctx context.Context) {
+	// Single-replica deployment: any row still marked "sending" is from a
+	// previous process that died mid-send and must be retried.
+	if _, err := o.bot.app.DB().NewQuery(
+		"UPDATE bot_outbox SET status = {:failed}, next_attempt_at = {:now} WHERE status = {:sending}").
+		Bind(dbx.Params{
+			"failed":  pb.OutboxFailed,
+			"now":     pb.FilterDate(time.Now().UTC()),
+			"sending": pb.OutboxSending,
+		}).Execute(); err != nil {
+		o.log.Warn().Err(err).Msg("failed to reset stale outbox rows")
+	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
