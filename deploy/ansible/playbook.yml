@@ -110,8 +110,9 @@
           [Service]
           Type=oneshot
           WorkingDirectory={{ butler_dir }}
+          ExecStartPre=/usr/bin/mkdir -p {{ butler_dir }}/backups
           ExecStart=/usr/bin/docker compose stop butler
-          ExecStart=/usr/bin/tar -czf {{ butler_dir }}/backups/butler-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).tar.gz -C {{ butler_dir }} data
+          ExecStart=/bin/sh -c '/usr/bin/tar -czf {{ butler_dir }}/backups/butler-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).tar.gz -C {{ butler_dir }} data'
           ExecStart=/usr/bin/docker compose start butler
           [Install]
           WantedBy=multi-user.target

@@ -68,6 +68,10 @@ make up
 `make login` uses `MATRIX_PASSWORD` once. Afterwards the access token is the
 normal credential; the password can be removed from `.env`.
 
+The default invite policy is `allowlist`. Add your MXID or server to
+`MATRIX_AUTO_JOIN_ALLOWLIST` before inviting the bot, otherwise the invite is
+rejected.
+
 The dashboard listens on `127.0.0.1:8090` by default. Create the PocketBase
 superuser immediately:
 
@@ -143,6 +147,11 @@ interface.
 - The PocketBase dashboard also creates `VACUUM INTO` backups; a restore from
   the dashboard replaces `pb_data` and restarts the process.
 - Logs: `make logs`.
+
+The repository and image are private. On a server that pulls the image, run
+`docker login ghcr.io` with a token that has `read:packages` (or provide
+`GHCR_USER`/`GHCR_TOKEN` to your deployment tooling). Making the package
+public requires publishing the corresponding GPL source as well.
 
 Runbook details, including token rotation and lost-key recovery, are in
 [docs/OPERATIONS.md](docs/OPERATIONS.md). A Docker/Ansible deployment example

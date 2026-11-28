@@ -6,7 +6,9 @@
    personal account.
 2. Copy `.env.example` to `.env`, set `MATRIX_HOMESERVER_URL`,
    `MATRIX_USER_ID`, `MATRIX_DEVICE_ID`, `MATRIX_PASSWORD`,
-   `MATRIX_CRYPTO_PICKLE_KEY` and `OWNER_MXIDS`.
+   `MATRIX_CRYPTO_PICKLE_KEY`, `OWNER_MXIDS` and
+   `MATRIX_AUTO_JOIN_ALLOWLIST` (your MXID or server). With the default
+   allowlist policies an empty list rejects every invite.
 3. `make login`, put the printed `MATRIX_ACCESS_TOKEN` into `.env`, remove
    `MATRIX_PASSWORD` if you do not want the recovery path.
 4. `make up`.
@@ -53,8 +55,9 @@ The bot starts with the restored database. Verify with `!status` that the
 device ID and fingerprint match the old ones; a mismatch means an incomplete
 restore.
 
-The bot stops its workers before a dashboard restore swaps the file. If the
-restore fails, restart the container so the client starts again.
+The bot stops its workers before a dashboard restore swaps the file. A failed
+restore triggers a process restart automatically; if that also fails, restart
+the container.
 
 ## Token rotation
 
