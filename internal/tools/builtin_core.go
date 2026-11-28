@@ -75,6 +75,7 @@ func newHelpTool() *helpTool {
 	meta := newMeta("help", "Help", "List the tools you may use in this room.", "core",
 		Command{Name: "help", Usage: "!help [tool]", Description: "Show available tools or details for one tool"})
 	meta.DefaultPolicy = pb.PolicyAllow
+	meta.CooldownSeconds = 2
 	return &helpTool{baseTool{meta: meta}}
 }
 

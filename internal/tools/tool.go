@@ -243,6 +243,12 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 
+	// Global abuse guard before any per-tool database work.
+	if ok, _ := r.limiter.Allow("__commands", string(evt.Sender), string(evt.RoomID),
+		perms.ToolSpec{RateLimit: []byte(`{"per_user_per_minute":30,"per_room_per_minute":60}`)}); !ok {
+		return
+	}
+
 	env := r.bot.ContextFor(evt.Sender, evt)
 	spec, err := r.ToolSpec(tool.Key())
 	if err != nil {
