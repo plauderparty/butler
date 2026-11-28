@@ -174,12 +174,20 @@ func (r *Runner) advance(rec *core.Record, now time.Time, note string) {
 		}
 		rec.Set(pb.FieldNextRunAt, now.Add(d))
 	case "cron":
-		next, err := schedule.Next(rec.GetString(pb.FieldSchedule), now)
+		base := now
+		if tz := rec.GetString(pb.FieldTimezone); tz != "" && tz != "UTC" {
+			if loc, err := time.LoadLocation(tz); err == nil {
+				base = now.In(loc)
+			} else {
+				r.log.Warn().Err(err).Str("timezone", tz).Msg("unknown job timezone, using UTC")
+			}
+		}
+		next, err := schedule.Next(rec.GetString(pb.FieldSchedule), base)
 		if err != nil {
 			r.finish(rec, pb.JobDead, err.Error(), now)
 			return
 		}
-		rec.Set(pb.FieldNextRunAt, next)
+		rec.Set(pb.FieldNextRunAt, next.UTC())
 	default:
 		r.finish(rec, pb.JobDead, "unknown job kind", now)
 		return
