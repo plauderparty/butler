@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package matrix
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/pb"
+)
+
+// handleEvent is the single entry point for every synced event.
+//
+// mautrix dispatches an encrypted envelope first and then, after decryption,
+// the plaintext event with the same event ID. The envelope is ignored here so
+// exactly one delivery reaches the sink.
+func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
+	if evt == nil {
+		return
+	}
+	if evt.RoomID == "" {
+		b.handleAccountData(ctx, evt)
+		return
+	}
+	if evt.Type == event.EventEncrypted {
+		return
+	}
+	if evt.Type.Class == event.StateEventType {
+		b.applyState(ctx, evt)
+	}
+
+	if evt.Sender == b.UserID() {
+		return
+	}
+	if !isProcessable(evt) {
+		return
+	}
+	// Never execute commands that arrived as part of the initial sync
+	// history. State has already been mirrored above.
+	if since, _ := ctx.Value(mautrix.SyncTokenContextKey).(string); since == "" {
+		return
+	}
+	if b.sink == nil {
+		return
+	}
+
+	rec, fresh, err := b.claimEvent(evt)
+	if err != nil {
+		b.log.Warn().Err(err).Str("event_id", string(evt.ID)).Msg("failed to claim event")
+		return
+	}
+	if !fresh {
+		return
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			b.finishEvent(rec, "failed", fmt.Sprintf("panic: %v", r))
+			panic(r)
+		}
+	}()
+
+	b.sink.HandleMatrixEvent(ctx, evt)
+	b.finishEvent(rec, "done", "")
+}
+
+// isProcessable filters events that can carry a command or tool trigger.
+func isProcessable(evt *event.Event) bool {
+	if evt.Type.Class == event.MessageEventType {
+		return true
+	}
+	switch evt.Type {
+	case event.EventMessage, event.EventEncrypted:
+		return true
+	}
+	return false
+}
+
+func (b *Bot) handleAccountData(ctx context.Context, evt *event.Event) {
+	if evt.Type != event.AccountDataDirectChats {
+		return
+	}
+	direct := evt.Content.AsDirectChats()
+	if direct == nil {
+		return
+	}
+	for _, rooms := range *direct {
+		for _, roomID := range rooms {
+			b.roomsMu.Lock()
+			info := b.rooms[roomID]
+			if info != nil {
+				info.IsDirect = true
+				if info.Type == "" || info.Type == "room" {
+					info.Type = "dm"
+				}
+			}
+			b.roomsMu.Unlock()
+		}
+	}
+	b.log.Debug().Msg("refreshed direct chat map from account data")
+}
+
+// claimEvent inserts the event into the inbox ledger. fresh is false when the
+// event was already processed, which makes homeserver retries idempotent.
+func (b *Bot) claimEvent(evt *event.Event) (rec *core.Record, fresh bool, err error) {
+	existing, err := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
+		"event_id = {:id}", map[string]any{"id": string(evt.ID)})
+	if err == nil {
+		status := existing.GetString(pb.FieldStatus)
+		if status == "done" || status == "skipped" {
+			return existing, false, nil
+		}
+		existing.Set(pb.FieldStatus, "processing")
+		existing.Set(pb.FieldAttempts, existing.GetInt(pb.FieldAttempts)+1)
+		if err := b.app.Save(existing); err != nil {
+			return nil, false, err
+		}
+		return existing, true, nil
+	}
+
+	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionInbox)
+	if err != nil {
+		return nil, false, err
+	}
+	rec = core.NewRecord(collection)
+	rec.Set(pb.FieldEventID, string(evt.ID))
+	rec.Set(pb.FieldRoomID, string(evt.RoomID))
+	rec.Set(pb.FieldEventType, evt.Type.Type)
+	rec.Set(pb.FieldSender, string(evt.Sender))
+	rec.Set(pb.FieldOriginServerTS, evt.Timestamp)
+	rec.Set(pb.FieldSource, "sync")
+	rec.Set(pb.FieldStatus, "processing")
+	rec.Set(pb.FieldAttempts, 1)
+
+	if raw, err := json.Marshal(evt); err == nil {
+		var obj any
+		if json.Unmarshal(raw, &obj) == nil {
+			rec.Set(pb.FieldRaw, obj)
+		}
+	}
+	if err := b.app.Save(rec); err != nil {
+		// A concurrent insert would surface as a unique constraint error.
+		return nil, false, nil
+	}
+	return rec, true, nil
+}
+
+func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
+	if rec == nil {
+		return
+	}
+	rec.Set(pb.FieldStatus, status)
+	rec.Set(pb.FieldLastError, lastErr)
+	rec.Set(pb.FieldProcessedAt, pb.Now())
+	if err := b.app.Save(rec); err != nil {
+		b.log.Warn().Err(err).Str("event_id", rec.GetString(pb.FieldEventID)).Msg("failed to finish inbox event")
+	}
+}
+
+// RecordEvent is used by replay tooling and tests to feed a synthetic event
+// through the same ledger.
+func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) {
+	b.handleEvent(ctx, evt)
+}
+
+// RoomIDFromString is a small helper for callers that keep room IDs as text.
+func RoomIDFromString(s string) id.RoomID { return id.RoomID(s) }

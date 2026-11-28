@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package matrix
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"maunium.net/go/mautrix/crypto/cryptohelper"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/pb"
+)
+
+// initCrypto wires mautrix's cryptohelper to the shared PocketBase database.
+// The helper creates its own tables inside data.db, so a PocketBase backup
+// snapshot includes the Olm account and all Megolm sessions.
+func (b *Bot) initCrypto(ctx context.Context) error {
+	if !b.cfg.Matrix.E2EE {
+		if b.cfg.Matrix.RequireE2EE {
+			return fmt.Errorf("E2EE is required but disabled")
+		}
+		b.log.Warn().Msg("E2EE disabled by configuration")
+		_ = b.saveCryptoStatus(ctx, nil, "")
+		return nil
+	}
+
+	helper, err := cryptohelper.NewCryptoHelper(b.cli, b.cfg.Matrix.PickleKey, b.mdb.Database())
+	if err != nil {
+		return b.cryptoFailure(ctx, fmt.Errorf("create crypto helper: %w", err))
+	}
+	helper.DecryptErrorCallback = func(evt *event.Event, err error) {
+		b.log.Warn().
+			Err(err).
+			Str("room_id", string(evt.RoomID)).
+			Str("event_id", string(evt.ID)).
+			Str("sender", string(evt.Sender)).
+			Msg("failed to decrypt event")
+	}
+	b.cli.Crypto = helper
+
+	if err := helper.Init(ctx); err != nil {
+		return b.cryptoFailure(ctx, fmt.Errorf("initialise crypto: %w", err))
+	}
+	b.crypto = helper
+	b.cryptoReady.Store(true)
+
+	if err := b.saveCryptoStatus(ctx, helper, ""); err != nil {
+		b.log.Warn().Err(err).Msg("failed to persist crypto status")
+	}
+	if b.cfg.Matrix.RequireE2EE {
+		b.log.Info().Str("fingerprint", helper.Machine().Fingerprint()).Msg("E2EE ready")
+	}
+	return nil
+}
+
+func (b *Bot) cryptoFailure(ctx context.Context, err error) error {
+	_ = b.saveCryptoStatus(ctx, nil, err.Error())
+	if b.cfg.Matrix.RequireE2EE {
+		return err
+	}
+	b.log.Error().Err(err).Msg("continuing without E2EE because MATRIX_E2EE_REQUIRED is false")
+	return nil
+}
+
+func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoHelper, lastErr string) error {
+	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionCryptoStatus)
+	if err != nil {
+		return err
+	}
+	rec, err := b.app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID)
+	if err != nil {
+		rec = core.NewRecord(collection)
+		rec.Id = pb.CryptoStatusRecordID
+	}
+	rec.Set(pb.FieldUserID, string(b.cfg.Matrix.UserID))
+	rec.Set(pb.FieldDeviceID, string(b.cfg.Matrix.DeviceID))
+	rec.Set(pb.FieldE2EEEnabled, helper != nil)
+	rec.Set(pb.FieldLastError, lastErr)
+	if helper != nil {
+		ident := helper.Machine().OwnIdentity()
+		rec.Set(pb.FieldFingerprint, helper.Machine().Fingerprint())
+		if ident != nil {
+			rec.Set(pb.FieldIdentityKey, string(ident.IdentityKey))
+			rec.Set(pb.FieldSigningKey, string(ident.SigningKey))
+		}
+		rec.Set(pb.FieldLastKeySync, time.Now().UTC())
+	}
+	return b.app.Save(rec)
+}
+
+// IsEncrypted reports whether messages to the room must be encrypted. It is
+// driven by the crypto state store so it stays correct after restarts.
+func (b *Bot) IsEncrypted(roomID id.RoomID) bool {
+	if b.crypto != nil {
+		if enc, err := b.crypto.Machine().StateStore.IsEncrypted(context.Background(), roomID); err == nil {
+			return enc
+		}
+	}
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	if info, ok := b.rooms[roomID]; ok {
+		return info.Encrypted
+	}
+	return false
+}
