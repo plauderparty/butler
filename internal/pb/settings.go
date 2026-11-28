@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pb
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
+
+	"github.com/plauderparty/butler/internal/config"
+)
+
+// Settings is the typed view of the bot_settings singleton.
+type Settings struct {
+	CommandPrefixes     []string `json:"command_prefixes"`
+	DMPolicy            string   `json:"dm_policy"`
+	InviteSpaceMode     string   `json:"invite_space_mode"`
+	InviteRoomMode      string   `json:"invite_room_mode"`
+	InviteDMMode        string   `json:"invite_dm_mode"`
+	InviteCallMode      string   `json:"invite_call_mode"`
+	AutoJoinAllowlist   []string `json:"auto_join_allowlist"`
+	AutoJoinDenylist    []string `json:"auto_join_denylist"`
+	AdminRoomID         string   `json:"admin_room_id"`
+	SpaceAutoJoin       bool     `json:"space_auto_join_children"`
+	SpaceLeaveChildren  bool     `json:"space_leave_children"`
+	SpaceMaxDepth       int      `json:"space_max_depth"`
+	JoinRate            float64  `json:"join_rate_per_second"`
+	RetentionInboxDays  int      `json:"retention_inbox_days"`
+	RetentionAuditDays  int      `json:"retention_audit_days"`
+	AdminPowerLevel     int      `json:"admin_power_level"`
+	ModeratorPowerLevel int      `json:"moderator_power_level"`
+	AuditRedactArgs     bool     `json:"audit_redact_args"`
+}
+
+// DefaultSettings mirrors the documented defaults. Environment variables are
+// used when the singleton is first seeded; afterwards the admin UI is
+// authoritative so restarts never overwrite deliberate changes.
+func DefaultSettings(m config.Matrix) Settings {
+	return Settings{
+		CommandPrefixes:     []string{"!", "/"},
+		DMPolicy:            "allow",
+		InviteSpaceMode:     m.Invite.Space,
+		InviteRoomMode:      m.Invite.Room,
+		InviteDMMode:        m.Invite.DM,
+		InviteCallMode:      m.Invite.Call,
+		AutoJoinAllowlist:   nil,
+		AutoJoinDenylist:    nil,
+		AdminRoomID:         m.AdminRoomID,
+		SpaceAutoJoin:       true,
+		SpaceLeaveChildren:  m.LeaveChildren,
+		SpaceMaxDepth:       m.SpaceMaxDepth,
+		JoinRate:            m.JoinRatePerSecond,
+		RetentionInboxDays:  14,
+		RetentionAuditDays:  180,
+		AdminPowerLevel:     100,
+		ModeratorPowerLevel: 50,
+		AuditRedactArgs:     true,
+	}
+}
+
+// EnsureSettings creates the singleton with defaults if it does not exist.
+func EnsureSettings(app core.App, m config.Matrix) (*core.Record, error) {
+	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}", map[string]any{"id": SettingsRecordID})
+	if err == nil {
+		return rec, nil
+	}
+
+	collection, err := app.FindCollectionByNameOrId(CollectionSettings)
+	if err != nil {
+		return nil, fmt.Errorf("load %s collection: %w", CollectionSettings, err)
+	}
+	rec = core.NewRecord(collection)
+	rec.Id = SettingsRecordID
+	applySettings(rec, DefaultSettings(m))
+	if err := app.Save(rec); err != nil {
+		return nil, fmt.Errorf("create default settings: %w", err)
+	}
+	return rec, nil
+}
+
+// LoadSettings returns the settings singleton, creating it when missing.
+// MATRIX_ADMIN_ROOM_ID overrides the stored value when set, so a deployment
+// can move its admin room without touching the database.
+func LoadSettings(app core.App, m config.Matrix) (Settings, error) {
+	rec, err := EnsureSettings(app, m)
+	if err != nil {
+		return Settings{}, err
+	}
+	s := DefaultSettings(m)
+	readSettings(rec, &s)
+	if m.AdminRoomID != "" {
+		s.AdminRoomID = m.AdminRoomID
+	}
+	if len(s.CommandPrefixes) == 0 {
+		s.CommandPrefixes = []string{"!"}
+	}
+	if s.AdminPowerLevel <= 0 {
+		s.AdminPowerLevel = 100
+	}
+	if s.ModeratorPowerLevel <= 0 {
+		s.ModeratorPowerLevel = 50
+	}
+	if s.SpaceMaxDepth <= 0 {
+		s.SpaceMaxDepth = m.SpaceMaxDepth
+	}
+	if s.JoinRate <= 0 {
+		s.JoinRate = m.JoinRatePerSecond
+	}
+	return s, nil
+}
+
+func applySettings(rec *core.Record, s Settings) {
+	rec.Set(FieldCommandPrefixes, s.CommandPrefixes)
+	rec.Set(FieldDMPolicy, s.DMPolicy)
+	rec.Set(FieldInviteSpaceMode, s.InviteSpaceMode)
+	rec.Set(FieldInviteRoomMode, s.InviteRoomMode)
+	rec.Set(FieldInviteDMMode, s.InviteDMMode)
+	rec.Set(FieldInviteCallMode, s.InviteCallMode)
+	rec.Set(FieldAutoJoinAllowlist, s.AutoJoinAllowlist)
+	rec.Set(FieldAutoJoinDenylist, s.AutoJoinDenylist)
+	rec.Set(FieldAdminRoomID, s.AdminRoomID)
+	rec.Set(FieldSpaceAutoJoin, s.SpaceAutoJoin)
+	rec.Set(FieldSpaceLeaveChildren, s.SpaceLeaveChildren)
+	rec.Set(FieldSpaceMaxDepth, s.SpaceMaxDepth)
+	rec.Set(FieldJoinRate, s.JoinRate)
+	rec.Set(FieldRetentionInboxDays, s.RetentionInboxDays)
+	rec.Set(FieldRetentionAuditDays, s.RetentionAuditDays)
+	rec.Set(FieldAdminPowerLevel, s.AdminPowerLevel)
+	rec.Set(FieldModeratorPowerLevel, s.ModeratorPowerLevel)
+	rec.Set(FieldAuditRedactArgs, s.AuditRedactArgs)
+}
+
+func readSettings(rec *core.Record, s *Settings) {
+	s.CommandPrefixes = recordStrings(rec, FieldCommandPrefixes)
+	s.DMPolicy = rec.GetString(FieldDMPolicy)
+	s.InviteSpaceMode = rec.GetString(FieldInviteSpaceMode)
+	s.InviteRoomMode = rec.GetString(FieldInviteRoomMode)
+	s.InviteDMMode = rec.GetString(FieldInviteDMMode)
+	s.InviteCallMode = rec.GetString(FieldInviteCallMode)
+	s.AutoJoinAllowlist = recordStrings(rec, FieldAutoJoinAllowlist)
+	s.AutoJoinDenylist = recordStrings(rec, FieldAutoJoinDenylist)
+	s.AdminRoomID = rec.GetString(FieldAdminRoomID)
+	s.SpaceAutoJoin = rec.GetBool(FieldSpaceAutoJoin)
+	s.SpaceLeaveChildren = rec.GetBool(FieldSpaceLeaveChildren)
+	s.SpaceMaxDepth = rec.GetInt(FieldSpaceMaxDepth)
+	s.JoinRate = rec.GetFloat(FieldJoinRate)
+	s.RetentionInboxDays = rec.GetInt(FieldRetentionInboxDays)
+	s.RetentionAuditDays = rec.GetInt(FieldRetentionAuditDays)
+	s.AdminPowerLevel = rec.GetInt(FieldAdminPowerLevel)
+	s.ModeratorPowerLevel = rec.GetInt(FieldModeratorPowerLevel)
+	s.AuditRedactArgs = rec.GetBool(FieldAuditRedactArgs)
+}
+
+// SaveSettings persists a settings value.
+func SaveSettings(app core.App, s Settings) error {
+	rec, err := EnsureSettings(app, config.Matrix{})
+	if err != nil {
+		return err
+	}
+	applySettings(rec, s)
+	return app.Save(rec)
+}
+
+// InviteMode returns the policy for a room kind from the settings.
+func (s Settings) InviteMode(kind string) string {
+	switch kind {
+	case RoomTypeSpace:
+		return s.InviteSpaceMode
+	case RoomTypeDM:
+		return s.InviteDMMode
+	case RoomTypeCall:
+		return s.InviteCallMode
+	default:
+		return s.InviteRoomMode
+	}
+}
+
+// GetState reads a JSON value from bot_state. The boolean reports whether the
+// key exists.
+func GetState(app core.App, key string, out any) (bool, error) {
+	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	if err != nil {
+		return false, nil
+	}
+	raw, err := json.Marshal(rec.Get(FieldStateValue))
+	if err != nil {
+		return true, fmt.Errorf("encode state %q: %w", key, err)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return true, fmt.Errorf("decode state %q: %w", key, err)
+		}
+	}
+	return true, nil
+}
+
+// SetState writes a JSON value to bot_state, creating the row if needed.
+func SetState(app core.App, key string, value any) error {
+	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	if err != nil {
+		collection, cerr := app.FindCollectionByNameOrId(CollectionState)
+		if cerr != nil {
+			return fmt.Errorf("load %s collection: %w", CollectionState, cerr)
+		}
+		rec = core.NewRecord(collection)
+		rec.Set(FieldStateKey, key)
+	}
+	rec.Set(FieldStateValue, value)
+	if err := app.Save(rec); err != nil {
+		return fmt.Errorf("save state %q: %w", key, err)
+	}
+	return nil
+}
+
+// TouchState records a timestamp under the given key.
+func TouchState(app core.App, key string) error {
+	return SetState(app, key, time.Now().UTC().Format(time.RFC3339Nano))
+}
+
+// recordStrings decodes a JSON array field into []string.
+func recordStrings(rec *core.Record, field string) []string {
+	raw := rec.Get(field)
+	if raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// SetJSON stores any value into a JSON field, ignoring encoding errors (the
+// caller controls the value shape).
+func SetJSON(rec *core.Record, field string, value any) {
+	rec.Set(field, value)
+}
+
+// Now returns the current UTC time in PocketBase's format.
+func Now() types.DateTime {
+	return types.NowDateTime()
+}
+
+// TimeOf converts a PocketBase date field to time.Time.
+func TimeOf(rec *core.Record, field string) time.Time {
+	dt := rec.GetDateTime(field)
+	if dt.IsZero() {
+		return time.Time{}
+	}
+	return dt.Time()
+}

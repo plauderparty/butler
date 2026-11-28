@@ -1,0 +1,27 @@
+# Runtime data (never commit: contains the database, crypto keys and backups)
+pb_data/
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Build output
+bin/
+dist/
+butler
+butler-*
+
+# Editor / OS noise
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Go tooling
+coverage.out
+coverage.html
