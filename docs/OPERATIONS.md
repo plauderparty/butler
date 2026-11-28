@@ -53,6 +53,9 @@ The bot starts with the restored database. Verify with `!status` that the
 device ID and fingerprint match the old ones; a mismatch means an incomplete
 restore.
 
+The bot stops its workers before a dashboard restore swaps the file. If the
+restore fails, restart the container so the client starts again.
+
 ## Token rotation
 
 1. Run `make login` again (same `MATRIX_DEVICE_ID`).

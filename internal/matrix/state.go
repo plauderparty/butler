@@ -538,6 +538,8 @@ func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
 		{"UPDATE tool_scopes SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
 		{"UPDATE permission_grants SET scope_id = {:new} WHERE scope_type = 'room' AND scope_id = {:old}", string(oldID)},
 		{"UPDATE permission_group_members SET subject_id = {:new} WHERE subject_type = 'room' AND subject_id = {:old}", string(oldID)},
+		{"UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed')", string(oldID)},
+		{"UPDATE OR IGNORE space_children SET child_id = {:new} WHERE child_id = {:old}", string(oldID)},
 	}
 	for _, u := range updates {
 		if _, err := b.app.DB().NewQuery(u.query).

@@ -160,6 +160,9 @@ func (r *Resolver) Invalidate() {
 	r.resolveMu.Lock()
 	r.snap = nil
 	r.resolveMu.Unlock()
+	r.settingsMu.Lock()
+	r.settingsAt = time.Time{}
+	r.settingsMu.Unlock()
 }
 
 // Resolve answers a permission question.

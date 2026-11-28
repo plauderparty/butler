@@ -139,6 +139,7 @@ func (a *App) start(pbApp core.App) error {
 		a.registry.Register(tool)
 	}
 	if err := a.registry.SyncBuiltins(); err != nil {
+		_ = mdb.Close()
 		return fmt.Errorf("register built-in tools: %w", err)
 	}
 	bot.SetSink(a.registry)
@@ -146,24 +147,24 @@ func (a *App) start(pbApp core.App) error {
 	a.jobs = jobs.New(bot, a.resolver, a.registry, a.log)
 
 	a.ctx, a.cancel = context.WithCancel(context.Background())
+	if err := bot.Start(a.ctx); err != nil {
+		a.cancel()
+		_ = mdb.Close()
+		return fmt.Errorf("start matrix client: %w", err)
+	}
+	// Register cron handlers only after the client is ready, so a tick can
+	// never observe a half-initialised bot.
 	if err := pbApp.Cron().Add("butler_jobs", "* * * * *", func() {
 		a.jobs.Tick(a.ctx)
 	}); err != nil {
-		a.cancel()
-		_ = mdb.Close()
+		a.shutdown()
 		return fmt.Errorf("register job cron: %w", err)
 	}
 	if err := pbApp.Cron().Add("butler_cleanup", "17 3 * * *", func() {
 		a.cleanup(pbApp)
 	}); err != nil {
-		a.cancel()
-		_ = mdb.Close()
+		a.shutdown()
 		return fmt.Errorf("register cleanup cron: %w", err)
-	}
-	if err := bot.Start(a.ctx); err != nil {
-		a.cancel()
-		_ = mdb.Close()
-		return fmt.Errorf("start matrix client: %w", err)
 	}
 
 	go a.inviteLoop(a.ctx)
