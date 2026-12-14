@@ -41,6 +41,24 @@ secrets.
 - Verification of the bot device is a user-side decision. Document the
   fingerprint to users who require verified devices.
 
+## Public website
+
+The public website is intentionally unauthenticated and read-only. It must
+never render private rooms, member names (unless explicitly opted in), device
+IDs, fingerprints, auth errors or outbox state. Directory entries are hidden
+when Matrix visibility is unverified, stale or disabled. Plugin pages are
+trusted code but receive only the public directory/status context and must not
+add write endpoints. The site sends a restrictive CSP and serves only local
+assets and cached HTML.
+
+## Plugins
+
+Plugins are compiled into the binary and are trusted code. Enabling a plugin is
+an administrative action. Plugin event delivery and pages are gated by the
+enable flag and optional `plugin_scopes`, but those gates cannot protect
+against malicious Go code. Do not load third-party untrusted plugins without
+adding an out-of-process sandbox.
+
 ## Permissions
 
 - PocketBase API rules are superuser-only for every collection.
@@ -48,6 +66,11 @@ secrets.
   Matrix user portal.
 - Audit rows redact arguments by default (`audit_redact_args`).
 - Admin commands additionally verify live Matrix power levels before acting.
+- Target-changing commands verify power in the target room/space, not just the
+  invocation room.
+- Invites require an admin inviter and a plugin/core claim; unknown authority is
+  manual. Remote invites are disabled by default.
+- The public website is fail-closed and never lists unverified rooms.
 
 ## Dependencies
 

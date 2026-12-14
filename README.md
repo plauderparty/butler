@@ -12,6 +12,7 @@ Matrix homeserver ◄── /sync, /send, /profile, /presence ──┐
                         │                                            │
                         │  PocketBase dashboard + API + cron         │
                         │  Matrix client (mautrix-go, goolm E2EE)    │
+                        │  event bus, plugin host, public website     │
                         │  permission resolver, tools, jobs, outbox  │
                         │                                            │
                         │  pb_data/data.db                           │
@@ -37,17 +38,28 @@ reasoning and the event flow.
   sub-spaces and keeps joining new children. Invite-only children are
   recorded and retried.
 - PocketBase-managed permissions: system roles derived from room power levels,
-  custom groups, per-tool grants with scopes and conditions, rate limits.
+  custom groups, per-tool grants with scopes and conditions, per-room/space
+  overrides and rate limits.
+- Compiled-in plugin host with a bounded internal event bus, enable/scope
+  gates, public plugin pages and invite claims.
+- Public read-only website generated from the homeserver's public room
+  directory, with fail-closed visibility, in-memory page caching and a
+  minified version of the Plauder.Party website CSS.
 - Tools with a small extension interface, scheduled jobs, reminders and an
   audit log.
 - Docker image, Compose stack, Makefile, Ansible example, CI and automated
   releases with tag-based image retention.
 
+The public site's visibility contract and cache behaviour are documented in
+[docs/DIRECTORY.md](docs/DIRECTORY.md); plugins are documented in
+[docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## Requirements
 
 - A Matrix account for the bot on your homeserver.
-- Docker with Compose v2 (for deployment and for every Make target).
-- No local Go toolchain is needed; `make` runs everything in containers.
+- Docker with Compose v2 (for deployment and for Go Make targets).
+- No local Go toolchain is needed; `make` runs Go in containers. The optional
+  `make ui-css` target needs Node/npm once.
 
 ## Quick start
 
@@ -80,7 +92,7 @@ docker compose exec butler /app/butler superuser upsert admin@example.org 'a-lon
 ```
 
 Then open <http://127.0.0.1:8090/_/> (or enable the TLS profile and use a
-domain).
+domain). The public status and directory is at <http://127.0.0.1:8090/>.
 
 Secrets can be generated with:
 
@@ -113,9 +125,14 @@ annotated list.
 | `MATRIX_INVITE_*_MODE` | Invite policy defaults |
 | `MATRIX_AUTO_JOIN_ALLOWLIST`, `MATRIX_AUTO_JOIN_DENYLIST` | Glob patterns |
 | `MATRIX_ADMIN_ROOM_ID` | Alerts and manual approvals |
+| `MATRIX_REQUIRE_ADMIN_INVITES`, `MATRIX_ALLOW_REMOTE_INVITES` | Invite authority and federation |
+| `MATRIX_MAX_PENDING_INVITES` | Per-inviter pending cap |
 | `MATRIX_SPACE_MAX_DEPTH`, `MATRIX_JOIN_RATE_PER_SECOND` | Space walking |
 | `OWNER_MXIDS` | Implicit owner role |
 | `BOT_COMMAND_PREFIXES` | Default `!,/` |
+| `BOT_COMMAND_USER_PER_MINUTE`, `BOT_COMMAND_ROOM_PER_MINUTE` | Global command ceilings |
+| `DIRECTORY_ENABLED`, `DIRECTORY_INCLUDE_REMOTE`, `DIRECTORY_REQUIRE_JOINED` | Public site source |
+| `DIRECTORY_SHOW_MEMBER_NAMES`, `DIRECTORY_REFRESH_SECONDS`, `DIRECTORY_STALE_SECONDS`, `DIRECTORY_MAX_ENTRIES` | Public site privacy and cache |
 
 ## Permissions in one minute
 
@@ -126,7 +143,11 @@ annotated list.
 - **Grants** attach a tool, action, effect (`allow`/`deny`), scope
   (`user`/`room`/`space`/`global`), conditions and priority to a group.
 - **Tools** can require specific groups via `required_groups`.
+- **Target actions** (`join`, `leave`, `invite`, `space`, directory) verify the
+  actor's power in the target room/space. A room admin cannot affect an
+  unrelated room.
 - Most specific scope wins; a deny at that specificity wins.
+- Per-room/space `tool_scopes` can lower rate limits or disable a tool.
 
 Full explanation, examples and the simulator endpoint are in
 [docs/PERMISSIONS.md](docs/PERMISSIONS.md).
@@ -135,13 +156,15 @@ Full explanation, examples and the simulator endpoint are in
 
 `help`, `ping`, `status`, `whoami`, `echo`, `note`, `remind`, `warn`, `mod`,
 `invite`, `join`, `leave`, `space`, `schedule`, `audit`, `profile`, `config`,
-`reload`. See [docs/TOOLS.md](docs/TOOLS.md) for usage and the developer
-interface.
+`reload`, `directory`. See [docs/TOOLS.md](docs/TOOLS.md) and
+[docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Operations
 
-- Health: `GET /api/butler/health` (no auth), `GET /api/butler/status`
-  (superuser).
+- Public health: `GET /healthz` (minimal, no auth). Detailed
+  `GET /api/butler/health` and `GET /api/butler/status` require superuser auth.
+- Public site: `GET /` and the directory pages; the PocketBase dashboard is
+  still at `/_/`.
 - Offline, consistent backup: `make backup` (stops the bot, tars `./data`).
 - Restore: `make restore FILE=backups/butler-....tar.gz`.
 - The PocketBase dashboard also creates `VACUUM INTO` backups; a restore from
@@ -167,9 +190,11 @@ make deps-update # update modules in compatibility order, then verify
 ```
 
 Layout: `internal/matrix` (client, sync, invites, spaces, outbox),
-`internal/perms` (resolver), `internal/tools` (registry and built-ins),
-`internal/jobs` (scheduler), `internal/app` (wiring), `migrations/` (schema and
-seeds). [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) shows how to add a tool.
+`internal/events` (bus), `internal/plugin` + `plugins/` (plugin host and
+modules), `internal/directory` (public directory), `internal/ui` (website),
+`internal/perms`, `internal/tools`, `internal/jobs`, `internal/app`, and
+`migrations/`. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) shows how to add a
+tool or plugin.
 
 ## Versioning and releases
 
@@ -182,8 +207,10 @@ with generated notes and keeps the four newest release tags plus `latest`.
 
 The dashboard is an administrative surface: bind it to localhost or put it
 behind TLS and authentication, create the superuser before exposing it, and
-enable MFA. Backups contain the bot's E2EE private keys. See
-[SECURITY.md](SECURITY.md).
+enable MFA. The public website is intentionally unauthenticated and read-only;
+it must remain free of private room data. Backups contain the bot's E2EE
+private keys. See [SECURITY.md](SECURITY.md) and
+[docs/DIRECTORY.md](docs/DIRECTORY.md).
 
 ## License
 

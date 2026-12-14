@@ -67,7 +67,7 @@ the container.
 
 The device and crypto store stay the same. If the homeserver returns
 `M_UNKNOWN_TOKEN`, the bot tries the configured password once, then alerts the
-admin room and reports the error in `/api/butler/health`.
+admin room and reports the error in the superuser-only `/api/butler/health`.
 
 ## E2EE notes
 
@@ -105,13 +105,24 @@ admin room and reports the error in `/api/butler/health`.
   rooms that have no other joined parent space.
 - Dashboard invite decisions are applied within 15 seconds; `!invite accept`
   is immediate.
+- Only room/space admins can invite the bot for non-DM rooms. Unknown inviter
+  authority goes to manual approval. Private rooms need an enabled plugin;
+  public rooms are claimed by the core directory.
+- A hidden space hides its children on the public website. Visibility changes
+  are polled from the homeserver directory; join-rule changes trigger an
+  immediate refresh. If the directory is stale or unreachable, the website
+  hides entries.
 
 ## Health and alerts
 
-- `GET /api/butler/health`: `ok`, `last_sync_age_seconds`, `sync_stalled`,
-  `crypto_ready`, `rooms`, `outbox_pending`, `auth_error`.
-- `GET /api/butler/status` (superuser): adds crypto status and counters.
-- The Docker healthcheck probes the health endpoint.
+- `GET /healthz`: minimal liveness for Docker and uptime checks.
+- `GET /api/butler/health` (superuser): detailed health, sync age, crypto,
+  rooms and outbox.
+- `GET /api/butler/status` (superuser): adds crypto, permissions, plugin and
+  directory status.
+- The Docker/Compose healthcheck probes `/healthz`, never the detailed payload.
+- Public website: `GET /` (status + communities), `/c/{slug}` and
+  `/r/{slug}`. No auth; it must never contain private data.
 - Operational alerts go to `MATRIX_ADMIN_ROOM_ID`: token loss, permanent
   delivery failures, dead jobs, manually pending invites.
 
@@ -135,5 +146,7 @@ restore a backup instead.
 | Element users cannot decrypt bot messages | Device verification policy, or the bot sent before the room's encryption state was known (`!status`, logs). |
 | Space join stuck | `space_children.join_status`, `last_error`, rate limits, invite-only children. |
 | Dashboard unreachable | `PB_HTTP_ADDR`, `BUTLER_BIND_ADDR`, firewall, reverse proxy. |
-| 502 from Caddy | Container unhealthy; `make logs`, `/api/butler/health`. |
+| Public site empty | `!directory status`, `DIRECTORY_ENABLED`, `/publicRooms`, stale/failed refresh in logs. |
+| Plugin page 404 | Plugin disabled in `plugins` or no matching `plugin_scopes`. |
+| 502 from Caddy | Container unhealthy; `make logs`, `/healthz`, detailed health as superuser. |
 | Outbox grows | Homeserver down, token invalid, bot kicked from the target room. Check `bot_outbox.last_error`. |

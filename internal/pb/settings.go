@@ -85,6 +85,8 @@ func DefaultSettings(cfg *config.Config) Settings {
 	allowRemote := cfg.Bot.AllowRemoteInvites
 	maxPending := cfg.Bot.MaxPendingInvites
 	if maxPending <= 0 {
+		// Empty config (including migration fallback) uses safe defaults.
+		inviteAdmin = true
 		maxPending = 25
 	}
 	commandUser := cfg.Bot.CommandUserPerMinute

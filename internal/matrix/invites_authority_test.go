@@ -3,6 +3,7 @@
 package matrix
 
 import (
+	"context"
 	"testing"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -88,5 +89,25 @@ func TestCanManageDMRequiresOwner(t *testing.T) {
 	}
 	if ok, _ := b.CanManageInvite("@stranger:example.org", target); ok {
 		t.Fatal("a DM invite must not be manageable by a non-owner")
+	}
+}
+
+func TestVerifyJoinedInviteUsesLivePowerLevels(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "https://example.org")
+	b.settings.RequireAdminInvites = true
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{
+		RoomID:     roomID,
+		Type:       pb.RoomTypeRoom,
+		Membership: event.MembershipJoin,
+		PowerLevels: &event.PowerLevelsEventContent{
+			Users: map[id.UserID]int{"@admin:example.org": 100, "@member:example.org": 0},
+		},
+	}
+	if reason, ok := b.verifyJoinedInvite(context.Background(), roomID, "@admin:example.org"); !ok {
+		t.Fatalf("admin rejected: %s", reason)
+	}
+	if _, ok := b.verifyJoinedInvite(context.Background(), roomID, "@member:example.org"); ok {
+		t.Fatal("member accepted")
 	}
 }

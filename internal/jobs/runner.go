@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/perms"
@@ -155,6 +156,13 @@ func (r *Runner) execute(ctx context.Context, rec *core.Record, now time.Time) {
 	rec.Set(pb.FieldLastRunAt, now)
 	rec.Set(pb.FieldAttempts, 0)
 	rec.Set(pb.FieldLastError, "")
+	r.bot.Publish(ctx, events.Event{
+		Kind:      events.KindJob,
+		RoomID:    roomID,
+		Actor:     id.UserID(creator),
+		Timestamp: now,
+		Command:   toolKey,
+	})
 	r.advance(rec, now, "")
 }
 

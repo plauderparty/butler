@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,16 @@ import (
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 )
+
+// Reader is the read-only public directory API available to plugins and the
+// website. It deliberately excludes override writes and refresh triggers.
+type Reader interface {
+	Current() *Snapshot
+	Entry(id.RoomID) (*Entry, bool)
+	SpaceBySlug(string) (*Entry, bool)
+	RoomBySlug(string) (*Entry, bool)
+	Members(id.RoomID, int) []string
+}
 
 // Entry is one public space, room or call room.
 type Entry struct {
@@ -62,6 +73,7 @@ type Snapshot struct {
 type Service struct {
 	bot *matrix.Bot
 	app core.App
+	bus *events.Bus
 	log zerolog.Logger
 
 	mu          sync.RWMutex
@@ -94,13 +106,18 @@ func New(bot *matrix.Bot, app core.App, log zerolog.Logger) *Service {
 }
 
 // SetOnChange registers a cache-invalidation callback for the web layer.
-func (s *Service) SetOnChange(fn func()) { s.onChange = fn }
+func (s *Service) SetOnChange(fn func()) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
 
 // Subscribe installs the state-change trigger on the internal event bus.
 func (s *Service) Subscribe(bus *events.Bus) func() {
 	if bus == nil {
 		return func() {}
 	}
+	s.bus = bus
 	return bus.Subscribe(events.Subscription{
 		Plugin: "directory",
 		System: true,
@@ -217,9 +234,16 @@ func (s *Service) publish(snap *Snapshot) {
 		s.lastError = snap.Error
 	}
 	onChange := s.onChange
+	bus := s.bus
 	s.mu.Unlock()
 	if onChange != nil {
 		onChange()
+	}
+	if bus != nil && snap.Available {
+		bus.Publish(context.Background(), events.Event{
+			Kind:      events.KindDirectorySync,
+			Timestamp: snap.FetchedAt,
+		})
 	}
 }
 
@@ -288,22 +312,19 @@ func (s *Service) Status() map[string]any {
 
 // Entry returns one entry from the current snapshot.
 func (s *Service) Entry(roomID id.RoomID) (*Entry, bool) {
-	s.mu.RLock()
-	snap := s.snap
-	s.mu.RUnlock()
-	if snap == nil {
+	snap := s.Current()
+	if snap == nil || !snap.Available {
 		return nil, false
 	}
 	e, ok := snap.ByID[roomID]
 	return e, ok
 }
 
-// SpaceBySlug looks up a space page.
+// SpaceBySlug looks up a space page. It uses the freshness-checked snapshot,
+// so stale or failed directory data cannot be served through a detail page.
 func (s *Service) SpaceBySlug(slug string) (*Entry, bool) {
-	s.mu.RLock()
-	snap := s.snap
-	s.mu.RUnlock()
-	if snap == nil {
+	snap := s.Current()
+	if snap == nil || !snap.Available {
 		return nil, false
 	}
 	e, ok := snap.BySlug[slug]
@@ -312,10 +333,8 @@ func (s *Service) SpaceBySlug(slug string) (*Entry, bool) {
 
 // RoomBySlug looks up a room page.
 func (s *Service) RoomBySlug(slug string) (*Entry, bool) {
-	s.mu.RLock()
-	snap := s.snap
-	s.mu.RUnlock()
-	if snap == nil {
+	snap := s.Current()
+	if snap == nil || !snap.Available {
 		return nil, false
 	}
 	e, ok := snap.BySlug[slug]
@@ -325,6 +344,9 @@ func (s *Service) RoomBySlug(slug string) (*Entry, bool) {
 // Members returns joined display names for a room when member visibility was
 // explicitly enabled. The caller must have checked Entry.ShowMembers.
 func (s *Service) Members(roomID id.RoomID, limit int) []string {
+	if entry, ok := s.Entry(roomID); !ok || !entry.Listed || !entry.ShowMembers {
+		return nil
+	}
 	if limit <= 0 {
 		limit = 100
 	}
@@ -358,10 +380,8 @@ func (s *Service) SetHidden(ctx context.Context, subjectType, subjectID string, 
 	if err := s.app.Save(rec); err != nil {
 		return err
 	}
+	s.applyOverride(subjectID, &hidden, nil)
 	s.Trigger()
-	if s.onChange != nil {
-		s.onChange()
-	}
 	return nil
 }
 
@@ -376,11 +396,115 @@ func (s *Service) SetShowMembers(ctx context.Context, subjectType, subjectID str
 	if err := s.app.Save(rec); err != nil {
 		return err
 	}
+	s.applyOverride(subjectID, nil, &show)
 	s.Trigger()
+	return nil
+}
+
+// applyOverride updates the in-memory snapshot immediately so a visibility
+// change is not visible for another refresh interval. The next full refresh
+// remains authoritative.
+func (s *Service) applyOverride(subjectID string, hidden, show *bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.overrides == nil {
+		s.overrides = make(map[string]*override)
+	}
+	o := s.overrides[subjectID]
+	if o == nil {
+		o = &override{}
+		s.overrides[subjectID] = o
+	}
+	if hidden != nil {
+		o.Hidden = *hidden
+	}
+	if show != nil {
+		o.ShowMembers = *show
+	}
+	if s.snap == nil {
+		return
+	}
+	e := s.snap.ByID[id.RoomID(subjectID)]
+	if e == nil {
+		return
+	}
+	// Publish a cloned snapshot. Readers may hold the previous pointer, so
+	// mutating entries in place would race with an in-flight web render.
+	next := cloneSnapshot(s.snap)
+	e = next.ByID[id.RoomID(subjectID)]
+	if e == nil {
+		return
+	}
+	if hidden != nil {
+		e.Hidden = *hidden
+		e.Listed = e.Public && !e.Hidden
+		if e.Kind == pb.RoomTypeSpace {
+			for _, child := range e.Children {
+				child.Hidden = *hidden
+				child.Listed = child.Public && !child.Hidden
+			}
+		}
+	}
+	if show != nil {
+		e.ShowMembers = *show
+		if e.Kind == pb.RoomTypeSpace && e.Listed {
+			for _, child := range e.Children {
+				child.ShowMembers = *show
+			}
+		}
+	}
+	s.snap = next
 	if s.onChange != nil {
 		s.onChange()
 	}
-	return nil
+}
+
+func cloneSnapshot(src *Snapshot) *Snapshot {
+	out := &Snapshot{
+		FetchedAt:  src.FetchedAt,
+		Error:      src.Error,
+		Available:  src.Available,
+		Source:     src.Source,
+		TotalRooms: src.TotalRooms,
+		ByID:       make(map[id.RoomID]*Entry, len(src.ByID)),
+		BySlug:     make(map[string]*Entry, len(src.BySlug)),
+	}
+	var clone func(*Entry) *Entry
+	clone = func(e *Entry) *Entry {
+		c := *e
+		c.Children = make([]*Entry, 0, len(e.Children))
+		for _, child := range e.Children {
+			c.Children = append(c.Children, clone(child))
+		}
+		return &c
+	}
+	for _, space := range src.Spaces {
+		c := clone(space)
+		out.Spaces = append(out.Spaces, c)
+		out.ByID[c.RoomID] = c
+		out.BySlug[c.Slug] = c
+		for _, child := range c.Children {
+			out.ByID[child.RoomID] = child
+			out.BySlug[child.Slug] = child
+		}
+	}
+	for _, room := range src.Rooms {
+		c := clone(room)
+		out.Rooms = append(out.Rooms, c)
+		out.ByID[c.RoomID] = c
+		out.BySlug[c.Slug] = c
+	}
+	// Include any entries not reached through the top-level lists (defensive:
+	// hidden or child-only entries still need lookups).
+	for roomID, e := range src.ByID {
+		if _, ok := out.ByID[roomID]; ok {
+			continue
+		}
+		c := clone(e)
+		out.ByID[c.RoomID] = c
+		out.BySlug[c.Slug] = c
+	}
+	return out
 }
 
 // Override returns the persisted visibility override.
@@ -502,6 +626,10 @@ func (s *Service) build(ctx context.Context, settings pb.Settings) (*Snapshot, e
 				child.Hidden = true
 				child.Listed = false
 			}
+		} else if space.ShowMembers {
+			for _, child := range space.Children {
+				child.ShowMembers = true
+			}
 		}
 	}
 	for _, e := range snap.ByID {
@@ -518,18 +646,25 @@ func (s *Service) build(ctx context.Context, settings pb.Settings) (*Snapshot, e
 		e.Listed = e.Public && !e.Hidden
 	}
 
-	// A hidden parent space also hides rooms that were not part of the fetched
-	// hierarchy but are known through the space_children mirror.
-	for child, parents := range s.loadParentEdges() {
-		e := snap.ByID[child]
-		if e == nil {
-			continue
-		}
-		for _, parent := range parents {
-			if p := snap.ByID[parent]; p != nil && p.Hidden {
-				e.Hidden = true
-				e.Listed = false
-				break
+	// A hidden parent space also hides descendants that were not part of the
+	// fetched hierarchy but are known through the space_children mirror. Iterate
+	// to a fixed point so hiding a grandparent also hides nested rooms.
+	edges := s.loadParentEdges()
+	changed := true
+	for changed {
+		changed = false
+		for child, parents := range edges {
+			e := snap.ByID[child]
+			if e == nil || e.Hidden {
+				continue
+			}
+			for _, parent := range parents {
+				if p := snap.ByID[parent]; p != nil && p.Hidden {
+					e.Hidden = true
+					e.Listed = false
+					changed = true
+					break
+				}
 			}
 		}
 	}
@@ -574,6 +709,11 @@ func (s *Service) fetchPublicRooms(ctx context.Context, settings pb.Settings) (m
 				// The server did not tell us how to join. Fail closed.
 				continue
 			}
+			// Live state is fresher than the public directory for joined rooms.
+			if room, ok := s.bot.RoomInfo(info.RoomID); ok &&
+				room.JoinRule != "" && room.JoinRule != event.JoinRulePublic {
+				continue
+			}
 			if !settings.DirectoryIncludeRemote && !sameServer(info.RoomID, s.bot.UserID()) {
 				continue
 			}
@@ -585,18 +725,35 @@ func (s *Service) fetchPublicRooms(ctx context.Context, settings pb.Settings) (m
 		}
 	}
 	if settings.DirectoryMaxEntries > 0 && len(out) > settings.DirectoryMaxEntries {
-		ids := make([]string, 0, len(out))
-		for roomID := range out {
-			ids = append(ids, string(roomID))
-		}
-		sort.Strings(ids)
-		limited := make(map[id.RoomID]*mautrix.PublicRoomInfo, settings.DirectoryMaxEntries)
-		for _, roomID := range ids[:settings.DirectoryMaxEntries] {
-			limited[id.RoomID(roomID)] = out[id.RoomID(roomID)]
-		}
-		out = limited
+		out = limitPublicRooms(out, settings.DirectoryMaxEntries)
 	}
 	return out, nil
+}
+
+func limitPublicRooms(in map[id.RoomID]*mautrix.PublicRoomInfo, max int) map[id.RoomID]*mautrix.PublicRoomInfo {
+	spaces := make([]id.RoomID, 0)
+	rooms := make([]id.RoomID, 0)
+	for roomID, info := range in {
+		if isSpaceType(string(info.RoomType)) {
+			spaces = append(spaces, roomID)
+		} else {
+			rooms = append(rooms, roomID)
+		}
+	}
+	sort.Slice(spaces, func(i, j int) bool { return string(spaces[i]) < string(spaces[j]) })
+	sort.Slice(rooms, func(i, j int) bool { return string(rooms[i]) < string(rooms[j]) })
+	out := make(map[id.RoomID]*mautrix.PublicRoomInfo, max)
+	for _, roomID := range append(spaces, rooms...) {
+		if len(out) >= max {
+			break
+		}
+		out[roomID] = in[roomID]
+	}
+	return out
+}
+
+func isSpaceType(roomType string) bool {
+	return roomType == string(event.RoomTypeSpace) || roomType == "org.matrix.msc1772.space"
 }
 
 func (s *Service) loadParentEdges() map[id.RoomID][]id.RoomID {
@@ -606,6 +763,9 @@ func (s *Service) loadParentEdges() map[id.RoomID][]id.RoomID {
 	}
 	out := make(map[id.RoomID][]id.RoomID, len(records))
 	for _, rec := range records {
+		if rec.GetString(pb.FieldJoinStatus) == pb.JoinStatusLeft {
+			continue
+		}
 		child := id.RoomID(rec.GetString(pb.FieldChildID))
 		parent := id.RoomID(rec.GetString(pb.FieldSpaceID))
 		if child == "" || parent == "" {
@@ -670,30 +830,12 @@ func (s *Service) loadOverrides() (map[string]*override, error) {
 	return out, nil
 }
 
-func (s *Service) spaceList() []*Entry {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.snap == nil {
-		return nil
-	}
-	return s.snap.Spaces
-}
-
-func (s *Service) roomList() []*Entry {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.snap == nil {
-		return nil
-	}
-	return s.snap.Rooms
-}
-
 func entryFromPublic(roomID id.RoomID, info *mautrix.PublicRoomInfo, bot *matrix.Bot) *Entry {
 	kind := pb.RoomTypeRoom
-	switch string(info.RoomType) {
-	case string(event.RoomTypeSpace), "org.matrix.msc1772.space":
+	switch {
+	case isSpaceType(string(info.RoomType)):
 		kind = pb.RoomTypeSpace
-	case "org.matrix.msc3417.call":
+	case string(info.RoomType) == "org.matrix.msc3417.call":
 		kind = pb.RoomTypeCall
 	}
 	name := info.Name
@@ -722,12 +864,16 @@ func entryFromPublic(roomID id.RoomID, info *mautrix.PublicRoomInfo, bot *matrix
 	if name == "" {
 		name = string(roomID)
 	}
+	avatarURL := ""
+	if bot != nil {
+		avatarURL = MediaThumbnailURL(string(info.AvatarURL), bot.Config().Matrix.HomeserverURL, 96, 96)
+	}
 	return &Entry{
 		RoomID:      roomID,
 		Alias:       alias,
 		Name:        name,
 		Topic:       topic,
-		AvatarURL:   string(info.AvatarURL),
+		AvatarURL:   avatarURL,
 		Kind:        kind,
 		JoinRule:    info.JoinRule,
 		MemberCount: memberCount,
@@ -748,6 +894,25 @@ func MatrixToLink(roomID id.RoomID, alias id.RoomAlias) string {
 		return "https://matrix.to/#/" + string(alias)
 	}
 	return "https://matrix.to/#/" + string(roomID)
+}
+
+// MediaThumbnailURL converts an mxc:// URI into an HTTP thumbnail URL on the
+// bot's homeserver. Unknown or malformed URIs return an empty string so the
+// template can use an initial-letter fallback instead of a broken image.
+func MediaThumbnailURL(mxc, homeserver string, width, height int) string {
+	if mxc == "" || homeserver == "" || !strings.HasPrefix(mxc, "mxc://") {
+		return ""
+	}
+	rest := strings.TrimPrefix(mxc, "mxc://")
+	idx := strings.Index(rest, "/")
+	if idx <= 0 || idx == len(rest)-1 {
+		return ""
+	}
+	server := rest[:idx]
+	mediaID := rest[idx+1:]
+	base := strings.TrimRight(homeserver, "/")
+	return base + "/_matrix/media/v3/thumbnail/" + url.PathEscape(server) + "/" + url.PathEscape(mediaID) +
+		"?width=" + url.QueryEscape(fmt.Sprint(width)) + "&height=" + url.QueryEscape(fmt.Sprint(height)) + "&method=crop"
 }
 
 // MatrixURL is the matrix.to link for an entry.

@@ -123,6 +123,9 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		if err := upDirectoryPlugins(app); err != nil {
 			t.Fatalf("upDirectoryPlugins pass %d: %v", i+1, err)
 		}
+		if err := upEnvSeed(app); err != nil {
+			t.Fatalf("upEnvSeed pass %d: %v", i+1, err)
+		}
 	}
 
 	rooms, err := app.FindCollectionByNameOrId(pb.CollectionRooms)

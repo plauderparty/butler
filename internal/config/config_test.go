@@ -33,6 +33,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Matrix.SpaceMaxDepth != 12 {
 		t.Errorf("SpaceMaxDepth = %d", cfg.Matrix.SpaceMaxDepth)
 	}
+	if !cfg.Bot.RequireAdminInvites || cfg.Bot.AllowRemoteInvites {
+		t.Errorf("invite defaults = require:%t remote:%t", cfg.Bot.RequireAdminInvites, cfg.Bot.AllowRemoteInvites)
+	}
+	if !cfg.Directory.Enabled || cfg.Directory.RefreshSeconds != 120 || cfg.Directory.StaleSeconds != 600 {
+		t.Errorf("directory defaults = %+v", cfg.Directory)
+	}
 	if len(cfg.Bot.CommandPrefixes) != 2 {
 		t.Errorf("prefixes = %v", cfg.Bot.CommandPrefixes)
 	}
@@ -153,6 +159,11 @@ func clearEnv(t *testing.T) {
 		"MATRIX_INVITE_DM_MODE", "MATRIX_INVITE_CALL_MODE", "MATRIX_AUTO_JOIN_ALLOWLIST",
 		"MATRIX_AUTO_JOIN_DENYLIST", "MATRIX_ADMIN_ROOM_ID", "MATRIX_SPACE_MAX_DEPTH",
 		"MATRIX_JOIN_RATE_PER_SECOND", "BOT_COMMAND_PREFIXES", "OWNER_MXIDS",
+		"MATRIX_REQUIRE_ADMIN_INVITES", "MATRIX_ALLOW_REMOTE_INVITES", "MATRIX_MAX_PENDING_INVITES",
+		"BOT_COMMAND_USER_PER_MINUTE", "BOT_COMMAND_ROOM_PER_MINUTE",
+		"DIRECTORY_ENABLED", "DIRECTORY_INCLUDE_REMOTE", "DIRECTORY_REQUIRE_JOINED",
+		"DIRECTORY_SHOW_MEMBER_NAMES", "DIRECTORY_REFRESH_SECONDS", "DIRECTORY_STALE_SECONDS",
+		"DIRECTORY_MAX_ENTRIES",
 		"BUTLER_LOG_LEVEL", "PB_DATA_DIR", "PB_HTTP_ADDR",
 	}
 	for _, v := range vars {

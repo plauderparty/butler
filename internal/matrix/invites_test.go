@@ -50,7 +50,11 @@ func TestDashboardInviteDecisionJoinsRoom(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go b.joins.Run(ctx)
+	b.joins.Start(ctx)
+	defer func() {
+		cancel()
+		b.joins.Wait()
+	}()
 
 	b.ProcessInviteDecisions(ctx)
 
@@ -101,7 +105,11 @@ func TestInviteDecisionIsNotRepeated(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go b.joins.Run(ctx)
+	b.joins.Start(ctx)
+	defer func() {
+		cancel()
+		b.joins.Wait()
+	}()
 
 	b.ProcessInviteDecisions(ctx)
 	if joins.Load() != 0 {

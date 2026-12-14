@@ -48,7 +48,21 @@ space.
 The registry owns behaviour metadata; the record owns authorisation:
 `enabled`, `dm_allowed`, `room_allowed`, `space_allowed`, `thread_allowed`,
 `call_allowed`, `min_power_level`, `default_policy`, `required_groups`,
-`cooldown_seconds`, `rate_limit`.
+`cooldown_seconds`, `rate_limit`, `plugin`.
+
+### `tool_scopes`
+
+Per-scope overrides: `enabled`, `cooldown_seconds`, `rate_limit`,
+`default_policy`, `min_power_level`. The most specific matching scope wins
+(`user` > `room` > `space` > `global`). A room admin can therefore lower a
+tool's rate limit or disable it in their own room without changing the global
+tool row.
+
+### `plugins` and `plugin_scopes`
+
+Plugin enablement and event/page scope. Public pages have no user permission;
+they are visible only when the plugin is enabled. Plugin tools still use the
+normal grant model.
 
 `required_groups` is the "apply these groups to this tool" switch. When it is
 non-empty, only grants from those group slugs count, and implicit roles count
@@ -71,6 +85,26 @@ owner  ⊃ admin  ⊃ moderator  ⊃ everyone
 
 Because roles count as group membership, the seeded grants on `admin` and
 `moderator` work for room staff without any manual rows.
+
+## Target authority
+
+Grant resolution answers "may this actor use this tool here?". It is not
+enough for actions that modify another room or space. Those tools must call
+`targetRoomAdmin`/`targetSpaceAdmin` and check the actor's power in the
+target. In particular:
+
+- `!invite accept|deny` checks authority in the invited room/space.
+- `!leave` and `!space leave` check authority in the target.
+- `!join` to an unknown room is owner-only; room admins invite the bot instead.
+- `!directory hide|show` checks the target space/room.
+- A room admin in room A cannot affect room B even if the grant is global.
+
+Invite handling adds a second gate: the inviter must be a room/space admin
+(unless the owner did it), and an enabled plugin or the core public directory
+must claim the invite. Unknown stripped power levels are manual, not trusted.
+After any invite-driven join, the bot re-checks the inviter's real power level
+in the joined room and leaves (marking the invite blocked) if verification
+fails.
 
 ## Resolution
 

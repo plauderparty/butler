@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -20,6 +21,21 @@ func TestTemplatesParse(t *testing.T) {
 		if server.tmpl.Lookup(name) == nil {
 			t.Errorf("template %s missing", name)
 		}
+	}
+}
+
+func TestRendersPageWithLayout(t *testing.T) {
+	server, err := NewServer(nil, nil, NewRegistry(), "test", zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := pageData{Title: "Test · Butler", Description: "Test", Version: "test"}
+	body, err := server.render(data, "notfound")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !bytes.Contains(body, []byte("<!doctype html>")) || !bytes.Contains(body, []byte("Not found")) {
+		t.Fatalf("unexpected page: %s", body[:min(200, len(body))])
 	}
 }
 

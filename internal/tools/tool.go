@@ -474,6 +474,12 @@ func (r *Registry) ToolSpecFor(key string, req perms.Request) (perms.ToolSpec, e
 	if err != nil {
 		return spec, err
 	}
+	if tool, ok := r.Tool(key); ok {
+		if plugin := tool.Meta().Plugin; plugin != "" && r.pluginGate != nil && !r.pluginGate(plugin) {
+			spec.Enabled = false
+			return spec, nil
+		}
+	}
 	records := r.scopeRecords()
 	type scoped struct {
 		rec         *core.Record

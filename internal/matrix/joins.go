@@ -24,6 +24,9 @@ type JoinRequest struct {
 	ParentSpace id.RoomID
 	Via         []string
 	Reason      string
+	// Inviter is set for invite-driven joins so authority can be verified
+	// against the real room state after joining.
+	Inviter id.UserID
 }
 
 // JoinQueue serialises joins so a large space cannot flood the homeserver.
@@ -34,6 +37,7 @@ type JoinQueue struct {
 
 	mu      sync.Mutex
 	pending map[id.RoomID]struct{}
+	wg      sync.WaitGroup
 }
 
 // NewJoinQueue creates an empty queue.
@@ -73,6 +77,20 @@ func (q *JoinQueue) Enqueue(req JoinRequest) bool {
 
 // Run processes the queue with a fixed minimum interval between joins.
 func (q *JoinQueue) Run(ctx context.Context) {
+	q.run(ctx)
+}
+
+// Start runs the queue in a tracked goroutine. Wait can then be used before
+// closing the database.
+func (q *JoinQueue) Start(ctx context.Context) {
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		q.run(ctx)
+	}()
+}
+
+func (q *JoinQueue) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -82,6 +100,10 @@ func (q *JoinQueue) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Wait blocks until Run has returned. Tests and shutdown use it to avoid
+// closing the database while a join is still being persisted.
+func (q *JoinQueue) Wait() { q.wg.Wait() }
 
 func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	defer func() {
@@ -121,6 +143,15 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	if err != nil {
 		q.handleJoinError(ctx, req, err)
 		return
+	}
+
+	if req.Source == "invite" && req.Inviter != "" {
+		if reason, ok := q.bot.verifyJoinedInvite(ctx, req.RoomID, req.Inviter); !ok {
+			q.log.Warn().Str("room_id", string(req.RoomID)).Str("reason", reason).Msg("leaving room after post-join authority check")
+			q.bot.markInviteBlocked(req.RoomID, reason)
+			_ = q.bot.LeaveRoom(ctx, req.RoomID, "invite authority verification failed: "+reason)
+			return
+		}
 	}
 
 	snap := q.bot.mutateRoom(req.RoomID, func(info *RoomInfo) {

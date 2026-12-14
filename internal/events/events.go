@@ -50,8 +50,9 @@ type Event struct {
 	Content   json.RawMessage
 }
 
-// Handler consumes one event. It must be idempotent: delivery is at-least-once
-// when the underlying Matrix batch is retried.
+// Handler consumes one event. Delivery is best-effort and in-memory: a crash
+// loses queued deliveries, and a retried Matrix batch can publish the same
+// event again. Handlers must be idempotent and reconcile from current state.
 type Handler func(context.Context, Event) error
 
 // Subscription filters events before they are queued for a plugin.

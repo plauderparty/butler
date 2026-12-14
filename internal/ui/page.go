@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/plauderparty/butler/internal/directory"
-	"github.com/plauderparty/butler/internal/matrix"
 )
 
 // Status is the public, redacted Butler status.
@@ -27,6 +26,7 @@ type Status struct {
 	Crypto           bool
 	Communities      int
 	Channels         int
+	DirectoryEnabled bool
 	DirectoryOK      bool
 	DirectoryError   string
 	DirectoryUpdated string
@@ -37,8 +37,7 @@ type Status struct {
 type PageContext struct {
 	Context   context.Context
 	Request   *http.Request
-	Directory *directory.Service
-	Bot       *matrix.Bot
+	Directory directory.Reader
 	Status    Status
 }
 

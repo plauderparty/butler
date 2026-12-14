@@ -310,13 +310,13 @@ func (r *Registry) Allowed(sub events.Subscription, evt events.Event) bool {
 // feature wants this invite. Publicly joinable rooms are claimed by the
 // directory so admins can manage their listing; private rooms need an explicit
 // plugin claim.
-func (r *Registry) ClaimInvite(_ id.RoomID, kind string, joinRule event.JoinRule, _ id.UserID) (string, bool) {
+func (r *Registry) ClaimInvite(roomID id.RoomID, kind string, joinRule event.JoinRule, sender id.UserID) (string, bool) {
 	r.parallelMu.RLock()
 	plugins := append([]Plugin(nil), r.plugins...)
 	r.parallelMu.RUnlock()
 	for _, p := range plugins {
 		m := p.Manifest()
-		if !r.Enabled(m.Key) {
+		if !r.Enabled(m.Key) || !r.scopeAllowsInvite(m.Key, roomID, sender) {
 			continue
 		}
 		claim := false
@@ -334,12 +334,45 @@ func (r *Registry) ClaimInvite(_ id.RoomID, kind string, joinRule event.JoinRule
 		}
 		return m.Key, true
 	}
-	if kind == pb.RoomTypeSpace || kind == pb.RoomTypeRoom || kind == pb.RoomTypeCall {
+	if (r.bot == nil || r.bot.Settings().DirectoryEnabled) &&
+		(kind == pb.RoomTypeSpace || kind == pb.RoomTypeRoom || kind == pb.RoomTypeCall) {
 		if joinRule == event.JoinRulePublic {
 			return "directory", true
 		}
 	}
 	return "", false
+}
+
+// scopeAllowsInvite applies plugin scopes before the room is joined. Only
+// global, matching room/space IDs and user scopes can be evaluated here; a
+// plugin restricted to a parent space therefore does not claim an unknown
+// child room before the bot can verify the hierarchy.
+func (r *Registry) scopeAllowsInvite(key string, roomID id.RoomID, sender id.UserID) bool {
+	r.refreshScopesIfNeeded()
+	r.parallelMu.RLock()
+	list := append([]scope(nil), r.scopes[key]...)
+	r.parallelMu.RUnlock()
+	if len(list) == 0 {
+		return true
+	}
+	for _, s := range list {
+		if !s.Enabled {
+			continue
+		}
+		switch s.Type {
+		case pb.ScopeGlobal:
+			return true
+		case pb.ScopeRoom, pb.ScopeSpace:
+			if s.ID == string(roomID) {
+				return true
+			}
+		case pb.ScopeUser:
+			if s.ID == string(sender) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // InstallGates connects the registry to the event bus, tool registry and page
@@ -385,6 +418,9 @@ func (r *Registry) record(key string) *core.Record {
 }
 
 func (r *Registry) refreshScopesIfNeeded() {
+	if r.app == nil {
+		return
+	}
 	r.parallelMu.RLock()
 	fresh := !r.scopesAt.IsZero() && time.Since(r.scopesAt) < 10*time.Second
 	r.parallelMu.RUnlock()
@@ -395,6 +431,12 @@ func (r *Registry) refreshScopesIfNeeded() {
 }
 
 func (r *Registry) reloadScopes() error {
+	if r.app == nil {
+		r.parallelMu.Lock()
+		r.scopesAt = time.Now()
+		r.parallelMu.Unlock()
+		return nil
+	}
 	records, err := r.app.FindAllRecords(pb.CollectionPluginScopes)
 	if err != nil {
 		return err

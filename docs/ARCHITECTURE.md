@@ -9,12 +9,14 @@
 | One homeserver per installation | The bot has one identity and one set of policies. |
 | One PocketBase database | PocketBase's `VACUUM INTO` backup then covers configuration *and* E2EE state. |
 | `goolm` + `modernc.org/sqlite` | Pure-Go crypto and SQLite; `CGO_ENABLED=0` and trivial multi-arch builds. |
+| Public site is read-only and unauthenticated | The published directory is public by definition; admin actions stay in Matrix or the dashboard. |
 
 ## Process layout
 
 Everything runs in one process:
 
 - PocketBase serves the dashboard, REST API, cron and backup endpoints.
+- The compiled-in plugin host and the public website run in the same process.
 - A second `*sql.DB` connection opens the **same** `pb_data/data.db` for
   mautrix. It uses the same `modernc.org/sqlite` driver and pragmas
   (`WAL`, `busy_timeout=10000`, `foreign_keys=ON`, `_txlock=immediate`) with a
@@ -38,16 +40,22 @@ the binary builds without CGO and never uses the mattn driver.
                 ▼
         Bot.handleEvent
           1. state events  → in-memory cache + PocketBase mirror
-          2. invites       → matrix_invites + policy
+          2. invites       → matrix_invites + authority/claim policy
           3. messages      → inbox ledger → tool registry
+          4. every event   → internal event bus (bounded, async)
                                    │
-                                   ▼
+                                   ├── plugin subscriptions (enable/scope gated)
+                                   └── directory invalidation
+                                   │
                             permission resolver
                                    │
                               tool execution
                                    │
                                    ▼
                               bot_outbox ──► /send (encrypted if needed)
+
+        public website ──► directory snapshot (matrix /publicRooms, cached)
+                       └── rendered HTML cache (10s, in-memory, ETag)
 ```
 
 ### Initial sync
@@ -76,6 +84,28 @@ PocketBase at startup, so permissions are correct before `/sync` finishes.
 
 Member rows are written by a batching worker (`room_members`) because an
 initial sync can contain tens of thousands of membership events.
+
+### Internal events and plugins
+
+Events are normalised into `internal/events` and published after state is
+applied and after a message is claimed in the inbox. The bus is bounded and
+asynchronous: a full queue drops deliveries with a log line instead of
+blocking `/sync`. Plugins are compiled-in modules registered in
+`internal/plugins/all.go`. They can register tools, subscribe to events and
+add public pages. Enable and scope gates are checked at delivery/request time,
+so an admin can disable a plugin without rebuilding the image. Plugin code is
+trusted; public pages receive only the public directory and public status.
+
+### Public directory
+
+The website reads a cached snapshot built from the homeserver's paginated
+`/publicRooms` directory. Only locally published rooms with
+`join_rule=public` are eligible. Restricted/knock/invite rooms are hidden.
+Hidden overrides win; a hidden space hides its children; stale or failed
+refreshes replace the snapshot with an unavailable one so nothing unverified
+is listed. State events trigger a refresh, and directory visibility (which is
+not a Matrix state event) is polled on a configurable interval. See
+[DIRECTORY.md](DIRECTORY.md).
 
 ### Outgoing messages
 
@@ -166,3 +196,5 @@ The backup contains the Olm account and Megolm sessions. Treat it as a secret.
 | Rate limiting | Join queue spaces out joins; 429s reschedule using the server's delay. |
 | Room upgraded | Tombstone triggers a join of the replacement room when enabled. |
 | Bot kicked/banned | Membership is mirrored, jobs targeting the room are re-checked at run time, bans are never retried blindly. |
+| Directory refresh fails | The public snapshot is marked unavailable; the website hides unverified entries until the next success. |
+| Plugin disabled | Event subscriptions, plugin tools and plugin pages are gated immediately after the PocketBase record changes. |

@@ -345,6 +345,7 @@ func (b *Bot) StartSpaceWalk(spaceID id.RoomID) {
 		if err := b.walkSpace(ctx, spaceID); err != nil {
 			b.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("space walk failed")
 		}
+		b.rebuildSpaceIndex()
 	}()
 }
 
@@ -370,6 +371,8 @@ func (b *Bot) removeSpaceChild(spaceID, childID id.RoomID) {
 		b.spaces[childID] = parents
 	}
 	b.roomsMu.Unlock()
+	// Recompute transitive ancestors after an edge removal.
+	b.rebuildSpaceIndex()
 }
 
 // dropRoomEdges removes a room from the space index and marks its children
@@ -397,6 +400,7 @@ func (b *Bot) dropRoomEdges(roomID id.RoomID) {
 		Bind(dbx.Params{"left": pb.JoinStatusLeft, "space": string(roomID)}).Execute(); err != nil {
 		b.log.Debug().Err(err).Msg("failed to mark space children as left")
 	}
+	b.rebuildSpaceIndex()
 }
 
 // rebuildSpaceIndex reconstructs the room -> space mapping from the database,
@@ -406,7 +410,8 @@ func (b *Bot) rebuildSpaceIndex() {
 	if err != nil {
 		return
 	}
-	index := make(map[id.RoomID][]id.RoomID)
+	graph := make(map[id.RoomID][]id.RoomID)
+	joinedSpaces := make(map[id.RoomID]struct{})
 	for _, rec := range records {
 		if rec.GetString(pb.FieldJoinStatus) != pb.JoinStatusJoined {
 			continue
@@ -416,7 +421,25 @@ func (b *Bot) rebuildSpaceIndex() {
 		if info, ok := b.roomInfo(spaceID); !ok || info.Membership != event.MembershipJoin {
 			continue
 		}
-		index[childID] = appendUniqueRoom(index[childID], spaceID)
+		graph[spaceID] = appendUniqueRoom(graph[spaceID], childID)
+		joinedSpaces[spaceID] = struct{}{}
+	}
+	index := make(map[id.RoomID][]id.RoomID)
+	// Include transitive ancestors so a grant on a parent space also applies
+	// to rooms inside a nested sub-space.
+	for spaceID := range joinedSpaces {
+		seen := map[id.RoomID]struct{}{spaceID: {}}
+		queue := append([]id.RoomID(nil), graph[spaceID]...)
+		for len(queue) > 0 {
+			childID := queue[0]
+			queue = queue[1:]
+			if _, dup := seen[childID]; dup {
+				continue
+			}
+			seen[childID] = struct{}{}
+			index[childID] = appendUniqueRoom(index[childID], spaceID)
+			queue = append(queue, graph[childID]...)
+		}
 	}
 	b.roomsMu.Lock()
 	b.spaces = index

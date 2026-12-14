@@ -4,6 +4,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -173,10 +174,9 @@ func (s *Server) handlePlugin(re *core.RequestEvent) error {
 		Context:   re.Request.Context(),
 		Request:   re.Request,
 		Directory: s.dir,
-		Bot:       s.bot,
 		Status:    s.status(),
 	}
-	content, err := page.Render(re.Request.Context(), pctx)
+	content, err := safeRender(page.Render, re.Request.Context(), pctx)
 	if err != nil {
 		s.log.Warn().Err(err).Str("plugin", pluginKey).Str("page", slug).Msg("public page render failed")
 		return s.writeNotFound(re, "This page is temporarily unavailable.")
@@ -184,6 +184,15 @@ func (s *Server) handlePlugin(re *core.RequestEvent) error {
 	data.PluginContent = content
 	// Plugin fragments are embedded in the layout by the plugin template.
 	return s.writePage(re, "plugin", data, http.StatusOK, pageCacheTTL)
+}
+
+func safeRender(fn func(context.Context, *PageContext) (template.HTML, error), ctx context.Context, pctx *PageContext) (content template.HTML, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("public page panic: %v", rec)
+		}
+	}()
+	return fn(ctx, pctx)
 }
 
 func (s *Server) handleAsset(re *core.RequestEvent) error {
@@ -221,6 +230,7 @@ func (s *Server) handleAsset(re *core.RequestEvent) error {
 		re.Response.WriteHeader(http.StatusNotModified)
 		return nil
 	}
+	re.Response.Header().Set("Content-Length", fmt.Sprint(len(data)))
 	if re.Request.Method == http.MethodHead {
 		re.Response.WriteHeader(http.StatusOK)
 		return nil
@@ -290,13 +300,14 @@ func (s *Server) status() Status {
 		((!last.IsZero() && age < 5*time.Minute) || (last.IsZero() && time.Since(s.bot.StartedAt()) < 2*time.Minute))
 	snap := s.dir.Current()
 	status := Status{
-		Name:        "Butler",
-		Version:     s.version,
-		Online:      online,
-		Uptime:      humanDuration(time.Since(s.bot.StartedAt())),
-		SyncAge:     syncAge(last),
-		Crypto:      s.bot.CryptoReady(),
-		DirectoryOK: snap.Available,
+		Name:             "Butler",
+		Version:          s.version,
+		Online:           online,
+		Uptime:           humanDuration(time.Since(s.bot.StartedAt())),
+		SyncAge:          syncAge(last),
+		Crypto:           s.bot.CryptoReady(),
+		DirectoryEnabled: s.bot.Settings().DirectoryEnabled,
+		DirectoryOK:      snap.Available,
 	}
 	if snap.Available {
 		for _, space := range snap.Spaces {
@@ -329,6 +340,9 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 		return nil
 	}
 	key := re.Request.URL.Path + "|" + contentName
+	if re.Request.URL.RawQuery != "" {
+		ttl = 0
+	}
 	if ttl > 0 {
 		s.mu.Lock()
 		if cached, ok := s.cache[key]; ok && time.Now().Before(cached.expires) {
@@ -347,9 +361,11 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 	entry := cachedPage{
 		body:        body,
 		etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
-		expires:     time.Now().Add(ttl),
 		contentType: "text/html; charset=utf-8",
 		status:      status,
+	}
+	if ttl > 0 {
+		entry.expires = time.Now().Add(ttl)
 	}
 	if ttl > 0 {
 		s.mu.Lock()
@@ -362,7 +378,7 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 func (s *Server) serveCached(re *core.RequestEvent, entry cachedPage) error {
 	re.Response.Header().Set("Content-Type", entry.contentType)
 	re.Response.Header().Set("ETag", entry.etag)
-	if entry.status == http.StatusOK {
+	if entry.status == http.StatusOK && !entry.expires.IsZero() {
 		re.Response.Header().Set("Cache-Control", "public, max-age=10, stale-while-revalidate=30")
 	} else {
 		re.Response.Header().Set("Cache-Control", "no-store")
@@ -374,6 +390,7 @@ func (s *Server) serveCached(re *core.RequestEvent, entry cachedPage) error {
 		re.Response.WriteHeader(http.StatusNotModified)
 		return nil
 	}
+	re.Response.Header().Set("Content-Length", fmt.Sprint(len(entry.body)))
 	re.Response.WriteHeader(entry.status)
 	if re.Request.Method == http.MethodHead {
 		return nil

@@ -52,7 +52,6 @@ type Runtime struct {
 	LogLevel    string
 	DataDir     string
 	HTTPAddr    string
-	PublicDir   string
 	SettingsKey string
 }
 
@@ -137,7 +136,6 @@ func Load() (*Config, error) {
 			LogLevel:    strings.ToLower(envString("BUTLER_LOG_LEVEL", "info")),
 			DataDir:     envString("PB_DATA_DIR", "./pb_data"),
 			HTTPAddr:    envString("PB_HTTP_ADDR", "127.0.0.1:8090"),
-			PublicDir:   envString("PB_PUBLIC_DIR", ""),
 			SettingsKey: os.Getenv("PB_SETTINGS_ENCRYPTION_ENV"),
 		},
 		Retention: Retention{

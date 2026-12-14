@@ -78,7 +78,16 @@ func (h *Host) ConfigJSON() json.RawMessage {
 // in the plugin key and applies enable/scope checks before dispatch.
 func (h *Host) Subscribe(sub events.Subscription) func() {
 	sub.Plugin = h.Key
+	sub.System = false
 	return h.Events.Subscribe(sub)
+}
+
+// RegisterPage registers a public page owned by this plugin.
+func (h *Host) RegisterPage(page ui.Page) {
+	if page.Plugin != h.Key {
+		panic("plugin page has wrong plugin key: " + page.Plugin)
+	}
+	h.Pages.Register(page)
 }
 
 // RegisterTool registers a command tool. The tool metadata must carry the

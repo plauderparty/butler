@@ -21,6 +21,7 @@ in the gitignored `.cache/`.
 | `make deps-update` | Ordered update and verification |
 | `make login`, `make up`, `make logs`, `make shell` | Runtime |
 | `make backup`, `make restore` | Data |
+| `make ui-css` | Rebuild the minified public website CSS |
 | `make version-bump`, `make release-check` | Release |
 
 ## Layout
@@ -30,8 +31,14 @@ main.go                     CLI wiring (serve, login, version, migrate, superuse
 internal/app                PocketBase + bot + tools + jobs lifecycle
 internal/config             environment parsing and validation
 internal/matrix             client, E2EE, sync, state, invites, spaces, outbox
+internal/events             bounded internal event bus
+internal/plugin             plugin contract, host and registry
+internal/plugins            compile-time plugin list
+plugins/                    compiled-in plugins (example: voicedirectory)
+internal/directory          public directory cache and visibility
+internal/ui                 server-rendered public website, templates, assets
 internal/perms              resolver and role model
-internal/tools              registry, limiter, built-ins
+internal/tools              registry, limiter, built-ins, scoped overrides
 internal/jobs               scheduled job runner
 internal/schedule           cron validation and next-run calculation
 internal/httpapi            health/status/simulator/invite API
@@ -39,6 +46,9 @@ internal/pb                 collection and field constants, settings helpers
 internal/pbutil             second connection to data.db
 migrations/                 PocketBase Go migrations and seeds
 ```
+
+Every package/folder has an `AGENTS.md` with its contracts and gotchas. Read
+the nearest one before changing code.
 
 ## Adding a tool
 
@@ -55,6 +65,34 @@ Built-in metadata is code-owned. `SyncBuiltins` creates missing tool rows and
 updates name/description/category/commands/version, but never overwrites
 `enabled`, policies, scopes, `required_groups` or limits, so dashboard changes
 survive upgrades.
+
+## Adding a plugin
+
+See [PLUGINS.md](PLUGINS.md). The short version:
+
+1. Create `plugins/<name>/plugin.go`.
+2. Implement `Manifest` and `Register`; use `host.RegisterTool`,
+   `host.Subscribe` and `host.RegisterPage`.
+3. Append the constructor to `internal/plugins/all.go`.
+4. Add tests for enable/scope gating and public-page privacy.
+5. Rebuild CSS only if you add new utility classes.
+
+Plugins are trusted compiled-in code. Public pages are read-only and may use
+only public directory/status data.
+
+## Public website CSS
+
+The site reuses the Plauder.Party website styles (Poppins, colors, Tailwind
+theme) and is rendered server-side. `internal/ui/src/styles.css` is the source;
+`internal/ui/assets/css/site.css` is the committed minified output. Rebuild:
+
+```bash
+make ui-css
+```
+
+The generator needs Node/npm once; it installs Tailwind into `.cache/ui-node`
+and writes the minified file. Commit both the source change and the output.
+Do not add a second frontend.
 
 ## Schema changes
 

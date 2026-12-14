@@ -104,8 +104,17 @@ func (a *App) bindHooks() {
 	// swap; the process restarts after a restore.
 	a.PB.OnBackupRestore().Bind(&hook.Handler[*core.BackupEvent]{
 		Func: func(e *core.BackupEvent) error {
+			if a.cancel != nil {
+				a.cancel()
+			}
+			if a.plugins != nil {
+				a.plugins.StopAll(context.Background())
+			}
 			if a.bot != nil {
 				a.bot.Stop()
+			}
+			if a.bus != nil {
+				a.bus.Stop()
 			}
 			if a.mdb != nil {
 				if err := a.mdb.Close(); err != nil {
@@ -268,6 +277,12 @@ func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
 		if reloadSettings && a.bot != nil {
 			_ = a.bot.ReloadSettings()
 		}
+		if a.directory != nil {
+			a.directory.Trigger()
+		}
+		if a.web != nil {
+			a.web.Invalidate()
+		}
 	case pb.CollectionGroups, pb.CollectionGroupMembers, pb.CollectionGrants:
 		if a.resolver != nil {
 			a.resolver.Invalidate()
@@ -287,9 +302,21 @@ func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
 		if a.plugins != nil {
 			a.plugins.Invalidate()
 		}
+		if a.bus != nil {
+			a.bus.Publish(context.Background(), events.Event{
+				Kind:    events.KindPluginConfig,
+				Command: e.Record.GetString(pb.FieldPluginKey),
+			})
+		}
+		if a.web != nil {
+			a.web.Invalidate()
+		}
 	case pb.CollectionDirectoryOverrides:
 		if a.directory != nil {
 			a.directory.Trigger()
+		}
+		if a.web != nil {
+			a.web.Invalidate()
 		}
 	}
 }

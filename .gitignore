@@ -27,3 +27,6 @@ butler-*
 # Go tooling
 coverage.out
 coverage.html
+
+# Local CSS build symlink
+internal/ui/src/node_modules/

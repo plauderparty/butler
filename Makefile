@@ -33,7 +33,7 @@ DOCKER_GO := $(DOCKER) run --rm \
 	-w /src \
 	$(GO_IMAGE)
 
-.PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update \
+.PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update ui-css \
 	env login up down restart logs ps pull shell backup restore version-bump release-check clean
 
 help: ## Show this help (default)
@@ -73,6 +73,9 @@ test-race: ## Run tests with the race detector (requires CGO)
 vet: ## Run go vet
 	@mkdir -p .cache
 	$(DOCKER_GO) go vet -tags goolm ./...
+
+ui-css: ## Rebuild the minified public website CSS
+	@bash scripts/build-ui-css.sh
 
 fmt: ## Format Go sources
 	@mkdir -p .cache

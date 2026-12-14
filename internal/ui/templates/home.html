@@ -69,8 +69,13 @@
       <div class="flex items-start gap-3">
         <i class="fa-solid fa-triangle-exclamation mt-0.5 text-accent-amber" aria-hidden="true"></i>
         <div>
-          <p class="font-semibold">The directory is temporarily unavailable.</p>
-          <p class="mt-1 text-body">Nothing is listed while Butler cannot verify public room visibility. Existing entries will reappear after the next successful refresh.</p>
+          {{ if .Status.DirectoryEnabled }}
+            <p class="font-semibold">The directory is temporarily unavailable.</p>
+            <p class="mt-1 text-body">Nothing is listed while Butler cannot verify public room visibility. Existing entries will reappear after the next successful refresh.</p>
+          {{ else }}
+            <p class="font-semibold">The public directory is disabled.</p>
+            <p class="mt-1 text-body">An administrator can enable it in the dashboard or with DIRECTORY_ENABLED=true.</p>
+          {{ end }}
         </div>
       </div>
     </div>

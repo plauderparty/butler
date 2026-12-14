@@ -53,3 +53,14 @@ func TestSameServer(t *testing.T) {
 		t.Fatal("different servers must not match")
 	}
 }
+
+func TestMediaThumbnailURL(t *testing.T) {
+	got := MediaThumbnailURL("mxc://example.org/abc123", "https://matrix.example.org/", 96, 96)
+	want := "https://matrix.example.org/_matrix/media/v3/thumbnail/example.org/abc123?width=96&height=96&method=crop"
+	if got != want {
+		t.Fatalf("thumbnail URL = %q", got)
+	}
+	if MediaThumbnailURL("https://example.org/x", "https://matrix.example.org", 1, 1) != "" {
+		t.Fatal("non-mxc URI must not be proxied")
+	}
+}

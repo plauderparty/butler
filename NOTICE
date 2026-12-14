@@ -41,4 +41,16 @@ goolm and other Matrix crypto components are distributed under the Mozilla
 Public License 2.0. Source for MPL-covered files is available from the
 upstream repositories linked above.
 
+Poppins font
+  Copyright (c) 2014-2017 Indian Type Foundry
+  License: SIL Open Font License 1.1
+  https://fonts.google.com/specimen/Poppins
+
+Font Awesome Free 6.7.2 icon subset (local files, no CDN)
+  Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT
+  https://fontawesome.com/license/free
+
+The public website visual language is derived from the Plauder.Party website
+and is distributed under the same GPL-3.0-or-later project terms.
+
 The full text of the GNU General Public License version 3 is in LICENSE.

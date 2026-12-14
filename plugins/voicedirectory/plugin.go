@@ -37,7 +37,7 @@ func (p *Plugin) Manifest() plugin.Manifest {
 
 // Register implements plugin.Plugin.
 func (p *Plugin) Register(_ context.Context, host *plugin.Host) error {
-	host.Pages.Register(ui.Page{
+	host.RegisterPage(ui.Page{
 		Plugin: key,
 		Title:  "Voice & video",
 		Nav:    true,

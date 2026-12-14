@@ -33,7 +33,7 @@ if [[ "$GO_IMAGE" != *"$ALPINE_VERSION"* ]]; then
 	fail=1
 fi
 
-for var in GOLANGCI_LINT_VERSION GOVULNCHECK_VERSION CADDY_VERSION; do
+for var in GOLANGCI_LINT_VERSION GOVULNCHECK_VERSION CADDY_VERSION TAILWIND_VERSION TAILWIND_TYPOGRAPHY_VERSION; do
 	if [[ -z "${!var:-}" ]]; then
 		echo "error: $var is empty in versions.env" >&2
 		fail=1

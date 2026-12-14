@@ -101,7 +101,7 @@ func (t *inviteTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 			return nil, UsageError("no invite recorded for %s", roomID)
 		}
 		return &Result{Text: fmt.Sprintf(
-			"Room: %s\nName: %s\nInviter: %s\nKind: %s\nRule: %s\nStatus: %s\nInviter authority: %s (PL %d, known=%t)\nDecided by: %s\nError: %s",
+			"Room: %s\nName: %s\nInviter: %s\nKind: %s\nRule: %s\nStatus: %s\nInviter authority: %s (PL %d, known=%t)\nClaimed by: %s\nDecided by: %s\nError: %s",
 			roomID,
 			rec.GetString(pb.FieldName),
 			rec.GetString(pb.FieldInviter),
@@ -111,6 +111,7 @@ func (t *inviteTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 			rec.GetString(pb.FieldInviterAuthority),
 			rec.GetInt(pb.FieldInviterPL),
 			rec.GetBool(pb.FieldRoomPLKnown),
+			rec.GetString(pb.FieldInvitePlugin),
 			rec.GetString(pb.FieldDecidedBy),
 			rec.GetString(pb.FieldError),
 		)}, nil

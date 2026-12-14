@@ -54,15 +54,54 @@ type Invocation struct {
 | `!profile show\|apply` | Show or push profile and presence |
 | `!config show` / `!config set <key> <value>` | Runtime policy settings |
 | `!reload` | Reload settings and tool metadata |
+| `!directory status\|hide\|show\|show-members\|refresh` | Public website visibility |
 
 Default grants:
 
 - `everyone`: help, ping, status, whoami, echo
 - `moderator`: mod, note, warn, remind, echo
-- `admin`: invite, join, leave, space, schedule, profile, remind, note, warn, mod, echo
-- `owner`: audit, config, reload, profile, space, invite, schedule
+- `admin`: invite, join, leave, space, schedule, profile, remind, note, warn, mod, echo, directory
+- `owner`: audit, config, reload, profile, space, invite, schedule, directory
 
 Edit them in the dashboard.
+
+## Target-changing tools
+
+Tools that act on a room/space other than the invocation room must call the
+helpers in `internal/tools/authority.go`:
+
+- `targetRoomAdmin` — actor must be admin in the target
+- `targetSpaceAdmin` — same, and the target must be a space
+- `requireJoinedTarget` — target must also be joined
+
+The invocation room's power level is never enough to approve an invite or
+leave an unrelated room.
+
+## Per-room and per-space overrides
+
+`tool_scopes` rows are merged by `Registry.ToolSpecFor` after the base `tools`
+row. More specific scopes win (`user` > `room` > `space` > `global`). The
+JSON `config` object supports:
+
+```json
+{
+  "enabled": true,
+  "cooldown_seconds": 5,
+  "rate_limit": {"per_user_per_minute": 3, "per_room_per_minute": 10},
+  "default_policy": "deny",
+  "min_power_level": 50
+}
+```
+
+Use `FieldScopeEnabled` on the row to turn the override on. The global command
+ceiling is configured in `bot_settings` / `BOT_COMMAND_*` and still applies.
+
+## Plugin tools
+
+A plugin registers a tool through `host.RegisterTool`. Its metadata must set
+`Plugin` to the owning plugin key and `Builtin=false`; registration panics
+otherwise. Disabled plugins are gated before execution and hidden from
+`!help`.
 
 ## Adding a tool
 
