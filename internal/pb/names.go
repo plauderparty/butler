@@ -26,6 +26,10 @@ const (
 	CollectionAudit         = "audit_log"
 	CollectionNotes         = "tool_notes"
 	CollectionWarnings      = "tool_warnings"
+
+	CollectionDirectoryOverrides = "directory_overrides"
+	CollectionPlugins            = "plugins"
+	CollectionPluginScopes       = "plugin_scopes"
 )
 
 // Fixed record IDs for singleton collections.
@@ -71,6 +75,20 @@ const (
 	FieldAdminPowerLevel     = "admin_power_level"
 	FieldModeratorPowerLevel = "moderator_power_level"
 	FieldAuditRedactArgs     = "audit_redact_args"
+
+	FieldRequireAdminInvites  = "require_admin_invites"
+	FieldAllowRemoteInvites   = "allow_remote_invites"
+	FieldMaxPendingInvites    = "max_pending_invites"
+	FieldCommandUserPerMinute = "command_user_per_minute"
+	FieldCommandRoomPerMinute = "command_room_per_minute"
+
+	FieldDirectoryEnabled         = "directory_enabled"
+	FieldDirectoryIncludeRemote   = "directory_include_remote"
+	FieldDirectoryRequireJoined   = "directory_require_joined"
+	FieldDirectoryShowMemberNames = "directory_show_member_names"
+	FieldDirectoryRefreshSeconds  = "directory_refresh_seconds"
+	FieldDirectoryStaleSeconds    = "directory_stale_seconds"
+	FieldDirectoryMaxEntries      = "directory_max_entries"
 )
 
 // bot_state fields.
@@ -137,13 +155,30 @@ const (
 
 // matrix_invites fields.
 const (
-	FieldInviter   = "inviter"
-	FieldStripped  = "stripped_state"
-	FieldStatus    = "status"
-	FieldDecidedBy = "decided_by"
-	FieldDecidedAt = "decided_at"
-	FieldHandledAt = "handled_at"
-	FieldError     = "error"
+	FieldInviter          = "inviter"
+	FieldStripped         = "stripped_state"
+	FieldStatus           = "status"
+	FieldDecidedBy        = "decided_by"
+	FieldDecidedAt        = "decided_at"
+	FieldHandledAt        = "handled_at"
+	FieldError            = "error"
+	FieldInviterPL        = "inviter_power_level"
+	FieldInviterIsAdmin   = "inviter_is_admin"
+	FieldInviterAuthority = "inviter_authority"
+	FieldRoomPLKnown      = "power_levels_known"
+)
+
+// directory_overrides fields.
+const (
+	FieldHidden      = "hidden"
+	FieldShowMembers = "show_members"
+	FieldUpdatedBy   = "updated_by"
+)
+
+// plugins fields.
+const (
+	FieldPluginKey    = "key"
+	FieldPluginConfig = "config"
 )
 
 // matrix_inbox fields.
@@ -289,6 +324,11 @@ const (
 	InviteStatusDenied   = "denied"
 	InviteStatusBlocked  = "blocked"
 	InviteStatusFailed   = "failed"
+
+	InviterAuthorityOwner   = "owner"
+	InviterAuthorityAdmin   = "admin"
+	InviterAuthorityMember  = "member"
+	InviterAuthorityUnknown = "unknown"
 
 	OutboxPending = "pending"
 	OutboxSending = "sending"

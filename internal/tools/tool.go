@@ -243,9 +243,12 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 
-	// Global abuse guard before any per-tool database work.
-	if ok, _ := r.limiter.Allow("__commands", string(evt.Sender), string(evt.RoomID),
-		perms.ToolSpec{RateLimit: []byte(`{"per_user_per_minute":30,"per_room_per_minute":60}`)}); !ok {
+	// Global abuse guard before any per-tool database work. The values are
+	// configurable in PocketBase, but remain a hard ceiling shared by plugins.
+	globalLimit := perms.ToolSpec{RateLimit: []byte(fmt.Sprintf(
+		`{"per_user_per_minute":%d,"per_room_per_minute":%d}`,
+		settings.CommandUserPerMinute, settings.CommandRoomPerMinute))}
+	if ok, _ := r.limiter.Allow("__commands", string(evt.Sender), string(evt.RoomID), globalLimit); !ok {
 		return
 	}
 

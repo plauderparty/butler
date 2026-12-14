@@ -58,7 +58,7 @@ EXPOSE 8090
 VOLUME ["/pb_data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8090/api/butler/health >/dev/null 2>&1 || exit 1
+  CMD wget -qO- http://127.0.0.1:8090/healthz >/dev/null 2>&1 || exit 1
 
 ENTRYPOINT ["/app/butler"]
 CMD ["serve"]

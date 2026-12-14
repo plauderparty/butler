@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -34,18 +35,29 @@ func (t *inviteTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 		if err != nil {
 			return nil, err
 		}
-		if len(records) == 0 {
-			return &Result{Text: "No pending invites."}, nil
+		visible := make([]*core.Record, 0, len(records))
+		for _, rec := range records {
+			if !hasOwnerRole(inv.Decision.Roles) {
+				ok, _ := inv.Bot.CanManageInvite(inv.Actor, id.RoomID(rec.GetString(pb.FieldRoomID)))
+				if !ok {
+					continue
+				}
+			}
+			visible = append(visible, rec)
+		}
+		if len(visible) == 0 {
+			return &Result{Text: "No pending invites you can approve."}, nil
 		}
 		var b strings.Builder
 		b.WriteString("Pending invites:\n")
-		for _, rec := range records {
-			fmt.Fprintf(&b, "- %s (%s) from %s, kind=%s, rule=%s\n",
+		for _, rec := range visible {
+			fmt.Fprintf(&b, "- %s (%s) from %s, kind=%s, rule=%s, inviter=%s\n",
 				rec.GetString(pb.FieldRoomID),
 				rec.GetString(pb.FieldName),
 				rec.GetString(pb.FieldInviter),
 				rec.GetString(pb.FieldRoomType),
 				rec.GetString(pb.FieldJoinRule),
+				rec.GetString(pb.FieldInviterAuthority),
 			)
 		}
 		return &Result{Text: b.String()}, nil
@@ -62,6 +74,12 @@ func (t *inviteTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 
 	switch action {
 	case "accept", "deny":
+		if !hasOwnerRole(inv.Decision.Roles) {
+			ok, reason := inv.Bot.CanManageInvite(inv.Actor, roomID)
+			if !ok {
+				return nil, UsageError("%s", reason)
+			}
+		}
 		approve := action == "accept"
 		if err := inv.Bot.ApproveInvite(ctx, roomID, approve, string(inv.Actor)); err != nil {
 			return nil, err
@@ -71,19 +89,28 @@ func (t *inviteTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 		}
 		return &Result{Text: fmt.Sprintf("Rejected invite to %s.", roomID)}, nil
 	case "info":
+		if !hasOwnerRole(inv.Decision.Roles) {
+			ok, reason := inv.Bot.CanManageInvite(inv.Actor, roomID)
+			if !ok {
+				return nil, UsageError("%s", reason)
+			}
+		}
 		rec, err := inv.Bot.App().FindFirstRecordByFilter(pb.CollectionInvites,
 			"room_id = {:id}", map[string]any{"id": string(roomID)})
 		if err != nil {
 			return nil, UsageError("no invite recorded for %s", roomID)
 		}
 		return &Result{Text: fmt.Sprintf(
-			"Room: %s\nName: %s\nInviter: %s\nKind: %s\nRule: %s\nStatus: %s\nDecided by: %s\nError: %s",
+			"Room: %s\nName: %s\nInviter: %s\nKind: %s\nRule: %s\nStatus: %s\nInviter authority: %s (PL %d, known=%t)\nDecided by: %s\nError: %s",
 			roomID,
 			rec.GetString(pb.FieldName),
 			rec.GetString(pb.FieldInviter),
 			rec.GetString(pb.FieldRoomType),
 			rec.GetString(pb.FieldJoinRule),
 			rec.GetString(pb.FieldStatus),
+			rec.GetString(pb.FieldInviterAuthority),
+			rec.GetInt(pb.FieldInviterPL),
+			rec.GetBool(pb.FieldRoomPLKnown),
 			rec.GetString(pb.FieldDecidedBy),
 			rec.GetString(pb.FieldError),
 		)}, nil
@@ -119,8 +146,20 @@ func (t *joinTool) Execute(ctx context.Context, inv *Invocation) (*Result, error
 	if !strings.HasPrefix(string(roomID), "!") {
 		return nil, UsageError("target must be a room ID or alias")
 	}
-	if info, ok := inv.Bot.RoomInfo(roomID); ok && info.Membership == event.MembershipJoin {
-		return &Result{Text: fmt.Sprintf("Already joined %s.", roomID)}, nil
+	if info, ok := inv.Bot.RoomInfo(roomID); ok {
+		if info.Membership == event.MembershipJoin {
+			if _, err := targetRoomAdmin(inv, roomID); err != nil {
+				return nil, err
+			}
+			return &Result{Text: fmt.Sprintf("Already joined %s.", roomID)}, nil
+		}
+		if _, err := targetRoomAdmin(inv, roomID); err != nil {
+			return nil, err
+		}
+	} else if !hasOwnerRole(inv.Decision.Roles) {
+		// A room admin can invite the bot to their room, but a global admin
+		// command must not be able to force a join into an unverified room.
+		return nil, UsageError("the bot has no state for this room; ask a room admin to invite it or use an owner account")
 	}
 	inv.Bot.EnqueueJoin(matrix.JoinRequest{RoomID: roomID, Source: "manual", Reason: "joined by " + string(inv.Actor)})
 	return &Result{Text: fmt.Sprintf("Queued join for %s.", roomID)}, nil
@@ -141,11 +180,14 @@ func (t *leaveTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 	roomID := inv.RoomID
 	if len(inv.Args) > 0 {
 		roomID = id.RoomID(inv.Args[0])
+		if !strings.HasPrefix(string(roomID), "!") {
+			return nil, UsageError("room must be a room ID starting with '!'")
+		}
 	}
-	if info, ok := inv.Bot.RoomInfo(roomID); !ok || info.Membership != event.MembershipJoin {
-		return nil, UsageError("the bot is not joined to %s", roomID)
+	info, err := requireJoinedTarget(inv, roomID)
+	if err != nil {
+		return nil, err
 	}
-	info, _ := inv.Bot.RoomInfo(roomID)
 	if err := inv.Bot.LeaveRoom(ctx, roomID, "left by "+string(inv.Actor)); err != nil {
 		return nil, err
 	}
@@ -174,12 +216,24 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 		if err != nil {
 			return nil, err
 		}
-		if len(records) == 0 {
-			return &Result{Text: "No joined spaces."}, nil
+		settings := inv.Bot.Settings()
+		visible := make([]*core.Record, 0, len(records))
+		for _, rec := range records {
+			if hasOwnerRole(inv.Decision.Roles) {
+				visible = append(visible, rec)
+				continue
+			}
+			info, ok := inv.Bot.RoomInfo(id.RoomID(rec.GetString(pb.FieldRoomID)))
+			if ok && info.ActorPowerLevel(inv.Actor) >= settings.AdminPowerLevel {
+				visible = append(visible, rec)
+			}
+		}
+		if len(visible) == 0 {
+			return &Result{Text: "No joined spaces you administer."}, nil
 		}
 		var b strings.Builder
-		b.WriteString("Joined spaces:\n")
-		for _, rec := range records {
+		b.WriteString("Joined spaces you administer:\n")
+		for _, rec := range visible {
 			children, _ := inv.Bot.App().CountRecords(pb.CollectionSpaceChildren,
 				countExp("space_id = {:space}", map[string]any{"space": rec.GetString(pb.FieldRoomID)}))
 			fmt.Fprintf(&b, "- %s (%s), %d children\n", rec.GetString(pb.FieldName), rec.GetString(pb.FieldRoomID), children)
@@ -195,9 +249,16 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 	if !strings.HasPrefix(string(spaceID), "!") {
 		return nil, UsageError("space must be a room ID starting with '!'")
 	}
+	info, err := targetSpaceAdmin(inv, spaceID)
+	if err != nil {
+		return nil, err
+	}
 
 	switch action {
 	case "sync":
+		if info.Membership != event.MembershipJoin {
+			return nil, UsageError("the bot is not joined to %s", spaceID)
+		}
 		inv.Bot.StartSpaceWalk(spaceID)
 		return &Result{Text: fmt.Sprintf("Space %s synchronisation started. Children are joined through the queue; progress is persisted.", spaceID)}, nil
 	case "children":
@@ -221,6 +282,9 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 		}
 		return &Result{Text: b.String()}, nil
 	case "leave":
+		if info.Membership != event.MembershipJoin {
+			return nil, UsageError("the bot is not joined to %s", spaceID)
+		}
 		if err := inv.Bot.LeaveRoom(ctx, spaceID, "space left by "+string(inv.Actor)); err != nil {
 			return nil, err
 		}

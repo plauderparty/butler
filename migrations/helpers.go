@@ -106,3 +106,33 @@ func relation(app core.App, name, target string, maxSelect int, cascade bool) (*
 		CascadeDelete: cascade,
 	}, nil
 }
+
+// addField adds one field to an existing collection if it is missing. It is
+// used by additive migrations so an upgrade is idempotent and does not have
+// to recreate collections owned by earlier migrations.
+func addField(app core.App, collection string, field core.Field) error {
+	c, err := app.FindCollectionByNameOrId(collection)
+	if err != nil {
+		return fmt.Errorf("load collection %s: %w", collection, err)
+	}
+	if c.Fields.GetByName(field.GetName()) != nil {
+		return nil
+	}
+	c.Fields.Add(field)
+	if err := app.Save(c); err != nil {
+		return fmt.Errorf("add field %s.%s: %w", collection, field.GetName(), err)
+	}
+	return nil
+}
+
+func removeField(app core.App, collection, field string) error {
+	c, err := app.FindCollectionByNameOrId(collection)
+	if err != nil {
+		return nil
+	}
+	if c.Fields.GetByName(field) == nil {
+		return nil
+	}
+	c.Fields.RemoveByName(field)
+	return app.Save(c)
+}

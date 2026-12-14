@@ -4,11 +4,13 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -18,11 +20,20 @@ import (
 )
 
 type inviteDetails struct {
-	Kind     string
-	JoinRule event.JoinRule
-	Name     string
-	Alias    string
-	IsDirect bool
+	Kind        string
+	JoinRule    event.JoinRule
+	Name        string
+	Alias       string
+	IsDirect    bool
+	Creator     id.UserID
+	PowerLevels *event.PowerLevelsEventContent
+}
+
+type inviteAuthority struct {
+	Known   bool
+	IsAdmin bool
+	Level   int
+	Reason  string
 }
 
 // handleInvite applies the configured invite policy. It is called for every
@@ -46,7 +57,9 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 		details.Name = snap.Name
 	}
 
-	rec := b.upsertInvite(evt, details)
+	settings := b.Settings()
+	authority := b.evaluateInviteAuthority(evt, details, settings)
+	rec := b.upsertInvite(evt, details, authority)
 
 	// Persist the discovered kind so later commands see the right context.
 	updated := b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
@@ -69,7 +82,6 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 	})
 	b.persistRoom(updated)
 
-	settings := b.Settings()
 	mode := settings.InviteMode(details.Kind)
 
 	reason := ""
@@ -80,6 +92,31 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 	case b.inviteMatches(settings.AutoJoinDenylist, evt, details):
 		mode = config.InviteDeny
 		reason = "inviter or room matches the deny list"
+	case !settings.AllowRemoteInvites && !b.isOwner(evt.Sender) && b.inviteIsRemote(evt):
+		mode = config.InviteDeny
+		reason = "remote homeserver invites are disabled"
+	case b.pendingInviteCount(evt.Sender) >= settings.MaxPendingInvites:
+		mode = config.InviteDeny
+		reason = "inviter has too many pending invites"
+	}
+
+	// A normal room or space admin must have sent the invite. Matrix sometimes
+	// omits power levels from stripped invite state, so an unknown authority is
+	// escalated to manual approval instead of being silently trusted.
+	if mode != config.InviteDeny && settings.RequireAdminInvites &&
+		details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && rec != nil {
+		switch {
+		case authority.Known && !authority.IsAdmin:
+			mode = config.InviteDeny
+			reason = "inviter is not a room or space admin"
+		case !authority.Known && (mode == config.InviteAutoAccept || mode == config.InviteAllowlist):
+			mode = config.InviteManual
+			reason = "inviter authority is unknown; manual approval required"
+		}
+	}
+	if reason != "" && rec != nil {
+		rec.Set(pb.FieldError, reason)
+		_ = b.app.Save(rec)
 	}
 
 	switch mode {
@@ -97,7 +134,7 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 		}
 		b.rejectInvite(ctx, rec, evt.RoomID, reason)
 	default: // manual
-		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", "")
+		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", reason)
 		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
 			b.notifyInvite(ctx, evt, details, rec)
 		}
@@ -114,11 +151,15 @@ func inviteFromStripped(evt *event.Event) inviteDetails {
 		_ = stateEvt.Content.ParseRaw(stateEvt.Type)
 		switch stateEvt.Type {
 		case event.StateCreate:
-			switch string(stateEvt.Content.AsCreate().Type) {
+			create := stateEvt.Content.AsCreate()
+			switch string(create.Type) {
 			case string(event.RoomTypeSpace):
 				d.Kind = pb.RoomTypeSpace
 			case "org.matrix.msc3417.call":
 				d.Kind = pb.RoomTypeCall
+			}
+			if create.Creator != "" {
+				d.Creator = create.Creator
 			}
 		case event.StateJoinRules:
 			d.JoinRule = stateEvt.Content.AsJoinRules().JoinRule
@@ -126,12 +167,80 @@ func inviteFromStripped(evt *event.Event) inviteDetails {
 			d.Name = stateEvt.Content.AsRoomName().Name
 		case event.StateCanonicalAlias:
 			d.Alias = string(stateEvt.Content.AsCanonicalAlias().Alias)
+		case event.StatePowerLevels:
+			d.PowerLevels = stateEvt.Content.AsPowerLevels()
 		}
 	}
 	return d
 }
 
-func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails) *core.Record {
+func (b *Bot) evaluateInviteAuthority(evt *event.Event, details inviteDetails, settings pb.Settings) inviteAuthority {
+	if details.PowerLevels != nil {
+		level := details.PowerLevels.GetUserLevel(evt.Sender)
+		return inviteAuthority{
+			Known:   true,
+			IsAdmin: level >= settings.AdminPowerLevel,
+			Level:   level,
+			Reason:  "power levels present in stripped invite state",
+		}
+	}
+	if details.Creator != "" && details.Creator == evt.Sender {
+		return inviteAuthority{
+			Known:   true,
+			IsAdmin: true,
+			Level:   settings.AdminPowerLevel,
+			Reason:  "inviter is the room creator",
+		}
+	}
+	return inviteAuthority{Reason: "stripped invite state has no power levels"}
+}
+
+func (b *Bot) inviteIsRemote(evt *event.Event) bool {
+	server := serverName(b.UserID())
+	if server == "" {
+		return false
+	}
+	return serverName(evt.Sender) != server || serverName(evt.RoomID) != server
+}
+
+func (b *Bot) pendingInviteCount(inviter id.UserID) int {
+	count, err := b.app.CountRecords(pb.CollectionInvites,
+		dbx.NewExp("inviter = {:inviter} && (status = {:pending} || status = {:accepted})",
+			dbx.Params{
+				"inviter":  string(inviter),
+				"pending":  pb.InviteStatusPending,
+				"accepted": pb.InviteStatusAccepted,
+			}))
+	if err != nil {
+		return 0
+	}
+	return int(count)
+}
+
+func (b *Bot) isOwner(mxid id.UserID) bool {
+	for _, owner := range b.cfg.Bot.OwnerMXIDs {
+		if owner == string(mxid) {
+			return true
+		}
+	}
+	if b.app == nil {
+		return false
+	}
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionGroupMembers,
+		"group = {:group} && subject_type = {:type} && subject_id = {:id}",
+		map[string]any{
+			"group": pb.GroupOwnerID,
+			"type":  pb.SubjectUser,
+			"id":    string(mxid),
+		})
+	if err != nil {
+		return false
+	}
+	expires := pb.TimeOf(rec, pb.FieldExpiresAt)
+	return expires.IsZero() || expires.After(time.Now())
+}
+
+func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails, authority inviteAuthority) *core.Record {
 	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInvites,
 		"room_id = {:id}", map[string]any{"id": string(evt.RoomID)})
 	if err != nil {
@@ -149,6 +258,24 @@ func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails) *core.Record
 	rec.Set(pb.FieldInviter, string(evt.Sender))
 	rec.Set(pb.FieldJoinRule, string(details.JoinRule))
 	rec.Set(pb.FieldIsDirect, details.IsDirect)
+	rec.Set(pb.FieldInviterPL, authority.Level)
+	rec.Set(pb.FieldInviterIsAdmin, authority.IsAdmin)
+	rec.Set(pb.FieldRoomPLKnown, authority.Known)
+	if b.isOwner(evt.Sender) {
+		rec.Set(pb.FieldInviterAuthority, pb.InviterAuthorityOwner)
+	} else if authority.IsAdmin {
+		rec.Set(pb.FieldInviterAuthority, pb.InviterAuthorityAdmin)
+	} else if authority.Known {
+		rec.Set(pb.FieldInviterAuthority, pb.InviterAuthorityMember)
+	} else {
+		rec.Set(pb.FieldInviterAuthority, pb.InviterAuthorityUnknown)
+	}
+	if raw, err := json.Marshal(evt.Unsigned.InviteRoomState); err == nil {
+		var stripped any
+		if json.Unmarshal(raw, &stripped) == nil {
+			rec.Set(pb.FieldStripped, stripped)
+		}
+	}
 	// Only a genuinely newer invite restarts the policy. A re-delivered invite
 	// from sync must not erase a dashboard decision that is waiting for the
 	// poller (or one that already ran).
@@ -220,8 +347,63 @@ func (b *Bot) notifyInvite(ctx context.Context, evt *event.Event, details invite
 	b.Alert(ctx, text)
 }
 
+// CanManageInvite reports whether a Matrix actor may approve or reject an
+// invite. Approval is always scoped to the invited room: a room admin in some
+// other room must not be able to accept an invite on the bot's behalf.
+func (b *Bot) CanManageInvite(actor id.UserID, roomID id.RoomID) (bool, string) {
+	if actor == "" || roomID == "" {
+		return false, "actor and room are required"
+	}
+	if b.isOwner(actor) {
+		return true, ""
+	}
+	settings := b.Settings()
+	if info, ok := b.RoomInfo(roomID); ok && info.Membership == event.MembershipJoin {
+		if info.ActorPowerLevel(actor) >= settings.AdminPowerLevel {
+			return true, ""
+		}
+		return false, "you need room admin power to approve this invite"
+	}
+
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInvites,
+		"room_id = {:id}", map[string]any{"id": string(roomID)})
+	if err != nil {
+		return false, "invite not found"
+	}
+	if rec.GetString(pb.FieldRoomType) == pb.RoomTypeDM {
+		return false, "direct-message invites can only be approved by an owner"
+	}
+	if !rec.GetBool(pb.FieldRoomPLKnown) {
+		return false, "room power levels are unknown; only an owner can approve this invite"
+	}
+
+	var stripped []*event.Event
+	if raw := rec.Get(pb.FieldStripped); raw != nil {
+		data, err := json.Marshal(raw)
+		if err == nil {
+			_ = json.Unmarshal(data, &stripped)
+		}
+	}
+	for _, evt := range stripped {
+		if evt == nil || evt.Type != event.StatePowerLevels {
+			continue
+		}
+		_ = evt.Content.ParseRaw(event.StatePowerLevels)
+		pl := evt.Content.AsPowerLevels()
+		if pl == nil {
+			continue
+		}
+		if pl.GetUserLevel(actor) >= settings.AdminPowerLevel {
+			return true, ""
+		}
+		return false, "you are not a room or space admin"
+	}
+	return false, "room power levels are unavailable; only an owner can approve this invite"
+}
+
 // ApproveInvite joins or rejects a pending invite. It is used by the !invite
-// tool and by the PocketBase admin hook.
+// tool and by the PocketBase admin hook. Callers that act on behalf of a
+// Matrix user must call CanManageInvite first.
 func (b *Bot) ApproveInvite(ctx context.Context, roomID id.RoomID, approve bool, by string) error {
 	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInvites,
 		"room_id = {:id}", map[string]any{"id": string(roomID)})

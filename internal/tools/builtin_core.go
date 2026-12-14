@@ -377,6 +377,78 @@ func applySetting(s *pb.Settings, key, value string) error {
 		s.AdminRoomID = value
 	case "command_prefixes":
 		s.CommandPrefixes = strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
+	case "require_admin_invites":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.RequireAdminInvites = v
+	case "allow_remote_invites":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.AllowRemoteInvites = v
+	case "max_pending_invites":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.MaxPendingInvites = v
+	case "command_user_per_minute":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.CommandUserPerMinute = v
+	case "command_room_per_minute":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.CommandRoomPerMinute = v
+	case "directory_enabled":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryEnabled = v
+	case "directory_include_remote":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryIncludeRemote = v
+	case "directory_require_joined":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryRequireJoined = v
+	case "directory_show_member_names":
+		v, err := boolValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryShowMemberNames = v
+	case "directory_refresh_seconds":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryRefreshSeconds = v
+	case "directory_stale_seconds":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryStaleSeconds = v
+	case "directory_max_entries":
+		v, err := intValue()
+		if err != nil {
+			return err
+		}
+		s.DirectoryMaxEntries = v
 	default:
 		return UsageError("unknown setting %q", key)
 	}

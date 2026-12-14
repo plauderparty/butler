@@ -33,6 +33,20 @@ type Settings struct {
 	AdminPowerLevel     int      `json:"admin_power_level"`
 	ModeratorPowerLevel int      `json:"moderator_power_level"`
 	AuditRedactArgs     bool     `json:"audit_redact_args"`
+
+	RequireAdminInvites  bool `json:"require_admin_invites"`
+	AllowRemoteInvites   bool `json:"allow_remote_invites"`
+	MaxPendingInvites    int  `json:"max_pending_invites"`
+	CommandUserPerMinute int  `json:"command_user_per_minute"`
+	CommandRoomPerMinute int  `json:"command_room_per_minute"`
+
+	DirectoryEnabled         bool `json:"directory_enabled"`
+	DirectoryIncludeRemote   bool `json:"directory_include_remote"`
+	DirectoryRequireJoined   bool `json:"directory_require_joined"`
+	DirectoryShowMemberNames bool `json:"directory_show_member_names"`
+	DirectoryRefreshSeconds  int  `json:"directory_refresh_seconds"`
+	DirectoryStaleSeconds    int  `json:"directory_stale_seconds"`
+	DirectoryMaxEntries      int  `json:"directory_max_entries"`
 }
 
 // DefaultSettings mirrors the documented defaults. Environment variables are
@@ -75,6 +89,20 @@ func DefaultSettings(cfg *config.Config) Settings {
 		AdminPowerLevel:     100,
 		ModeratorPowerLevel: 50,
 		AuditRedactArgs:     true,
+
+		RequireAdminInvites:  true,
+		AllowRemoteInvites:   false,
+		MaxPendingInvites:    25,
+		CommandUserPerMinute: 30,
+		CommandRoomPerMinute: 60,
+
+		DirectoryEnabled:         true,
+		DirectoryIncludeRemote:   false,
+		DirectoryRequireJoined:   false,
+		DirectoryShowMemberNames: false,
+		DirectoryRefreshSeconds:  120,
+		DirectoryStaleSeconds:    600,
+		DirectoryMaxEntries:      500,
 	}
 }
 
@@ -125,6 +153,24 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	if s.ModeratorPowerLevel <= 0 {
 		s.ModeratorPowerLevel = 50
 	}
+	if s.MaxPendingInvites <= 0 {
+		s.MaxPendingInvites = 25
+	}
+	if s.CommandUserPerMinute <= 0 {
+		s.CommandUserPerMinute = 30
+	}
+	if s.CommandRoomPerMinute <= 0 {
+		s.CommandRoomPerMinute = 60
+	}
+	if s.DirectoryRefreshSeconds <= 0 {
+		s.DirectoryRefreshSeconds = 120
+	}
+	if s.DirectoryStaleSeconds < s.DirectoryRefreshSeconds {
+		s.DirectoryStaleSeconds = s.DirectoryRefreshSeconds * 3
+	}
+	if s.DirectoryMaxEntries <= 0 {
+		s.DirectoryMaxEntries = 500
+	}
 	if cfg != nil {
 		if s.SpaceMaxDepth <= 0 {
 			s.SpaceMaxDepth = cfg.Matrix.SpaceMaxDepth
@@ -155,6 +201,18 @@ func applySettings(rec *core.Record, s Settings) {
 	rec.Set(FieldAdminPowerLevel, s.AdminPowerLevel)
 	rec.Set(FieldModeratorPowerLevel, s.ModeratorPowerLevel)
 	rec.Set(FieldAuditRedactArgs, s.AuditRedactArgs)
+	rec.Set(FieldRequireAdminInvites, s.RequireAdminInvites)
+	rec.Set(FieldAllowRemoteInvites, s.AllowRemoteInvites)
+	rec.Set(FieldMaxPendingInvites, s.MaxPendingInvites)
+	rec.Set(FieldCommandUserPerMinute, s.CommandUserPerMinute)
+	rec.Set(FieldCommandRoomPerMinute, s.CommandRoomPerMinute)
+	rec.Set(FieldDirectoryEnabled, s.DirectoryEnabled)
+	rec.Set(FieldDirectoryIncludeRemote, s.DirectoryIncludeRemote)
+	rec.Set(FieldDirectoryRequireJoined, s.DirectoryRequireJoined)
+	rec.Set(FieldDirectoryShowMemberNames, s.DirectoryShowMemberNames)
+	rec.Set(FieldDirectoryRefreshSeconds, s.DirectoryRefreshSeconds)
+	rec.Set(FieldDirectoryStaleSeconds, s.DirectoryStaleSeconds)
+	rec.Set(FieldDirectoryMaxEntries, s.DirectoryMaxEntries)
 }
 
 func readSettings(rec *core.Record, s *Settings) {
@@ -176,6 +234,18 @@ func readSettings(rec *core.Record, s *Settings) {
 	s.AdminPowerLevel = rec.GetInt(FieldAdminPowerLevel)
 	s.ModeratorPowerLevel = rec.GetInt(FieldModeratorPowerLevel)
 	s.AuditRedactArgs = rec.GetBool(FieldAuditRedactArgs)
+	s.RequireAdminInvites = rec.GetBool(FieldRequireAdminInvites)
+	s.AllowRemoteInvites = rec.GetBool(FieldAllowRemoteInvites)
+	s.MaxPendingInvites = rec.GetInt(FieldMaxPendingInvites)
+	s.CommandUserPerMinute = rec.GetInt(FieldCommandUserPerMinute)
+	s.CommandRoomPerMinute = rec.GetInt(FieldCommandRoomPerMinute)
+	s.DirectoryEnabled = rec.GetBool(FieldDirectoryEnabled)
+	s.DirectoryIncludeRemote = rec.GetBool(FieldDirectoryIncludeRemote)
+	s.DirectoryRequireJoined = rec.GetBool(FieldDirectoryRequireJoined)
+	s.DirectoryShowMemberNames = rec.GetBool(FieldDirectoryShowMemberNames)
+	s.DirectoryRefreshSeconds = rec.GetInt(FieldDirectoryRefreshSeconds)
+	s.DirectoryStaleSeconds = rec.GetInt(FieldDirectoryStaleSeconds)
+	s.DirectoryMaxEntries = rec.GetInt(FieldDirectoryMaxEntries)
 }
 
 // SaveSettings persists a settings value.

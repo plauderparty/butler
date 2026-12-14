@@ -44,9 +44,15 @@ type healthResponse struct {
 func Register(e *core.ServeEvent, deps Deps) {
 	router := e.Router
 
+	// Liveness only. The detailed health payload contains identifiers that must
+	// not be exposed on a public reverse proxy.
+	router.GET("/healthz", func(re *core.RequestEvent) error {
+		return re.JSON(http.StatusOK, map[string]any{"ok": true})
+	})
+
 	router.GET("/api/butler/health", func(re *core.RequestEvent) error {
 		return re.JSON(http.StatusOK, buildHealth(deps))
-	})
+	}).Bind(apis.RequireSuperuserAuth())
 
 	router.GET("/api/butler/status", func(re *core.RequestEvent) error {
 		health := buildHealth(deps)
