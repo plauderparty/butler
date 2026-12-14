@@ -5,6 +5,7 @@ package pb
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -70,39 +71,82 @@ func DefaultSettings(cfg *config.Config) Settings {
 	if auditDays <= 0 {
 		auditDays = 180
 	}
+	joinRate := m.JoinRatePerSecond
+	if joinRate <= 0 {
+		joinRate = 1
+	}
+	mode := func(value, fallback string) string {
+		if value == "" {
+			return fallback
+		}
+		return value
+	}
+	inviteAdmin := cfg.Bot.RequireAdminInvites
+	allowRemote := cfg.Bot.AllowRemoteInvites
+	maxPending := cfg.Bot.MaxPendingInvites
+	if maxPending <= 0 {
+		maxPending = 25
+	}
+	commandUser := cfg.Bot.CommandUserPerMinute
+	if commandUser <= 0 {
+		commandUser = 30
+	}
+	commandRoom := cfg.Bot.CommandRoomPerMinute
+	if commandRoom <= 0 {
+		commandRoom = 60
+	}
+	dirEnabled := cfg.Directory.Enabled
+	if cfg.Directory.RefreshSeconds == 0 {
+		dirEnabled = true
+	}
+	dirIncludeRemote := cfg.Directory.IncludeRemote
+	dirRequireJoined := cfg.Directory.RequireJoined
+	dirShowMembers := cfg.Directory.ShowMemberNames
+	dirRefresh := cfg.Directory.RefreshSeconds
+	if dirRefresh <= 0 {
+		dirRefresh = 120
+	}
+	dirStale := cfg.Directory.StaleSeconds
+	if dirStale < dirRefresh {
+		dirStale = 600
+	}
+	dirMax := cfg.Directory.MaxEntries
+	if dirMax <= 0 {
+		dirMax = 500
+	}
 	return Settings{
 		CommandPrefixes:     prefixes,
 		DMPolicy:            "allow",
-		InviteSpaceMode:     m.Invite.Space,
-		InviteRoomMode:      m.Invite.Room,
-		InviteDMMode:        m.Invite.DM,
-		InviteCallMode:      m.Invite.Call,
+		InviteSpaceMode:     mode(m.Invite.Space, "manual"),
+		InviteRoomMode:      mode(m.Invite.Room, "allowlist"),
+		InviteDMMode:        mode(m.Invite.DM, "allowlist"),
+		InviteCallMode:      mode(m.Invite.Call, "allowlist"),
 		AutoJoinAllowlist:   m.Allowlist,
 		AutoJoinDenylist:    m.Denylist,
 		AdminRoomID:         m.AdminRoomID,
 		SpaceAutoJoin:       true,
 		SpaceLeaveChildren:  m.LeaveChildren,
 		SpaceMaxDepth:       m.SpaceMaxDepth,
-		JoinRate:            m.JoinRatePerSecond,
+		JoinRate:            joinRate,
 		RetentionInboxDays:  inboxDays,
 		RetentionAuditDays:  auditDays,
 		AdminPowerLevel:     100,
 		ModeratorPowerLevel: 50,
 		AuditRedactArgs:     true,
 
-		RequireAdminInvites:  true,
-		AllowRemoteInvites:   false,
-		MaxPendingInvites:    25,
-		CommandUserPerMinute: 30,
-		CommandRoomPerMinute: 60,
+		RequireAdminInvites:  inviteAdmin,
+		AllowRemoteInvites:   allowRemote,
+		MaxPendingInvites:    maxPending,
+		CommandUserPerMinute: commandUser,
+		CommandRoomPerMinute: commandRoom,
 
-		DirectoryEnabled:         true,
-		DirectoryIncludeRemote:   false,
-		DirectoryRequireJoined:   false,
-		DirectoryShowMemberNames: false,
-		DirectoryRefreshSeconds:  120,
-		DirectoryStaleSeconds:    600,
-		DirectoryMaxEntries:      500,
+		DirectoryEnabled:         dirEnabled,
+		DirectoryIncludeRemote:   dirIncludeRemote,
+		DirectoryRequireJoined:   dirRequireJoined,
+		DirectoryShowMemberNames: dirShowMembers,
+		DirectoryRefreshSeconds:  dirRefresh,
+		DirectoryStaleSeconds:    dirStale,
+		DirectoryMaxEntries:      dirMax,
 	}
 }
 
@@ -248,14 +292,67 @@ func readSettings(rec *core.Record, s *Settings) {
 	s.DirectoryMaxEntries = rec.GetInt(FieldDirectoryMaxEntries)
 }
 
-// SaveSettings persists a settings value.
+// SaveSettings persists a settings value after validation.
 func SaveSettings(app core.App, cfg *config.Config, s Settings) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
 	rec, err := EnsureSettings(app, cfg)
 	if err != nil {
 		return err
 	}
 	applySettings(rec, s)
 	return app.Save(rec)
+}
+
+// Validate checks policy values that would otherwise fail silently or create
+// unsafe limits. It is called before settings are persisted.
+func (s Settings) Validate() error {
+	modes := map[string]bool{"auto_accept": true, "allowlist": true, "manual": true, "deny": true}
+	for name, mode := range map[string]string{
+		"invite_space_mode": s.InviteSpaceMode,
+		"invite_room_mode":  s.InviteRoomMode,
+		"invite_dm_mode":    s.InviteDMMode,
+		"invite_call_mode":  s.InviteCallMode,
+	} {
+		if !modes[mode] {
+			return fmt.Errorf("%s must be auto_accept|allowlist|manual|deny", name)
+		}
+	}
+	if s.DMPolicy != "allow" && s.DMPolicy != "deny" {
+		return fmt.Errorf("dm_policy must be allow or deny")
+	}
+	if len(s.CommandPrefixes) == 0 {
+		return fmt.Errorf("command_prefixes must not be empty")
+	}
+	if s.AdminRoomID != "" && !strings.HasPrefix(s.AdminRoomID, "!") {
+		return fmt.Errorf("admin_room_id must be a room ID")
+	}
+	if s.AdminPowerLevel < 1 || s.AdminPowerLevel > 100 {
+		return fmt.Errorf("admin_power_level must be between 1 and 100")
+	}
+	if s.ModeratorPowerLevel < 1 || s.ModeratorPowerLevel > s.AdminPowerLevel {
+		return fmt.Errorf("moderator_power_level must be between 1 and admin_power_level")
+	}
+	if s.JoinRate <= 0 || s.JoinRate > 100 {
+		return fmt.Errorf("join_rate_per_second must be between 0 and 100")
+	}
+	if s.MaxPendingInvites < 1 || s.MaxPendingInvites > 1000 {
+		return fmt.Errorf("max_pending_invites must be between 1 and 1000")
+	}
+	if s.CommandUserPerMinute < 1 || s.CommandRoomPerMinute < 1 {
+		return fmt.Errorf("command rate limits must be positive")
+	}
+	if s.DirectoryRefreshSeconds < 10 || s.DirectoryRefreshSeconds > 86400 {
+		return fmt.Errorf("directory_refresh_seconds must be between 10 and 86400")
+	}
+	if s.DirectoryStaleSeconds < s.DirectoryRefreshSeconds {
+		return fmt.Errorf("directory_stale_seconds must be >= directory_refresh_seconds")
+	}
+	if s.DirectoryMaxEntries < 1 || s.DirectoryMaxEntries > 10000 {
+		return fmt.Errorf("directory_max_entries must be between 1 and 10000")
+	}
+	return nil
 }
 
 // InviteMode returns the policy for a room kind from the settings.

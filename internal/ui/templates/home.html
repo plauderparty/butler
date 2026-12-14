@@ -1,0 +1,135 @@
+{{define "home"}}
+<section class="border-b border-border bg-surface/60">
+  <div class="container mx-auto grid grid-cols-1 items-center gap-10 px-4 py-12 md:px-6 md:py-16 lg:grid-cols-12 lg:px-8 lg:py-20">
+    <div class="lg:col-span-7">
+      <span class="inline-flex items-center gap-2 rounded-full border border-primary-light bg-primary-light px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary">
+        <i class="fa-solid fa-server" aria-hidden="true"></i>
+        Public Matrix directory
+      </span>
+      <h1 class="text-fluid-hero mt-5 font-bold text-foreground">Butler</h1>
+      <p class="mt-4 max-w-2xl text-base leading-relaxed text-body md:text-lg">
+        A friendly butler for one Matrix homeserver. This page publishes only the spaces and rooms that are
+        publicly listed in the server directory. Private rooms stay private and disappear automatically when
+        their visibility changes.
+      </p>
+      <div class="mt-7 flex flex-wrap items-center gap-3">
+        <a class="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-primary-dark" href="#communities">
+          Browse communities
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+        </a>
+        <span class="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2.5 text-sm text-body">
+          <span class="status-dot {{ if .Status.Online }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
+          {{ if .Status.Online }}Butler is online{{ else }}Butler is degraded{{ end }}
+        </span>
+      </div>
+    </div>
+    <div class="lg:col-span-5">
+      <div class="rounded-2xl border border-border bg-white p-5 shadow-xl shadow-primary/5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-foreground">Butler status</h2>
+          <span class="text-xs text-muted">{{ .Status.Version }}</span>
+        </div>
+        <dl class="mt-5 grid grid-cols-2 gap-4 text-sm">
+          <div class="rounded-xl bg-surface p-3">
+            <dt class="text-xs uppercase tracking-wide text-muted">Uptime</dt>
+            <dd class="mt-1 font-semibold text-foreground">{{ .Status.Uptime }}</dd>
+          </div>
+          <div class="rounded-xl bg-surface p-3">
+            <dt class="text-xs uppercase tracking-wide text-muted">Last sync</dt>
+            <dd class="mt-1 font-semibold text-foreground">{{ .Status.SyncAge }}</dd>
+          </div>
+          <div class="rounded-xl bg-surface p-3">
+            <dt class="text-xs uppercase tracking-wide text-muted">E2EE</dt>
+            <dd class="mt-1 font-semibold text-foreground">{{ if .Status.Crypto }}Enabled{{ else }}Unavailable{{ end }}</dd>
+          </div>
+          <div class="rounded-xl bg-surface p-3">
+            <dt class="text-xs uppercase tracking-wide text-muted">Directory</dt>
+            <dd class="mt-1 font-semibold text-foreground">{{ if .Status.DirectoryOK }}Verified{{ else }}Unavailable{{ end }}</dd>
+          </div>
+        </dl>
+        <p class="mt-4 text-xs text-muted">
+          {{ if .Status.DirectoryOK }}Directory checked {{ .Status.DirectoryUpdated }}. Private rooms are never listed.{{ else }}Directory data is stale. Unverified rooms are hidden.{{ end }}
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="container mx-auto px-4 py-12 md:px-6 lg:px-8 lg:py-16" id="communities">
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h2 class="text-fluid-section font-bold text-foreground">Communities</h2>
+      <p class="mt-2 max-w-2xl text-body">Public spaces discovered from the homeserver directory. A space admin can hide a community at any time with <code class="rounded bg-surface px-1.5 py-0.5 text-xs">!directory hide</code>.</p>
+    </div>
+    <span class="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body">{{ .Status.Communities }} public {{ if eq .Status.Communities 1 }}space{{ else }}spaces{{ end }}</span>
+  </div>
+
+  {{ if not .Status.DirectoryOK }}
+    <div class="mt-8 rounded-xl border border-accent-amber/40 bg-accent-amber/10 p-5 text-sm text-foreground">
+      <div class="flex items-start gap-3">
+        <i class="fa-solid fa-triangle-exclamation mt-0.5 text-accent-amber" aria-hidden="true"></i>
+        <div>
+          <p class="font-semibold">The directory is temporarily unavailable.</p>
+          <p class="mt-1 text-body">Nothing is listed while Butler cannot verify public room visibility. Existing entries will reappear after the next successful refresh.</p>
+        </div>
+      </div>
+    </div>
+  {{ end }}
+
+  {{ if .Spaces }}
+    <div class="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+      {{ range .Spaces }}
+        {{ if .Listed }}
+          <a class="group flex flex-col rounded-2xl border border-border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-lg hover:shadow-primary/5" href="/c/{{ .Slug }}">
+            <div class="flex items-start gap-4">
+              {{ if .AvatarURL }}
+                <img class="size-14 rounded-xl object-cover" src="{{ .AvatarURL }}" alt="" width="56" height="56" loading="lazy" />
+              {{ else }}
+                <span class="flex size-14 shrink-0 items-center justify-center rounded-xl bg-primary-light text-xl font-bold text-primary">{{ .Initial }}</span>
+              {{ end }}
+              <div class="min-w-0">
+                <h3 class="truncate text-lg font-semibold text-foreground group-hover:text-primary">{{ .Name }}</h3>
+                <p class="mt-1 line-clamp-2 text-sm text-body">{{ if .Topic }}{{ .Topic }}{{ else }}A public Matrix community.{{ end }}</p>
+              </div>
+            </div>
+            <div class="mt-5 flex items-center gap-4 text-xs text-muted">
+              <span class="inline-flex items-center gap-1.5"><i class="fa-solid fa-comments" aria-hidden="true"></i>{{ .ChannelCount }} channels</span>
+              <span class="inline-flex items-center gap-1.5"><i class="fa-solid fa-user" aria-hidden="true"></i>{{ .MemberCount }} members</span>
+            </div>
+            <span class="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-primary">Open community <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></span>
+          </a>
+        {{ end }}
+      {{ end }}
+    </div>
+  {{ else if .Status.DirectoryOK }}
+    <div class="mt-8 rounded-xl border border-border bg-surface p-6 text-sm text-body">
+      No public communities are listed yet. Publish a space in the Matrix room directory to make it discoverable.
+    </div>
+  {{ end }}
+</section>
+
+{{ if .Rooms }}
+<section class="border-t border-border bg-surface/40">
+  <div class="container mx-auto px-4 py-12 md:px-6 lg:px-8 lg:py-16">
+    <h2 class="text-fluid-section font-bold text-foreground">Public rooms</h2>
+    <p class="mt-2 text-body">Public rooms that are not part of a listed community.</p>
+    <div class="mt-7 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {{ range .Rooms }}
+        {{ if .Listed }}
+          <a class="channel-row" href="/r/{{ .Slug }}">
+            <span class="flex min-w-0 items-center gap-3">
+              <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-primary"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+              <span class="min-w-0">
+                <span class="block truncate font-medium text-foreground">{{ .Name }}</span>
+                <span class="block truncate text-xs text-muted">{{ .KindLabel }} · {{ .MemberCount }} members</span>
+              </span>
+            </span>
+            <i class="fa-solid fa-arrow-right text-primary" aria-hidden="true"></i>
+          </a>
+        {{ end }}
+      {{ end }}
+    </div>
+  </div>
+</section>
+{{ end }}
+{{end}}

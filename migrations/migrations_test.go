@@ -37,6 +37,9 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 		pb.CollectionAudit,
 		pb.CollectionNotes,
 		pb.CollectionWarnings,
+		pb.CollectionDirectoryOverrides,
+		pb.CollectionPlugins,
+		pb.CollectionPluginScopes,
 	} {
 		if _, err := app.FindCollectionByNameOrId(name); err != nil {
 			t.Errorf("missing collection %s: %v", name, err)
@@ -113,6 +116,12 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		}
 		if err := upToolCollections(app); err != nil {
 			t.Fatalf("upToolCollections pass %d: %v", i+1, err)
+		}
+		if err := upInviteSecurity(app); err != nil {
+			t.Fatalf("upInviteSecurity pass %d: %v", i+1, err)
+		}
+		if err := upDirectoryPlugins(app); err != nil {
+			t.Fatalf("upDirectoryPlugins pass %d: %v", i+1, err)
 		}
 	}
 

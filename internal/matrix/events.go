@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/pb"
 )
 
@@ -33,6 +35,11 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	}
 	if evt.Type.Class == event.StateEventType {
 		b.applyState(ctx, evt)
+		b.publishStateEvent(ctx, evt)
+	}
+	if evt.Type == event.StateMember && evt.StateKey != nil &&
+		*evt.StateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
+		b.publishEvent(ctx, events.KindInvite, evt)
 	}
 
 	if evt.Sender == b.UserID() {
@@ -62,6 +69,8 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if !fresh {
 		return
 	}
+
+	b.publishEvent(ctx, events.KindMessage, evt)
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -181,6 +190,49 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 // through the same ledger.
 func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) {
 	b.handleEvent(ctx, evt)
+}
+
+func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
+	kind := events.KindState
+	switch evt.Type {
+	case event.StateMember:
+		kind = events.KindMember
+	case event.StateSpaceChild:
+		kind = events.KindSpaceChild
+	case event.StateTombstone:
+		kind = events.KindRoomUpgrade
+	}
+	b.publishEvent(ctx, kind, evt)
+}
+
+func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Event) {
+	if b.bus == nil || evt == nil {
+		return
+	}
+	env := b.ContextFor(evt.Sender, evt)
+	spaces := make([]id.RoomID, len(env.Spaces))
+	copy(spaces, env.Spaces)
+	var content json.RawMessage
+	if raw, err := json.Marshal(evt.Content.Raw); err == nil {
+		content = raw
+	}
+	stateKey := evt.StateKey
+	b.bus.Publish(ctx, events.Event{
+		ID:        string(evt.ID),
+		Kind:      kind,
+		RoomID:    evt.RoomID,
+		SpaceIDs:  spaces,
+		Actor:     evt.Sender,
+		Type:      evt.Type,
+		StateKey:  stateKey,
+		Timestamp: time.UnixMilli(evt.Timestamp),
+		RoomType:  env.Kind,
+		IsDM:      env.IsDM,
+		IsCall:    env.IsCall,
+		IsThread:  env.IsThread,
+		Encrypted: env.Encrypted,
+		Content:   content,
+	})
 }
 
 // RoomIDFromString is a small helper for callers that keep room IDs as text.

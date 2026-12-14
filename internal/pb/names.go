@@ -166,6 +166,7 @@ const (
 	FieldInviterIsAdmin   = "inviter_is_admin"
 	FieldInviterAuthority = "inviter_authority"
 	FieldRoomPLKnown      = "power_levels_known"
+	FieldInvitePlugin     = "plugin_key"
 )
 
 // directory_overrides fields.
@@ -179,6 +180,7 @@ const (
 const (
 	FieldPluginKey    = "key"
 	FieldPluginConfig = "config"
+	FieldPlugin       = "plugin"
 )
 
 // matrix_inbox fields.

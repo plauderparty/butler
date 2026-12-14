@@ -17,13 +17,18 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/directory"
+	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/httpapi"
 	"github.com/plauderparty/butler/internal/jobs"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 	"github.com/plauderparty/butler/internal/perms"
+	"github.com/plauderparty/butler/internal/plugin"
+	"github.com/plauderparty/butler/internal/plugins"
 	"github.com/plauderparty/butler/internal/tools"
+	"github.com/plauderparty/butler/internal/ui"
 )
 
 // App is the assembled application.
@@ -33,11 +38,16 @@ type App struct {
 	log     zerolog.Logger
 	version string
 
-	mdb      *pbutil.DB
-	bot      *matrix.Bot
-	resolver *perms.Resolver
-	registry *tools.Registry
-	jobs     *jobs.Runner
+	mdb       *pbutil.DB
+	bot       *matrix.Bot
+	bus       *events.Bus
+	resolver  *perms.Resolver
+	registry  *tools.Registry
+	jobs      *jobs.Runner
+	directory *directory.Service
+	pages     *ui.Registry
+	plugins   *plugin.Registry
+	web       *ui.Server
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -68,11 +78,16 @@ func (a *App) bindHooks() {
 				return err
 			}
 			httpapi.Register(e, httpapi.Deps{
-				Bot:      a.bot,
-				Registry: a.registry,
-				Resolver: a.resolver,
-				Version:  a.version,
+				Bot:       a.bot,
+				Registry:  a.registry,
+				Resolver:  a.resolver,
+				Directory: a.directory,
+				Plugins:   a.plugins,
+				Version:   a.version,
 			})
+			if a.web != nil {
+				a.web.Register(e)
+			}
 			return e.Next()
 		},
 	})
@@ -150,21 +165,56 @@ func (a *App) start(pbApp core.App) error {
 	for _, tool := range tools.Builtins() {
 		a.registry.Register(tool)
 	}
-	if err := a.registry.SyncBuiltins(); err != nil {
-		_ = mdb.Close()
-		return fmt.Errorf("register built-in tools: %w", err)
-	}
-	bot.SetSink(a.registry)
 	bot.SetRoomUpgradeHook(a.resolver.Invalidate)
+
+	a.ctx, a.cancel = context.WithCancel(context.Background())
+	a.bus = events.New(a.log, 512)
+	a.bus.Start(a.ctx, 4)
+	bot.SetEventBus(a.bus)
+
+	a.directory = directory.New(bot, pbApp, a.log)
+	a.directory.Subscribe(a.bus)
+	a.registry.SetDirectory(a.directory)
+
+	a.pages = ui.NewRegistry()
+	a.plugins = plugin.New(bot, pbApp, a.cfg, a.resolver, a.registry, a.bus, a.directory, a.pages, a.log)
+	for _, p := range plugins.All() {
+		a.plugins.Add(p)
+	}
+	if err := a.plugins.Sync(); err != nil {
+		a.shutdown()
+		return fmt.Errorf("sync plugins: %w", err)
+	}
+	if err := a.plugins.RegisterAll(a.ctx); err != nil {
+		a.shutdown()
+		return fmt.Errorf("register plugins: %w", err)
+	}
+	if err := a.registry.SyncBuiltins(); err != nil {
+		a.shutdown()
+		return fmt.Errorf("register tools: %w", err)
+	}
+	a.plugins.InstallGates()
+	bot.SetInviteClaimer(a.plugins.ClaimInvite)
+	web, err := ui.NewServer(bot, a.directory, a.pages, a.version, a.log)
+	if err != nil {
+		a.shutdown()
+		return fmt.Errorf("create public website: %w", err)
+	}
+	a.web = web
+	a.directory.SetOnChange(web.Invalidate)
+	bot.SetSink(a.registry)
 
 	a.jobs = jobs.New(bot, a.resolver, a.registry, a.log)
 
-	a.ctx, a.cancel = context.WithCancel(context.Background())
 	if err := bot.Start(a.ctx); err != nil {
-		a.cancel()
-		_ = mdb.Close()
+		a.shutdown()
 		return fmt.Errorf("start matrix client: %w", err)
 	}
+	if err := a.plugins.StartAll(a.ctx); err != nil {
+		a.shutdown()
+		return fmt.Errorf("start plugins: %w", err)
+	}
+	a.directory.Start(a.ctx)
 	// Register cron handlers only after the client is ready, so a tick can
 	// never observe a half-initialised bot.
 	if err := pbApp.Cron().Add("butler_jobs", "* * * * *", func() {
@@ -191,8 +241,14 @@ func (a *App) shutdown() {
 	if a.cancel != nil {
 		a.cancel()
 	}
+	if a.plugins != nil {
+		a.plugins.StopAll(context.Background())
+	}
 	if a.bot != nil {
 		a.bot.Stop()
+	}
+	if a.bus != nil {
+		a.bus.Stop()
 	}
 	if a.mdb != nil {
 		if err := a.mdb.Close(); err != nil {
@@ -212,13 +268,28 @@ func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
 		if reloadSettings && a.bot != nil {
 			_ = a.bot.ReloadSettings()
 		}
-	case pb.CollectionGroups, pb.CollectionGroupMembers, pb.CollectionGrants, pb.CollectionToolScopes:
+	case pb.CollectionGroups, pb.CollectionGroupMembers, pb.CollectionGrants:
 		if a.resolver != nil {
 			a.resolver.Invalidate()
+		}
+	case pb.CollectionToolScopes:
+		if a.resolver != nil {
+			a.resolver.Invalidate()
+		}
+		if a.registry != nil {
+			a.registry.InvalidateScopes()
 		}
 	case pb.CollectionTools:
 		if a.resolver != nil {
 			a.resolver.Invalidate()
+		}
+	case pb.CollectionPlugins, pb.CollectionPluginScopes:
+		if a.plugins != nil {
+			a.plugins.Invalidate()
+		}
+	case pb.CollectionDirectoryOverrides:
+		if a.directory != nil {
+			a.directory.Trigger()
 		}
 	}
 }

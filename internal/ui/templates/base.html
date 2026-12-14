@@ -1,0 +1,65 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, shrink-to-fit=no" />
+    <meta name="color-scheme" content="only light" />
+    <title>{{ .Title }}</title>
+    <meta name="description" content="{{ .Description }}" />
+    <meta name="theme-color" content="#4A9B32" />
+    <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
+    <link rel="manifest" href="/assets/site.webmanifest" />
+    <link rel="stylesheet" href="/assets/css/site.css?v={{ .Version }}" />
+  </head>
+  <body>
+    <div class="flex min-h-screen flex-col">
+      <nav class="z-50 border-b border-border/70 bg-background/90">
+        <div class="container mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-4 md:px-6 lg:px-8">
+          <a class="flex shrink-0 items-center gap-2" href="/">
+            <img src="/assets/images/logo.webp" class="h-9 w-auto" width="36" height="36" alt="Butler" />
+            <span class="text-primary text-lg font-semibold uppercase sm:text-xl">Butler</span>
+          </a>
+          <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <a class="text-primary hover:underline" href="/">Status</a>
+            <a class="text-primary hover:underline" href="/#communities">Communities</a>
+            {{ range .NavPages }}
+              <a class="text-primary hover:underline" href="{{ .URL }}">{{ .Title }}</a>
+            {{ end }}
+            <span class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body">
+              <span class="status-dot {{ if .Status.Online }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
+              {{ if .Status.Online }}Online{{ else }}Degraded{{ end }}
+            </span>
+          </div>
+        </div>
+      </nav>
+
+      <div class="grow">{{ .Content }}</div>
+
+      <footer class="mt-16 border-t border-border bg-surface/60 pb-8 pt-10">
+        <div class="container mx-auto grid grid-cols-1 gap-8 px-4 md:grid-cols-3 md:px-6 lg:px-8">
+          <div>
+            <h2 class="text-primary mb-2 text-lg font-bold uppercase">Butler</h2>
+            <p class="text-sm text-body">A public window into this Matrix community. Messages and private rooms stay in Matrix.</p>
+          </div>
+          <div>
+            <h3 class="mb-2 text-sm font-semibold text-foreground">Public pages</h3>
+            <ul class="space-y-1 text-sm">
+              <li><a class="text-body hover:text-primary" href="/">Status</a></li>
+              <li><a class="text-body hover:text-primary" href="/#communities">Communities</a></li>
+              {{ range .NavPages }}<li><a class="text-body hover:text-primary" href="{{ .URL }}">{{ .Title }}</a></li>{{ end }}
+            </ul>
+          </div>
+          <div>
+            <h3 class="mb-2 text-sm font-semibold text-foreground">Privacy</h3>
+            <p class="text-sm text-body">Only rooms published in the homeserver directory are shown. Hidden or unverified rooms are omitted.</p>
+          </div>
+        </div>
+        <div class="container mx-auto mt-8 border-t border-border px-4 pt-5 text-center text-xs text-muted md:px-6 lg:px-8">
+          Butler {{ .Version }} · <a class="hover:text-primary" href="https://plauder.party" rel="noopener">Plauder.Party</a>
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>
+{{end}}

@@ -1,0 +1,57 @@
+.markdown-title {
+  strong {
+    color: var(--color-primary);
+    font-weight: inherit;
+  }
+}
+
+/*
+  Wordmark: hide in the tight lg band where DE nav + title overflows by a few px.
+  Threshold is ~10px above the overflow edge (~1035–1040) so the scrollbar never flashes.
+*/
+@media (width >= 64rem) and (width < 65.5rem) {
+  .header-brand-title {
+    display: none;
+  }
+}
+
+/* Compact header CTAs (avoids hero-sized padding overflowing ~1024px). */
+.btn-compact {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  white-space: nowrap;
+}
+
+/* Hero title socks: outside the title, only when side space is enough (~1080px+). */
+.hero-sock {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: none;
+}
+
+.hero-sock img {
+  height: 100%;
+  width: auto;
+  max-width: none;
+}
+
+.hero-sock-left {
+  right: 100%;
+  margin-right: 1rem;
+}
+
+.hero-sock-right {
+  left: 100%;
+  margin-left: 1rem;
+}
+
+@media (width >= 68rem) {
+  .hero-sock {
+    display: block;
+  }
+}

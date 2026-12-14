@@ -22,6 +22,8 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/directory"
+	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/perms"
@@ -40,6 +42,8 @@ type Meta struct {
 	Name            string
 	Description     string
 	Category        string
+	Plugin          string
+	Builtin         bool
 	DMAllowed       bool
 	RoomAllowed     bool
 	SpaceAllowed    bool
@@ -72,17 +76,18 @@ type Tool interface {
 
 // Invocation carries the resolved environment of a command.
 type Invocation struct {
-	Bot      *matrix.Bot
-	Registry *Registry
-	Actor    id.UserID
-	RoomID   id.RoomID
-	Event    *event.Event
-	Env      *matrix.Context
-	Command  string
-	Args     []string
-	Raw      string
-	Spec     perms.ToolSpec
-	Decision perms.Decision
+	Bot       *matrix.Bot
+	Registry  *Registry
+	Directory *directory.Service
+	Actor     id.UserID
+	RoomID    id.RoomID
+	Event     *event.Event
+	Env       *matrix.Context
+	Command   string
+	Args      []string
+	Raw       string
+	Spec      perms.ToolSpec
+	Decision  perms.Decision
 }
 
 // ArgsText joins the remaining arguments.
@@ -91,13 +96,20 @@ func (i *Invocation) ArgsText() string { return strings.Join(i.Args, " ") }
 // Registry maps commands to tools and enforces permission, rate limits and
 // auditing around execution.
 type Registry struct {
-	bot      *matrix.Bot
-	resolver *perms.Resolver
-	log      zerolog.Logger
+	bot       *matrix.Bot
+	resolver  *perms.Resolver
+	directory *directory.Service
+	log       zerolog.Logger
 
 	mu        sync.RWMutex
 	tools     map[string]Tool
 	byCommand map[string]Tool
+
+	pluginGate func(string) bool
+
+	scopesMu sync.Mutex
+	scopesAt time.Time
+	scopes   []*core.Record
 
 	limiter *Limiter
 }
@@ -113,6 +125,12 @@ func NewRegistry(bot *matrix.Bot, resolver *perms.Resolver, log zerolog.Logger) 
 		limiter:   NewLimiter(),
 	}
 }
+
+// SetDirectory wires the public directory service for directory tools.
+func (r *Registry) SetDirectory(d *directory.Service) { r.directory = d }
+
+// SetPluginGate disables tools whose owning plugin is disabled.
+func (r *Registry) SetPluginGate(fn func(string) bool) { r.pluginGate = fn }
 
 // Register adds a tool. Registering two tools with the same command panics at
 // startup, which is a programming error, not a runtime condition.
@@ -178,7 +196,8 @@ func (r *Registry) SyncBuiltins() error {
 		rec.Set(pb.FieldCategory, meta.Category)
 		rec.Set(pb.FieldCommands, meta.Commands)
 		rec.Set(pb.FieldVersion, meta.Version)
-		rec.Set(pb.FieldBuiltin, true)
+		rec.Set(pb.FieldBuiltin, meta.Builtin)
+		rec.Set(pb.FieldPlugin, meta.Plugin)
 		if created {
 			rec.Set(pb.FieldEnabled, true)
 			rec.Set(pb.FieldDMAllowed, meta.DMAllowed)
@@ -242,6 +261,9 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		}
 		return
 	}
+	if plugin := tool.Meta().Plugin; plugin != "" && r.pluginGate != nil && !r.pluginGate(plugin) {
+		return
+	}
 
 	// Global abuse guard before any per-tool database work. The values are
 	// configurable in PocketBase, but remain a hard ceiling shared by plugins.
@@ -253,14 +275,6 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	}
 
 	env := r.bot.ContextFor(evt.Sender, evt)
-	spec, err := r.ToolSpec(tool.Key())
-	if err != nil {
-		r.log.Warn().Err(err).Str("tool", tool.Key()).Msg("failed to load tool spec")
-		r.reply(ctx, evt, "This tool is not configured correctly. An administrator has been notified.")
-		r.Audit(AuditEntry{Actor: string(evt.Sender), Tool: tool.Key(), Action: command, RoomID: string(evt.RoomID), EventID: string(evt.ID), Result: pb.ResultError, Detail: err.Error()})
-		return
-	}
-
 	req := perms.Request{
 		Actor:       string(evt.Sender),
 		RoomID:      string(evt.RoomID),
@@ -274,6 +288,14 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		ActorJoined: env.ActorJoined,
 		BotPL:       env.BotPL,
 	}
+	spec, err := r.ToolSpecFor(tool.Key(), req)
+	if err != nil {
+		r.log.Warn().Err(err).Str("tool", tool.Key()).Msg("failed to load tool spec")
+		r.reply(ctx, evt, "This tool is not configured correctly. An administrator has been notified.")
+		r.Audit(AuditEntry{Actor: string(evt.Sender), Tool: tool.Key(), Action: command, RoomID: string(evt.RoomID), EventID: string(evt.ID), Result: pb.ResultError, Detail: err.Error()})
+		return
+	}
+
 	decision := r.resolver.Resolve(ctx, req, spec)
 	if !decision.Allowed {
 		// Rate limit denial replies and audit rows too, otherwise any user can
@@ -304,18 +326,37 @@ func (r *Registry) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	}
 
 	inv := &Invocation{
-		Bot:      r.bot,
-		Registry: r,
-		Actor:    evt.Sender,
-		RoomID:   evt.RoomID,
-		Event:    evt,
-		Env:      env,
-		Command:  command,
-		Args:     args,
-		Raw:      rest,
-		Spec:     spec,
-		Decision: decision,
+		Bot:       r.bot,
+		Registry:  r,
+		Directory: r.directory,
+		Actor:     evt.Sender,
+		RoomID:    evt.RoomID,
+		Event:     evt,
+		Env:       env,
+		Command:   command,
+		Args:      args,
+		Raw:       rest,
+		Spec:      spec,
+		Decision:  decision,
 	}
+
+	spaces := make([]id.RoomID, len(env.Spaces))
+	copy(spaces, env.Spaces)
+	r.bot.Publish(ctx, events.Event{
+		ID:        string(evt.ID),
+		Kind:      events.KindCommand,
+		RoomID:    evt.RoomID,
+		SpaceIDs:  spaces,
+		Actor:     evt.Sender,
+		Type:      evt.Type,
+		Timestamp: time.UnixMilli(evt.Timestamp),
+		RoomType:  env.Kind,
+		IsDM:      env.IsDM,
+		IsCall:    env.IsCall,
+		IsThread:  env.IsThread,
+		Encrypted: env.Encrypted,
+		Command:   command,
+	})
 
 	start := time.Now()
 	result, err := r.execute(ctx, tool, inv)
@@ -415,6 +456,126 @@ func (r *Registry) ToolSpec(key string) (perms.ToolSpec, error) {
 func (r *Registry) ToolRow(key string) (*core.Record, error) {
 	return r.bot.App().FindFirstRecordByFilter(pb.CollectionTools,
 		"key = {:key}", map[string]any{"key": key})
+}
+
+// InvalidateScopes drops the cached tool_scopes rows.
+func (r *Registry) InvalidateScopes() {
+	r.scopesMu.Lock()
+	r.scopes = nil
+	r.scopesAt = time.Time{}
+	r.scopesMu.Unlock()
+}
+
+// ToolSpecFor returns the base tool spec with the most specific enabled
+// tool_scopes override applied. This is what gives rooms and spaces their own
+// rate limits and enable/disable switches.
+func (r *Registry) ToolSpecFor(key string, req perms.Request) (perms.ToolSpec, error) {
+	spec, err := r.ToolSpec(key)
+	if err != nil {
+		return spec, err
+	}
+	records := r.scopeRecords()
+	type scoped struct {
+		rec         *core.Record
+		specificity int
+	}
+	matches := make([]scoped, 0, 4)
+	for _, rec := range records {
+		if rec.GetString(pb.FieldTool) != key || !rec.GetBool(pb.FieldScopeEnabled) {
+			continue
+		}
+		if !toolScopeMatches(rec, req) {
+			continue
+		}
+		matches = append(matches, scoped{rec: rec, specificity: toolScopeSpecificity(rec.GetString(pb.FieldScopeType))})
+	}
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].specificity < matches[j].specificity })
+	for _, match := range matches {
+		applyToolScope(&spec, match.rec)
+	}
+	return spec, nil
+}
+
+type toolScopeConfig struct {
+	Enabled         *bool           `json:"enabled"`
+	CooldownSeconds *int            `json:"cooldown_seconds"`
+	RateLimit       json.RawMessage `json:"rate_limit"`
+	DefaultPolicy   string          `json:"default_policy"`
+	MinPowerLevel   *int            `json:"min_power_level"`
+}
+
+func applyToolScope(spec *perms.ToolSpec, rec *core.Record) {
+	var cfg toolScopeConfig
+	if raw := rec.Get(pb.FieldConfig); raw != nil {
+		data, err := json.Marshal(raw)
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return
+		}
+	}
+	if cfg.Enabled != nil {
+		spec.Enabled = *cfg.Enabled
+	}
+	if cfg.CooldownSeconds != nil {
+		spec.CooldownSeconds = *cfg.CooldownSeconds
+	}
+	if len(cfg.RateLimit) > 0 {
+		spec.RateLimit = cfg.RateLimit
+	}
+	if cfg.DefaultPolicy != "" {
+		spec.DefaultPolicy = cfg.DefaultPolicy
+	}
+	if cfg.MinPowerLevel != nil {
+		spec.MinPowerLevel = *cfg.MinPowerLevel
+	}
+}
+
+func toolScopeMatches(rec *core.Record, req perms.Request) bool {
+	switch rec.GetString(pb.FieldScopeType) {
+	case "", pb.ScopeGlobal:
+		return true
+	case pb.ScopeUser:
+		return rec.GetString(pb.FieldScopeID) == req.Actor
+	case pb.ScopeRoom:
+		return rec.GetString(pb.FieldScopeID) == req.RoomID
+	case pb.ScopeSpace:
+		for _, space := range req.Spaces {
+			if rec.GetString(pb.FieldScopeID) == space {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func toolScopeSpecificity(scope string) int {
+	switch scope {
+	case pb.ScopeUser:
+		return 4
+	case pb.ScopeRoom:
+		return 3
+	case pb.ScopeSpace:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func (r *Registry) scopeRecords() []*core.Record {
+	r.scopesMu.Lock()
+	defer r.scopesMu.Unlock()
+	if !r.scopesAt.IsZero() && time.Since(r.scopesAt) < 20*time.Second {
+		return append([]*core.Record(nil), r.scopes...)
+	}
+	records, err := r.bot.App().FindAllRecords(pb.CollectionToolScopes)
+	if err != nil {
+		return nil
+	}
+	r.scopes = records
+	r.scopesAt = time.Now()
+	return append([]*core.Record(nil), records...)
 }
 
 func (r *Registry) reply(ctx context.Context, evt *event.Event, text string) {
@@ -543,7 +704,10 @@ func (r *Registry) AllowedTools(ctx context.Context, env *matrix.Context) []Tool
 
 	out := make([]Tool, 0, len(tools))
 	for _, tool := range tools {
-		spec, err := r.ToolSpec(tool.Key())
+		if plugin := tool.Meta().Plugin; plugin != "" && r.pluginGate != nil && !r.pluginGate(plugin) {
+			continue
+		}
+		spec, err := r.ToolSpecFor(tool.Key(), req)
 		if err != nil {
 			continue
 		}

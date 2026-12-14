@@ -99,8 +99,24 @@ type Matrix struct {
 
 // Bot holds butler behaviour that is not Matrix-specific.
 type Bot struct {
-	CommandPrefixes []string
-	OwnerMXIDs      []string
+	CommandPrefixes      []string
+	OwnerMXIDs           []string
+	RequireAdminInvites  bool
+	AllowRemoteInvites   bool
+	MaxPendingInvites    int
+	CommandUserPerMinute int
+	CommandRoomPerMinute int
+}
+
+// Directory holds public website directory defaults.
+type Directory struct {
+	Enabled         bool
+	IncludeRemote   bool
+	RequireJoined   bool
+	ShowMemberNames bool
+	RefreshSeconds  int
+	StaleSeconds    int
+	MaxEntries      int
 }
 
 // Config is the fully resolved runtime configuration.
@@ -109,6 +125,7 @@ type Config struct {
 	Retention Retention
 	Matrix    Matrix
 	Bot       Bot
+	Directory Directory
 }
 
 // Load reads the environment and validates everything that can be validated
@@ -165,8 +182,22 @@ func Load() (*Config, error) {
 			SyncTimeout:       envDuration("MATRIX_SYNC_TIMEOUT", 90*time.Second),
 		},
 		Bot: Bot{
-			CommandPrefixes: envList("BOT_COMMAND_PREFIXES"),
-			OwnerMXIDs:      envList("OWNER_MXIDS"),
+			CommandPrefixes:      envList("BOT_COMMAND_PREFIXES"),
+			OwnerMXIDs:           envList("OWNER_MXIDS"),
+			RequireAdminInvites:  envBool("MATRIX_REQUIRE_ADMIN_INVITES", true),
+			AllowRemoteInvites:   envBool("MATRIX_ALLOW_REMOTE_INVITES", false),
+			MaxPendingInvites:    envInt("MATRIX_MAX_PENDING_INVITES", 25),
+			CommandUserPerMinute: envInt("BOT_COMMAND_USER_PER_MINUTE", 30),
+			CommandRoomPerMinute: envInt("BOT_COMMAND_ROOM_PER_MINUTE", 60),
+		},
+		Directory: Directory{
+			Enabled:         envBool("DIRECTORY_ENABLED", true),
+			IncludeRemote:   envBool("DIRECTORY_INCLUDE_REMOTE", false),
+			RequireJoined:   envBool("DIRECTORY_REQUIRE_JOINED", false),
+			ShowMemberNames: envBool("DIRECTORY_SHOW_MEMBER_NAMES", false),
+			RefreshSeconds:  envInt("DIRECTORY_REFRESH_SECONDS", 120),
+			StaleSeconds:    envInt("DIRECTORY_STALE_SECONDS", 600),
+			MaxEntries:      envInt("DIRECTORY_MAX_ENTRIES", 500),
 		},
 	}
 
@@ -189,6 +220,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.Bot.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Directory.validate(); err != nil {
 		return nil, err
 	}
 	if err := cfg.Matrix.validateShape(); err != nil {
@@ -267,6 +301,25 @@ func (b *Bot) validate() error {
 		if err := validateMXID(mxid); err != nil {
 			return fmt.Errorf("OWNER_MXIDS: %w", err)
 		}
+	}
+	if b.MaxPendingInvites < 1 || b.MaxPendingInvites > 1000 {
+		return errors.New("MATRIX_MAX_PENDING_INVITES must be between 1 and 1000")
+	}
+	if b.CommandUserPerMinute < 1 || b.CommandRoomPerMinute < 1 {
+		return errors.New("command rate limits must be positive")
+	}
+	return nil
+}
+
+func (d *Directory) validate() error {
+	if d.RefreshSeconds < 10 || d.RefreshSeconds > 86400 {
+		return errors.New("DIRECTORY_REFRESH_SECONDS must be between 10 and 86400")
+	}
+	if d.StaleSeconds < d.RefreshSeconds {
+		return errors.New("DIRECTORY_STALE_SECONDS must be >= DIRECTORY_REFRESH_SECONDS")
+	}
+	if d.MaxEntries < 1 || d.MaxEntries > 10000 {
+		return errors.New("DIRECTORY_MAX_ENTRIES must be between 1 and 10000")
 	}
 	return nil
 }

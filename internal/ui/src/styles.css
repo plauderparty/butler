@@ -1,0 +1,96 @@
+@import 'tailwindcss';
+@plugin "@tailwindcss/typography";
+
+@import './fonts.css';
+@import './shared/fontawesome.css';
+@import './shared/pagination.css';
+@import './shared/miscellaneous.css';
+
+@source "../templates";
+@source "../../../plugins";
+
+@custom-variant short-landscape (@media (orientation: landscape) and (max-height: 500px));
+
+@layer base {
+  html {
+    color-scheme: only light;
+    background-color: #FDFEFC;
+    font-family: 'Poppins', system-ui, sans-serif;
+  }
+}
+
+@view-transition {
+  navigation: auto;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0s;
+}
+
+@theme {
+  --color-primary: #4A9B32;
+  --color-primary-dark: #3D8229;
+  --color-primary-light: #E8F4E4;
+  --color-background: #FDFEFC;
+  --color-surface: #F5F9F3;
+  --color-foreground: #1A2E18;
+  --color-body: #4A5C47;
+  --color-muted: #6B7B68;
+  --color-border: #D4E3CF;
+  --color-accent-teal: #2E8B7A;
+  --color-accent-amber: #C9932E;
+  --color-accent-sky: #3A8FA8;
+  --color-accent-sage: #5C8F65;
+}
+
+@utility text-fluid-hero {
+  font-size: clamp(1.875rem, 1.4rem + 2vw, 3rem);
+}
+
+@utility text-fluid-section {
+  font-size: clamp(1.5rem, 1.25rem + 1.2vw, 2.25rem);
+}
+
+@utility text-fluid-page {
+  font-size: clamp(1.5rem, 1.35rem + 0.8vw, 1.875rem);
+}
+
+.container {
+  width: 100%;
+  max-width: 90rem;
+  margin-inline: auto;
+}
+
+body {
+  @apply bg-background text-body antialiased;
+}
+
+.prose {
+  --tw-prose-body: var(--color-body);
+  --tw-prose-headings: var(--color-foreground);
+  --tw-prose-links: var(--color-primary);
+  --tw-prose-bold: var(--color-foreground);
+  --tw-prose-quotes: var(--color-body);
+  --tw-prose-quote-borders: var(--color-border);
+}
+
+.channel-row {
+  @apply flex items-center justify-between gap-4 rounded-xl border border-border bg-white px-4 py-3 transition-colors;
+}
+
+.channel-row:hover {
+  @apply border-primary-light bg-primary-light/40;
+}
+
+.status-dot {
+  @apply inline-block size-2.5 rounded-full;
+}
+
+.status-dot-ok {
+  @apply bg-primary;
+}
+
+.status-dot-warn {
+  @apply bg-accent-amber;
+}

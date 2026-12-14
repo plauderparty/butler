@@ -1,0 +1,77 @@
+{{define "room"}}
+<section class="border-b border-border bg-surface/60">
+  <div class="container mx-auto px-4 py-6 md:px-6 lg:px-8">
+    <nav class="text-sm text-muted" aria-label="Breadcrumb">
+      <a class="hover:text-primary" href="/">Status</a>
+      <span class="mx-2 text-border">/</span>
+      <a class="hover:text-primary" href="/#communities">Communities</a>
+      {{ if .Parent }}
+        <span class="mx-2 text-border">/</span>
+        <a class="hover:text-primary" href="/c/{{ .Parent.Slug }}">{{ .Parent.Name }}</a>
+      {{ end }}
+      <span class="mx-2 text-border">/</span>
+      <span class="text-foreground">{{ .Room.Name }}</span>
+    </nav>
+    <div class="mt-5 flex flex-col gap-5 md:flex-row md:items-start md:justify-between">
+      <div class="flex items-start gap-4">
+        {{ if .Room.AvatarURL }}
+          <img class="size-16 rounded-2xl object-cover md:size-20" src="{{ .Room.AvatarURL }}" alt="" width="80" height="80" />
+        {{ else }}
+          <span class="flex size-16 shrink-0 items-center justify-center rounded-2xl bg-primary-light text-primary md:size-20"><i class="{{ .Room.IconClass }} text-2xl" aria-hidden="true"></i></span>
+        {{ end }}
+        <div class="min-w-0">
+          <h1 class="text-fluid-page font-bold text-foreground">{{ .Room.Name }}</h1>
+          <p class="mt-2 max-w-3xl text-body">{{ if .Room.Topic }}{{ .Room.Topic }}{{ else }}A public Matrix room.{{ end }}</p>
+          <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span class="rounded-full border border-border bg-white px-3 py-1">{{ .Room.KindLabel }}</span>
+            <span class="rounded-full border border-border bg-white px-3 py-1"><i class="fa-solid fa-user mr-1.5 text-primary" aria-hidden="true"></i>{{ .Room.MemberCount }} members</span>
+            {{ if .Room.Alias }}<span class="rounded-full border border-border bg-white px-3 py-1">{{ .Room.Alias }}</span>{{ end }}
+          </div>
+        </div>
+      </div>
+      <a class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-primary-dark" href="{{ .Room.MatrixURL }}" rel="noopener">
+        Open in Matrix
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      </a>
+    </div>
+  </div>
+</section>
+
+<div class="container mx-auto grid grid-cols-1 gap-8 px-4 py-10 md:px-6 lg:grid-cols-12 lg:px-8 lg:py-14">
+  <section class="lg:col-span-8">
+    <div class="rounded-2xl border border-border bg-white p-6">
+      <h2 class="text-lg font-semibold text-foreground">Join this room</h2>
+      <p class="mt-2 text-sm text-body">This room is publicly listed and can be joined from any Matrix client. The link below opens it through matrix.to.</p>
+      <a class="mt-4 inline-flex items-center gap-2 rounded-lg border border-primary px-4 py-2 text-sm font-semibold text-primary hover:bg-primary-light" href="{{ .Room.MatrixURL }}" rel="noopener">
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+        Open room
+      </a>
+    </div>
+    {{ if .Room.ShowMembers }}
+      <div class="mt-5 rounded-2xl border border-border bg-white p-6">
+        <h2 class="text-lg font-semibold text-foreground">Members</h2>
+        {{ if .Members }}
+          <ul class="mt-4 grid grid-cols-1 gap-2 text-sm text-body sm:grid-cols-2">
+            {{ range .Members }}<li class="flex items-center gap-2"><span class="flex size-7 items-center justify-center rounded-full bg-surface text-[11px] font-bold text-primary">{{ initial . }}</span>{{ . }}</li>{{ end }}
+          </ul>
+        {{ else }}
+          <p class="mt-2 text-sm text-muted">Member names are not available for this room.</p>
+        {{ end }}
+      </div>
+    {{ end }}
+  </section>
+  <aside class="space-y-5 lg:col-span-4">
+    <div class="rounded-2xl border border-border bg-white p-5">
+      <h2 class="text-sm font-semibold uppercase tracking-wide text-foreground">Visibility</h2>
+      <p class="mt-3 text-sm text-body">Butler shows this room only because it is published in the Matrix directory and its join rule is public.</p>
+      <p class="mt-3 text-xs text-muted">Member names are hidden unless a room admin enables them.</p>
+    </div>
+    {{ if .Parent }}
+      <a class="flex items-center justify-between rounded-2xl border border-border bg-surface p-5 text-sm font-medium text-body hover:border-primary/40 hover:text-primary" href="/c/{{ .Parent.Slug }}">
+        <span>Back to {{ .Parent.Name }}</span>
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      </a>
+    {{ end }}
+  </aside>
+</div>
+{{end}}

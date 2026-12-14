@@ -23,7 +23,7 @@ import (
 
 // SpecProvider supplies tool authorisation data.
 type SpecProvider interface {
-	ToolSpec(key string) (perms.ToolSpec, error)
+	ToolSpecFor(key string, req perms.Request) (perms.ToolSpec, error)
 }
 
 // Runner executes due jobs.
@@ -108,23 +108,24 @@ func (r *Runner) execute(ctx context.Context, rec *core.Record, now time.Time) {
 	}
 
 	if denyReason == "" && r.specs != nil {
-		spec, err := r.specs.ToolSpec(toolKey)
+		env := r.bot.ContextForRoom(id.UserID(creator), roomID)
+		req := perms.Request{
+			Actor:       creator,
+			RoomID:      string(roomID),
+			Spaces:      spacesToStrings(env.Spaces),
+			RoomType:    env.Kind,
+			IsDM:        env.IsDM,
+			IsCall:      env.IsCall,
+			ActorPL:     env.ActorPL,
+			ActorJoined: memberIsJoined(r.bot, roomID, creator),
+			BotPL:       env.BotPL,
+			Encrypted:   env.Encrypted,
+		}
+		spec, err := r.specs.ToolSpecFor(toolKey, req)
 		if err != nil {
 			denyReason = "tool permission data is unavailable"
 		} else {
-			env := r.bot.ContextForRoom(id.UserID(creator), roomID)
-			decision := r.resolver.Resolve(ctx, perms.Request{
-				Actor:       creator,
-				RoomID:      string(roomID),
-				Spaces:      spacesToStrings(env.Spaces),
-				RoomType:    env.Kind,
-				IsDM:        env.IsDM,
-				IsCall:      env.IsCall,
-				ActorPL:     env.ActorPL,
-				ActorJoined: memberIsJoined(r.bot, roomID, creator),
-				BotPL:       env.BotPL,
-				Encrypted:   env.Encrypted,
-			}, spec)
+			decision := r.resolver.Resolve(ctx, req, spec)
 			if !decision.Allowed {
 				denyReason = decision.Reason
 			}

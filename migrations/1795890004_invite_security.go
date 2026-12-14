@@ -39,6 +39,7 @@ func upInviteSecurity(app core.App) error {
 		boolean(pb.FieldInviterIsAdmin),
 		text(pb.FieldInviterAuthority, false),
 		boolean(pb.FieldRoomPLKnown),
+		text(pb.FieldInvitePlugin, false),
 	}
 	for _, field := range inviteFields {
 		if err := addField(app, pb.CollectionInvites, field); err != nil {
@@ -95,6 +96,7 @@ func downInviteSecurity(app core.App) error {
 		pb.FieldInviterIsAdmin,
 		pb.FieldInviterAuthority,
 		pb.FieldRoomPLKnown,
+		pb.FieldInvitePlugin,
 	} {
 		if err := removeField(app, pb.CollectionInvites, field); err != nil {
 			return err

@@ -29,6 +29,7 @@ func newMeta(key, name, description, category string, cmds ...Command) Meta {
 		Name:            name,
 		Description:     description,
 		Category:        category,
+		Builtin:         true,
 		DMAllowed:       true,
 		RoomAllowed:     true,
 		SpaceAllowed:    false,
@@ -62,6 +63,7 @@ func Builtins() []Tool {
 		newRemindTool(),
 		newScheduleTool(),
 		newAuditTool(),
+		newDirectoryTool(),
 	}
 }
 
@@ -295,6 +297,9 @@ func (t *configTool) Execute(ctx context.Context, inv *Invocation) (*Result, err
 	s := inv.Bot.Settings()
 	if err := applySetting(&s, key, value); err != nil {
 		return nil, err
+	}
+	if err := s.Validate(); err != nil {
+		return nil, UsageError("invalid setting: %v", err)
 	}
 	if err := pb.SaveSettings(inv.Bot.App(), inv.Bot.Config(), s); err != nil {
 		return nil, err

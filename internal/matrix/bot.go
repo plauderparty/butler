@@ -22,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 )
@@ -73,6 +74,9 @@ type Bot struct {
 	onRoomUpgrade func()
 
 	sink Sink
+	bus  *events.Bus
+
+	inviteClaimer func(id.RoomID, string, event.JoinRule, id.UserID) (string, bool)
 
 	outbox *Outbox
 	joins  *JoinQueue
@@ -136,6 +140,22 @@ func (b *Bot) SetRoomUpgradeHook(fn func()) { b.onRoomUpgrade = fn }
 
 // SetSink wires the command dispatcher.
 func (b *Bot) SetSink(s Sink) { b.sink = s }
+
+// SetEventBus wires the internal plugin event bus.
+func (b *Bot) SetEventBus(bus *events.Bus) { b.bus = bus }
+
+// SetInviteClaimer wires plugin/core invite ownership. An invite that is not
+// claimed falls back to manual approval and is never auto-joined.
+func (b *Bot) SetInviteClaimer(fn func(id.RoomID, string, event.JoinRule, id.UserID) (string, bool)) {
+	b.inviteClaimer = fn
+}
+
+// Publish sends an internal event if a bus is configured.
+func (b *Bot) Publish(ctx context.Context, evt events.Event) {
+	if b.bus != nil {
+		b.bus.Publish(ctx, evt)
+	}
+}
 
 // Client exposes the underlying client for tools that need raw API access.
 func (b *Bot) Client() *mautrix.Client { return b.cli }

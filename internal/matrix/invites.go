@@ -114,6 +114,19 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 			reason = "inviter authority is unknown; manual approval required"
 		}
 	}
+
+	// An invite is only actionable when an enabled plugin (or the core public
+	// directory) claims that kind of room. This prevents a room admin from
+	// silently pulling the bot into an unrelated feature.
+	if mode != config.InviteDeny && details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && b.inviteClaimer != nil {
+		claimedBy, claimed := b.inviteClaimer(evt.RoomID, details.Kind, details.JoinRule, evt.Sender)
+		if !claimed {
+			mode = config.InviteManual
+			reason = "no enabled plugin claims this room"
+		} else if rec != nil {
+			rec.Set(pb.FieldInvitePlugin, claimedBy)
+		}
+	}
 	if reason != "" && rec != nil {
 		rec.Set(pb.FieldError, reason)
 		_ = b.app.Save(rec)
@@ -287,6 +300,7 @@ func (b *Bot) upsertInvite(evt *event.Event, details inviteDetails, authority in
 		rec.Set(pb.FieldDecidedAt, time.Time{})
 		rec.Set(pb.FieldHandledAt, time.Time{})
 		rec.Set(pb.FieldError, "")
+		rec.Set(pb.FieldInvitePlugin, "")
 		rec.Set(pb.FieldAttempts, 1)
 	} else {
 		rec.Set(pb.FieldAttempts, rec.GetInt(pb.FieldAttempts)+1)
@@ -334,13 +348,21 @@ func (b *Bot) rejectInvite(ctx context.Context, rec *core.Record, roomID id.Room
 }
 
 func (b *Bot) notifyInvite(ctx context.Context, evt *event.Event, details inviteDetails, rec *core.Record) {
+	authority := "unknown"
+	level := 0
+	if rec != nil {
+		authority = rec.GetString(pb.FieldInviterAuthority)
+		level = rec.GetInt(pb.FieldInviterPL)
+	}
 	text := fmt.Sprintf(
-		"Invite pending approval\nRoom: %s\nID: %s\nInviter: %s\nKind: %s\nJoin rule: %s\n\nApprove with: !invite accept %s\nDeny with: !invite deny %s",
+		"Invite pending approval\nRoom: %s\nID: %s\nInviter: %s\nKind: %s\nJoin rule: %s\nInviter authority: %s (PL %d)\n\nApprove with: !invite accept %s\nDeny with: !invite deny %s",
 		displayRoom(details.Name, details.Alias, evt.RoomID),
 		evt.RoomID,
 		evt.Sender,
 		details.Kind,
 		displayJoinRule(details.JoinRule),
+		authority,
+		level,
 		evt.RoomID,
 		evt.RoomID,
 	)

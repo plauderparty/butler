@@ -1,0 +1,84 @@
+{{define "community"}}
+<section class="border-b border-border bg-surface/60">
+  <div class="container mx-auto px-4 py-6 md:px-6 lg:px-8">
+    <nav class="text-sm text-muted" aria-label="Breadcrumb">
+      <a class="hover:text-primary" href="/">Status</a>
+      <span class="mx-2 text-border">/</span>
+      <a class="hover:text-primary" href="/#communities">Communities</a>
+      <span class="mx-2 text-border">/</span>
+      <span class="text-foreground">{{ .Space.Name }}</span>
+    </nav>
+    <div class="mt-5 flex flex-col gap-5 md:flex-row md:items-start md:justify-between">
+      <div class="flex items-start gap-4">
+        {{ if .Space.AvatarURL }}
+          <img class="size-16 rounded-2xl object-cover md:size-20" src="{{ .Space.AvatarURL }}" alt="" width="80" height="80" />
+        {{ else }}
+          <span class="flex size-16 shrink-0 items-center justify-center rounded-2xl bg-primary-light text-2xl font-bold text-primary md:size-20">{{ .Space.Initial }}</span>
+        {{ end }}
+        <div class="min-w-0">
+          <h1 class="text-fluid-page font-bold text-foreground">{{ .Space.Name }}</h1>
+          <p class="mt-2 max-w-3xl text-body">{{ if .Space.Topic }}{{ .Space.Topic }}{{ else }}A public Matrix community.{{ end }}</p>
+          <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span class="rounded-full border border-border bg-white px-3 py-1"><i class="fa-solid fa-comments mr-1.5 text-primary" aria-hidden="true"></i>{{ .Space.ChannelCount }} public channels</span>
+            <span class="rounded-full border border-border bg-white px-3 py-1"><i class="fa-solid fa-user mr-1.5 text-primary" aria-hidden="true"></i>{{ .Space.MemberCount }} members</span>
+            <span class="rounded-full border border-border bg-white px-3 py-1">Public space</span>
+          </div>
+        </div>
+      </div>
+      <a class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-primary-dark" href="{{ .Space.MatrixURL }}" rel="noopener">
+        Open in Matrix
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      </a>
+    </div>
+  </div>
+</section>
+
+<div class="container mx-auto grid grid-cols-1 gap-8 px-4 py-10 md:px-6 lg:grid-cols-12 lg:px-8 lg:py-14">
+  <section class="lg:col-span-8">
+    <h2 class="text-fluid-section font-bold text-foreground">Channels</h2>
+    <p class="mt-2 text-sm text-body">Only channels that are publicly listed and joinable are shown.</p>
+    <div class="mt-6 space-y-2">
+      {{ range .Space.Children }}
+        {{ if .Listed }}
+          <a class="channel-row" href="/r/{{ .Slug }}">
+            <span class="flex min-w-0 items-center gap-3">
+              <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-primary"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+              <span class="min-w-0">
+                <span class="block truncate font-medium text-foreground">{{ .Name }}</span>
+                <span class="block truncate text-xs text-muted">{{ .KindLabel }} · {{ .MemberCount }} members{{ if .Alias }} · {{ .Alias }}{{ end }}</span>
+              </span>
+            </span>
+            <i class="fa-solid fa-arrow-right text-primary" aria-hidden="true"></i>
+          </a>
+        {{ end }}
+      {{ end }}
+    </div>
+    {{ if eq .Space.ChannelCount 0 }}
+      <div class="mt-6 rounded-xl border border-border bg-surface p-5 text-sm text-body">No public channels are currently attached to this community. Private and unlisted rooms stay hidden.</div>
+    {{ end }}
+  </section>
+
+  <aside class="space-y-5 lg:col-span-4">
+    <div class="rounded-2xl border border-border bg-white p-5">
+      <h2 class="text-sm font-semibold uppercase tracking-wide text-foreground">About this community</h2>
+      <p class="mt-3 text-sm text-body">This page is generated from the homeserver's public room directory. The space admin can hide it at any time.</p>
+      {{ if .Space.ShowMembers }}
+        <h3 class="mt-5 text-sm font-semibold text-foreground">Members</h3>
+        {{ if .Members }}
+          <ul class="mt-3 space-y-2 text-sm text-body">
+            {{ range .Members }}<li class="flex items-center gap-2"><span class="flex size-6 items-center justify-center rounded-full bg-surface text-[10px] font-bold text-primary">{{ initial . }}</span>{{ . }}</li>{{ end }}
+          </ul>
+        {{ else }}
+          <p class="mt-2 text-sm text-muted">Member names are not available for this space.</p>
+        {{ end }}
+      {{ else }}
+        <p class="mt-4 text-xs text-muted">Member names are hidden unless a space admin explicitly enables them.</p>
+      {{ end }}
+    </div>
+    <a class="flex items-center justify-between rounded-2xl border border-border bg-surface p-5 text-sm font-medium text-body hover:border-primary/40 hover:text-primary" href="/#communities">
+      <span>Back to all communities</span>
+      <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+    </a>
+  </aside>
+</div>
+{{end}}

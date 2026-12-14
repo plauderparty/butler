@@ -12,18 +12,22 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/directory"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/perms"
+	"github.com/plauderparty/butler/internal/plugin"
 	"github.com/plauderparty/butler/internal/tools"
 )
 
 // Deps are the runtime dependencies of the API.
 type Deps struct {
-	Bot      *matrix.Bot
-	Registry *tools.Registry
-	Resolver *perms.Resolver
-	Version  string
+	Bot       *matrix.Bot
+	Registry  *tools.Registry
+	Resolver  *perms.Resolver
+	Directory *directory.Service
+	Plugins   *plugin.Registry
+	Version   string
 }
 
 type healthResponse struct {
@@ -65,6 +69,12 @@ func Register(e *core.ServeEvent, deps Deps) {
 			},
 			"tools": deps.Registry.Keys(),
 		}
+		if deps.Directory != nil {
+			payload["directory"] = deps.Directory.Status()
+		}
+		if deps.Plugins != nil {
+			payload["plugins"] = deps.Plugins.List()
+		}
 		return re.JSON(http.StatusOK, payload)
 	}).Bind(apis.RequireSuperuserAuth())
 
@@ -84,10 +94,6 @@ func Register(e *core.ServeEvent, deps Deps) {
 		if body.Actor == "" || body.Tool == "" {
 			return apis.NewBadRequestError("actor and tool are required", nil)
 		}
-		spec, err := deps.Registry.ToolSpec(body.Tool)
-		if err != nil {
-			return apis.NewBadRequestError("unknown tool", err)
-		}
 		env := deps.Bot.ContextForRoom(id.UserID(body.Actor), id.RoomID(body.RoomID))
 		if body.RoomType != "" {
 			env.Kind = body.RoomType
@@ -105,7 +111,7 @@ func Register(e *core.ServeEvent, deps Deps) {
 		for _, s := range env.Spaces {
 			spaces = append(spaces, string(s))
 		}
-		decision := deps.Resolver.Resolve(re.Request.Context(), perms.Request{
+		req := perms.Request{
 			Actor:       body.Actor,
 			RoomID:      body.RoomID,
 			Spaces:      spaces,
@@ -116,7 +122,12 @@ func Register(e *core.ServeEvent, deps Deps) {
 			ActorPL:     env.ActorPL,
 			ActorJoined: true,
 			BotPL:       env.BotPL,
-		}, spec)
+		}
+		spec, err := deps.Registry.ToolSpecFor(body.Tool, req)
+		if err != nil {
+			return apis.NewBadRequestError("unknown tool", err)
+		}
+		decision := deps.Resolver.Resolve(re.Request.Context(), req, spec)
 		return re.JSON(http.StatusOK, decision)
 	}).Bind(apis.RequireSuperuserAuth())
 
