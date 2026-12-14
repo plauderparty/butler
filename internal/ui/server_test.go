@@ -29,7 +29,7 @@ func TestRendersPageWithLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := pageData{Title: "Test · Butler", Description: "Test", Version: "test"}
+	data := pageData{Title: "Test · Butler", Description: "Test", Status: Status{Version: "test"}}
 	body, err := server.render(data, "notfound")
 	if err != nil {
 		t.Fatalf("render: %v", err)

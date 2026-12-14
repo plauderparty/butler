@@ -352,7 +352,7 @@ func (s *Service) Members(roomID id.RoomID, limit int) []string {
 	}
 	records, err := s.app.FindRecordsByFilter(pb.CollectionRoomMembers,
 		"room_id = {:room} && membership = {:joined}", "display_name", limit, 0,
-		map[string]any{"room": string(roomID), "joined": "join"})
+		map[string]any{"room": string(roomID), "joined": string(event.MembershipJoin)})
 	if err != nil {
 		return nil
 	}
@@ -963,14 +963,7 @@ func (e *Entry) ChannelCount() int {
 }
 
 func sameServer(roomID id.RoomID, userID id.UserID) bool {
-	return serverOf(string(roomID)) == serverOf(string(userID))
-}
-
-func serverOf(raw string) string {
-	if idx := strings.LastIndex(raw, ":"); idx >= 0 {
-		return raw[idx+1:]
-	}
-	return ""
+	return matrix.ServerName(roomID) == matrix.ServerName(userID)
 }
 
 func firstNonEmpty(values ...string) string {

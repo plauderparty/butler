@@ -47,6 +47,7 @@ type Event struct {
 	IsThread  bool
 	Encrypted bool
 	Command   string
+	Plugin    string
 	Content   json.RawMessage
 }
 

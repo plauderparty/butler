@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -49,9 +50,10 @@ type App struct {
 	plugins   *plugin.Registry
 	web       *ui.Server
 
-	ctx     context.Context
-	cancel  context.CancelFunc
-	started bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	started      bool
+	shutdownOnce sync.Once
 }
 
 // New assembles the app without connecting to Matrix.
@@ -104,23 +106,7 @@ func (a *App) bindHooks() {
 	// swap; the process restarts after a restore.
 	a.PB.OnBackupRestore().Bind(&hook.Handler[*core.BackupEvent]{
 		Func: func(e *core.BackupEvent) error {
-			if a.cancel != nil {
-				a.cancel()
-			}
-			if a.plugins != nil {
-				a.plugins.StopAll(context.Background())
-			}
-			if a.bot != nil {
-				a.bot.Stop()
-			}
-			if a.bus != nil {
-				a.bus.Stop()
-			}
-			if a.mdb != nil {
-				if err := a.mdb.Close(); err != nil {
-					a.log.Warn().Err(err).Msg("closing mautrix database before restore")
-				}
-			}
+			a.shutdown()
 			if err := e.Next(); err != nil {
 				// PocketBase reverts a failed restore but only restarts on
 				// success, which would leave a stopped bot behind. Restart the
@@ -247,23 +233,25 @@ func (a *App) start(pbApp core.App) error {
 }
 
 func (a *App) shutdown() {
-	if a.cancel != nil {
-		a.cancel()
-	}
-	if a.plugins != nil {
-		a.plugins.StopAll(context.Background())
-	}
-	if a.bot != nil {
-		a.bot.Stop()
-	}
-	if a.bus != nil {
-		a.bus.Stop()
-	}
-	if a.mdb != nil {
-		if err := a.mdb.Close(); err != nil {
-			a.log.Warn().Err(err).Msg("closing database")
+	a.shutdownOnce.Do(func() {
+		if a.cancel != nil {
+			a.cancel()
 		}
-	}
+		if a.plugins != nil {
+			a.plugins.StopAll(context.Background())
+		}
+		if a.bot != nil {
+			a.bot.Stop()
+		}
+		if a.bus != nil {
+			a.bus.Stop()
+		}
+		if a.mdb != nil {
+			if err := a.mdb.Close(); err != nil {
+				a.log.Warn().Err(err).Msg("closing database")
+			}
+		}
+	})
 }
 
 // onRecordChange keeps in-memory state in sync with admin UI edits.
@@ -304,8 +292,8 @@ func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
 		}
 		if a.bus != nil {
 			a.bus.Publish(context.Background(), events.Event{
-				Kind:    events.KindPluginConfig,
-				Command: e.Record.GetString(pb.FieldPluginKey),
+				Kind:   events.KindPluginConfig,
+				Plugin: e.Record.GetString(pb.FieldPluginKey),
 			})
 		}
 		if a.web != nil {

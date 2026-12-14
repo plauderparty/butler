@@ -17,18 +17,14 @@ import (
 
 // Status is the public, redacted Butler status.
 type Status struct {
-	Name             string
-	AvatarURL        string
 	Version          string
 	Online           bool
 	Uptime           string
 	SyncAge          string
 	Crypto           bool
 	Communities      int
-	Channels         int
 	DirectoryEnabled bool
 	DirectoryOK      bool
-	DirectoryError   string
 	DirectoryUpdated string
 }
 

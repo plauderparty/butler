@@ -31,6 +31,33 @@ type scope struct {
 	Enabled bool
 }
 
+// matches is the single scope predicate used for events and invite claims.
+func (s scope) matches(roomID id.RoomID, spaces []id.RoomID, actor id.UserID, isDM bool) bool {
+	if !s.Enabled {
+		return false
+	}
+	switch s.Type {
+	case pb.ScopeGlobal:
+		return true
+	case pb.ScopeSpace:
+		if s.ID == string(roomID) {
+			return true
+		}
+		for _, space := range spaces {
+			if s.ID == string(space) {
+				return true
+			}
+		}
+	case pb.ScopeRoom:
+		return s.ID == string(roomID)
+	case pb.ScopeUser:
+		return s.ID == string(actor)
+	case "dm":
+		return isDM
+	}
+	return false
+}
+
 // Registry owns compiled-in plugins and their database enable/scope state.
 type Registry struct {
 	bot      *matrix.Bot
@@ -133,13 +160,7 @@ func (r *Registry) Sync() error {
 		}
 	}
 
-	r.parallelMu.Lock()
-	r.records = existing
-	for key, rec := range existing {
-		r.enabled[key] = rec.GetBool(pb.FieldEnabled)
-	}
-	r.parallelMu.Unlock()
-	return r.reloadScopes()
+	return r.Reload()
 }
 
 // RegisterAll calls Register on every known plugin. Disabled plugins still
@@ -274,33 +295,8 @@ func (r *Registry) Allowed(sub events.Subscription, evt events.Event) bool {
 		return true
 	}
 	for _, s := range list {
-		if !s.Enabled {
-			continue
-		}
-		switch s.Type {
-		case pb.ScopeGlobal:
+		if s.matches(evt.RoomID, evt.SpaceIDs, evt.Actor, evt.IsDM) {
 			return true
-		case pb.ScopeSpace:
-			if s.ID == string(evt.RoomID) {
-				return true
-			}
-			for _, space := range evt.SpaceIDs {
-				if s.ID == string(space) {
-					return true
-				}
-			}
-		case pb.ScopeRoom:
-			if s.ID == string(evt.RoomID) {
-				return true
-			}
-		case pb.ScopeUser:
-			if s.ID == string(evt.Actor) {
-				return true
-			}
-		case "dm":
-			if evt.IsDM {
-				return true
-			}
 		}
 	}
 	return false
@@ -356,20 +352,8 @@ func (r *Registry) scopeAllowsInvite(key string, roomID id.RoomID, sender id.Use
 		return true
 	}
 	for _, s := range list {
-		if !s.Enabled {
-			continue
-		}
-		switch s.Type {
-		case pb.ScopeGlobal:
+		if s.matches(roomID, nil, sender, false) {
 			return true
-		case pb.ScopeRoom, pb.ScopeSpace:
-			if s.ID == string(roomID) {
-				return true
-			}
-		case pb.ScopeUser:
-			if s.ID == string(sender) {
-				return true
-			}
 		}
 	}
 	return false

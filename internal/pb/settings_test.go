@@ -9,16 +9,7 @@ import (
 )
 
 func TestDefaultSettingsValidate(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Bot.CommandUserPerMinute = 30
-	cfg.Bot.CommandRoomPerMinute = 60
-	cfg.Bot.MaxPendingInvites = 25
-	cfg.Bot.RequireAdminInvites = true
-	cfg.Directory.Enabled = true
-	cfg.Directory.RefreshSeconds = 120
-	cfg.Directory.StaleSeconds = 600
-	cfg.Directory.MaxEntries = 500
-	s := DefaultSettings(cfg)
+	s := DefaultSettings(config.Defaults())
 	if err := s.Validate(); err != nil {
 		t.Fatalf("defaults are invalid: %v", err)
 	}

@@ -138,22 +138,16 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mdb.Close() })
 
-	cfg := &config.Config{
-		Matrix: config.Matrix{
-			HomeserverURL:     server.URL,
-			UserID:            "@butler:test",
-			AccessToken:       "token",
-			DeviceID:          "BUTLER",
-			DeviceName:        "Butler",
-			Presence:          config.PresenceOnline,
-			ProfileSyncMode:   config.ProfileSyncOff,
-			E2EE:              false,
-			RequireE2EE:       false,
-			SpaceMaxDepth:     4,
-			JoinRatePerSecond: 10,
-			SyncTimeout:       5 * time.Second,
-		},
-	}
+	cfg := config.Defaults()
+	cfg.Matrix.HomeserverURL = server.URL
+	cfg.Matrix.UserID = "@butler:test"
+	cfg.Matrix.AccessToken = "token"
+	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
+	cfg.Matrix.E2EE = false
+	cfg.Matrix.RequireE2EE = false
+	cfg.Matrix.SpaceMaxDepth = 4
+	cfg.Matrix.JoinRatePerSecond = 10
+	cfg.Matrix.SyncTimeout = 5 * time.Second
 	bot, err := New(cfg, app, mdb, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new bot: %v", err)

@@ -47,6 +47,7 @@ type Server struct {
 	version string
 	log     zerolog.Logger
 	tmpl    *template.Template
+	assets  fs.FS
 
 	mu    sync.Mutex
 	cache map[string]cachedPage
@@ -54,13 +55,14 @@ type Server struct {
 
 // NewServer parses templates and creates the public server.
 func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version string, log zerolog.Logger) (*Server, error) {
-	funcs := template.FuncMap{
-		"initial":    initial,
-		"humanCount": humanCount,
-	}
+	funcs := template.FuncMap{"initial": initial}
 	tmpl, err := template.New("base").Funcs(funcs).ParseFS(embedded, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse public templates: %w", err)
+	}
+	assets, err := fs.Sub(embedded, "assets")
+	if err != nil {
+		return nil, fmt.Errorf("public assets: %w", err)
 	}
 	return &Server{
 		bot:     bot,
@@ -69,6 +71,7 @@ func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version
 		version: version,
 		log:     log.With().Str("component", "ui").Logger(),
 		tmpl:    tmpl,
+		assets:  assets,
 		cache:   make(map[string]cachedPage),
 	}, nil
 }
@@ -98,7 +101,6 @@ type navPage struct {
 type pageData struct {
 	Title       string
 	Description string
-	Version     string
 	Content     template.HTML
 	Status      Status
 	NavPages    []navPage
@@ -110,14 +112,12 @@ type pageData struct {
 	Members     []string
 	Notice      string
 
-	PluginTitle       string
-	PluginDescription string
-	PluginContent     template.HTML
+	PluginTitle   string
+	PluginContent template.HTML
 }
 
 func (s *Server) handleHome(re *core.RequestEvent) error {
-	data, status := s.homeData()
-	return s.writePage(re, "home", data, status, pageCacheTTL)
+	return s.writePage(re, "home", s.homeData(), http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
@@ -174,7 +174,7 @@ func (s *Server) handlePlugin(re *core.RequestEvent) error {
 		Context:   re.Request.Context(),
 		Request:   re.Request,
 		Directory: s.dir,
-		Status:    s.status(),
+		Status:    data.Status,
 	}
 	content, err := safeRender(page.Render, re.Request.Context(), pctx)
 	if err != nil {
@@ -201,11 +201,7 @@ func (s *Server) handleAsset(re *core.RequestEvent) error {
 		http.NotFound(re.Response, re.Request)
 		return nil
 	}
-	assets, err := fs.Sub(embedded, "assets")
-	if err != nil {
-		return err
-	}
-	data, err := fs.ReadFile(assets, name)
+	data, err := fs.ReadFile(s.assets, name)
 	if err != nil {
 		http.NotFound(re.Response, re.Request)
 		return nil
@@ -246,11 +242,11 @@ func (s *Server) handleRobots(re *core.RequestEvent) error {
 	return nil
 }
 
-func (s *Server) homeData() (pageData, int) {
-	data := s.pageBase()
+func (s *Server) homeData() pageData {
+	snap := s.dir.Current()
+	data := s.pageBaseWithStatus(s.statusFor(snap))
 	data.Title = "Butler · Public Matrix directory"
 	data.Description = "Public status and community directory for the Plauder.Party Matrix homeserver."
-	snap := s.dir.Current()
 	if snap.Available {
 		for _, space := range snap.Spaces {
 			if space.Listed {
@@ -263,14 +259,14 @@ func (s *Server) homeData() (pageData, int) {
 			}
 		}
 	}
-	if !snap.Available {
-		data.Notice = snap.Error
-	}
-	return data, http.StatusOK
+	return data
 }
 
 func (s *Server) pageBase() pageData {
-	status := s.status()
+	return s.pageBaseWithStatus(s.status())
+}
+
+func (s *Server) pageBaseWithStatus(status Status) pageData {
 	pages := s.pages.Pages()
 	nav := make([]navPage, 0, len(pages))
 	for _, page := range pages {
@@ -284,13 +280,16 @@ func (s *Server) pageBase() pageData {
 		nav = append(nav, navPage{Title: page.Title, URL: url})
 	}
 	return pageData{
-		Version:  s.version,
 		Status:   status,
 		NavPages: nav,
 	}
 }
 
 func (s *Server) status() Status {
+	return s.statusFor(s.dir.Current())
+}
+
+func (s *Server) statusFor(snap *directory.Snapshot) Status {
 	last := s.bot.LastSync()
 	age := time.Duration(0)
 	if !last.IsZero() {
@@ -298,9 +297,7 @@ func (s *Server) status() Status {
 	}
 	online := s.bot.AuthError() == "" &&
 		((!last.IsZero() && age < 5*time.Minute) || (last.IsZero() && time.Since(s.bot.StartedAt()) < 2*time.Minute))
-	snap := s.dir.Current()
 	status := Status{
-		Name:             "Butler",
 		Version:          s.version,
 		Online:           online,
 		Uptime:           humanDuration(time.Since(s.bot.StartedAt())),
@@ -313,12 +310,6 @@ func (s *Server) status() Status {
 		for _, space := range snap.Spaces {
 			if space.Listed {
 				status.Communities++
-				status.Channels += space.ChannelCount()
-			}
-		}
-		for _, room := range snap.Rooms {
-			if room.Listed {
-				status.Channels++
 			}
 		}
 		status.DirectoryUpdated = humanDuration(time.Since(snap.FetchedAt)) + " ago"
@@ -366,8 +357,6 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 	}
 	if ttl > 0 {
 		entry.expires = time.Now().Add(ttl)
-	}
-	if ttl > 0 {
 		s.mu.Lock()
 		s.cache[key] = entry
 		s.mu.Unlock()
@@ -420,17 +409,6 @@ func initial(value string) string {
 		return "?"
 	}
 	return strings.ToUpper(string(runes[0]))
-}
-
-func humanCount(n int) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }
 
 func humanDuration(d time.Duration) string {

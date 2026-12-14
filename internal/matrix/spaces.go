@@ -295,6 +295,9 @@ func (b *Bot) LeaveRoom(ctx context.Context, roomID id.RoomID, reason string) er
 	return nil
 }
 
+// ServerName extracts the server part from a Matrix ID-like value.
+func ServerName(idLike any) string { return serverName(idLike) }
+
 func serverName(idLike any) string {
 	var s string
 	switch v := idLike.(type) {

@@ -50,105 +50,47 @@ type Settings struct {
 	DirectoryMaxEntries      int  `json:"directory_max_entries"`
 }
 
-// DefaultSettings mirrors the documented defaults. Environment variables are
-// used when the singleton is first seeded; afterwards the admin UI is
-// authoritative so restarts never overwrite deliberate changes.
+// DefaultSettings mirrors config.Defaults() without any environment lookups.
+// Config.Load is the single source for env-derived defaults; cfg must already
+// be a resolved config (pass config.Defaults() when there is no environment).
 func DefaultSettings(cfg *config.Config) Settings {
 	if cfg == nil {
-		cfg = &config.Config{}
+		cfg = config.Defaults()
 	}
 	m := cfg.Matrix
-
-	prefixes := cfg.Bot.CommandPrefixes
-	if len(prefixes) == 0 {
-		prefixes = []string{"!", "/"}
-	}
-	inboxDays := cfg.Retention.InboxDays
-	if inboxDays <= 0 {
-		inboxDays = 14
-	}
-	auditDays := cfg.Retention.AuditDays
-	if auditDays <= 0 {
-		auditDays = 180
-	}
-	joinRate := m.JoinRatePerSecond
-	if joinRate <= 0 {
-		joinRate = 1
-	}
-	mode := func(value, fallback string) string {
-		if value == "" {
-			return fallback
-		}
-		return value
-	}
-	inviteAdmin := cfg.Bot.RequireAdminInvites
-	allowRemote := cfg.Bot.AllowRemoteInvites
-	maxPending := cfg.Bot.MaxPendingInvites
-	if maxPending <= 0 {
-		// Empty config (including migration fallback) uses safe defaults.
-		inviteAdmin = true
-		maxPending = 25
-	}
-	commandUser := cfg.Bot.CommandUserPerMinute
-	if commandUser <= 0 {
-		commandUser = 30
-	}
-	commandRoom := cfg.Bot.CommandRoomPerMinute
-	if commandRoom <= 0 {
-		commandRoom = 60
-	}
-	dirEnabled := cfg.Directory.Enabled
-	if cfg.Directory.RefreshSeconds == 0 {
-		dirEnabled = true
-	}
-	dirIncludeRemote := cfg.Directory.IncludeRemote
-	dirRequireJoined := cfg.Directory.RequireJoined
-	dirShowMembers := cfg.Directory.ShowMemberNames
-	dirRefresh := cfg.Directory.RefreshSeconds
-	if dirRefresh <= 0 {
-		dirRefresh = 120
-	}
-	dirStale := cfg.Directory.StaleSeconds
-	if dirStale < dirRefresh {
-		dirStale = 600
-	}
-	dirMax := cfg.Directory.MaxEntries
-	if dirMax <= 0 {
-		dirMax = 500
-	}
 	return Settings{
-		CommandPrefixes:     prefixes,
+		CommandPrefixes:     append([]string(nil), cfg.Bot.CommandPrefixes...),
 		DMPolicy:            "allow",
-		InviteSpaceMode:     mode(m.Invite.Space, "manual"),
-		InviteRoomMode:      mode(m.Invite.Room, "allowlist"),
-		InviteDMMode:        mode(m.Invite.DM, "allowlist"),
-		InviteCallMode:      mode(m.Invite.Call, "allowlist"),
-		AutoJoinAllowlist:   m.Allowlist,
-		AutoJoinDenylist:    m.Denylist,
+		InviteSpaceMode:     m.Invite.Space,
+		InviteRoomMode:      m.Invite.Room,
+		InviteDMMode:        m.Invite.DM,
+		InviteCallMode:      m.Invite.Call,
+		AutoJoinAllowlist:   append([]string(nil), m.Allowlist...),
+		AutoJoinDenylist:    append([]string(nil), m.Denylist...),
 		AdminRoomID:         m.AdminRoomID,
 		SpaceAutoJoin:       true,
 		SpaceLeaveChildren:  m.LeaveChildren,
 		SpaceMaxDepth:       m.SpaceMaxDepth,
-		JoinRate:            joinRate,
-		RetentionInboxDays:  inboxDays,
-		RetentionAuditDays:  auditDays,
+		JoinRate:            m.JoinRatePerSecond,
+		RetentionInboxDays:  cfg.Retention.InboxDays,
+		RetentionAuditDays:  cfg.Retention.AuditDays,
 		AdminPowerLevel:     100,
 		ModeratorPowerLevel: 50,
 		AuditRedactArgs:     true,
 
-		RequireAdminInvites:  inviteAdmin,
-		AllowRemoteInvites:   allowRemote,
-		MaxPendingInvites:    maxPending,
-		CommandUserPerMinute: commandUser,
-		CommandRoomPerMinute: commandRoom,
+		RequireAdminInvites:  cfg.Bot.RequireAdminInvites,
+		AllowRemoteInvites:   cfg.Bot.AllowRemoteInvites,
+		MaxPendingInvites:    cfg.Bot.MaxPendingInvites,
+		CommandUserPerMinute: cfg.Bot.CommandUserPerMinute,
+		CommandRoomPerMinute: cfg.Bot.CommandRoomPerMinute,
 
-		DirectoryEnabled:         dirEnabled,
-		DirectoryIncludeRemote:   dirIncludeRemote,
-		DirectoryRequireJoined:   dirRequireJoined,
-		DirectoryShowMemberNames: dirShowMembers,
-		DirectoryRefreshSeconds:  dirRefresh,
-		DirectoryStaleSeconds:    dirStale,
-		DirectoryMaxEntries:      dirMax,
+		DirectoryEnabled:         cfg.Directory.Enabled,
+		DirectoryIncludeRemote:   cfg.Directory.IncludeRemote,
+		DirectoryRequireJoined:   cfg.Directory.RequireJoined,
+		DirectoryShowMemberNames: cfg.Directory.ShowMemberNames,
+		DirectoryRefreshSeconds:  cfg.Directory.RefreshSeconds,
+		DirectoryStaleSeconds:    cfg.Directory.StaleSeconds,
+		DirectoryMaxEntries:      cfg.Directory.MaxEntries,
 	}
 }
 
@@ -173,8 +115,8 @@ func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
 }
 
 // LoadSettings returns the settings singleton, creating it when missing.
-// MATRIX_ADMIN_ROOM_ID overrides the stored value when set, so a deployment
-// can move its admin room without touching the database.
+// MATRIX_ADMIN_ROOM_ID only seeds an empty stored value; the dashboard remains
+// authoritative after that.
 func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}",
 		map[string]any{"id": SettingsRecordID})
@@ -310,14 +252,13 @@ func SaveSettings(app core.App, cfg *config.Config, s Settings) error {
 // Validate checks policy values that would otherwise fail silently or create
 // unsafe limits. It is called before settings are persisted.
 func (s Settings) Validate() error {
-	modes := map[string]bool{"auto_accept": true, "allowlist": true, "manual": true, "deny": true}
 	for name, mode := range map[string]string{
 		"invite_space_mode": s.InviteSpaceMode,
 		"invite_room_mode":  s.InviteRoomMode,
 		"invite_dm_mode":    s.InviteDMMode,
 		"invite_call_mode":  s.InviteCallMode,
 	} {
-		if !modes[mode] {
+		if !config.ValidInviteMode(mode) {
 			return fmt.Errorf("%s must be auto_accept|allowlist|manual|deny", name)
 		}
 	}

@@ -38,6 +38,17 @@ const (
 	InviteDeny       = "deny"
 )
 
+// ValidInviteMode reports whether mode is a supported invite policy. It is
+// shared by env validation and PocketBase settings validation.
+func ValidInviteMode(mode string) bool {
+	switch mode {
+	case InviteAutoAccept, InviteAllowlist, InviteManual, InviteDeny:
+		return true
+	default:
+		return false
+	}
+}
+
 // InvitePolicy controls how the bot reacts to an invitation of a given kind.
 type InvitePolicy struct {
 	Space string
@@ -127,81 +138,113 @@ type Config struct {
 	Directory Directory
 }
 
-// Load reads the environment and validates everything that can be validated
-// without contacting the homeserver.
-func Load() (*Config, error) {
-	cfg := &Config{
+// Defaults returns the documented defaults without reading the environment.
+// It is the single source of truth for both env loading and PocketBase seeds.
+func Defaults() *Config {
+	return &Config{
 		Runtime: Runtime{
-			Env:         envString("BUTLER_ENV", "production"),
-			LogLevel:    strings.ToLower(envString("BUTLER_LOG_LEVEL", "info")),
-			DataDir:     envString("PB_DATA_DIR", "./pb_data"),
-			HTTPAddr:    envString("PB_HTTP_ADDR", "127.0.0.1:8090"),
-			SettingsKey: os.Getenv("PB_SETTINGS_ENCRYPTION_ENV"),
+			Env:      "production",
+			LogLevel: "info",
+			DataDir:  "./pb_data",
+			HTTPAddr: "127.0.0.1:8090",
 		},
 		Retention: Retention{
-			InboxDays: envInt("RETENTION_INBOX_DAYS", 14),
-			AuditDays: envInt("RETENTION_AUDIT_DAYS", 180),
+			InboxDays: 14,
+			AuditDays: 180,
 		},
 		Matrix: Matrix{
-			HomeserverURL: strings.TrimRight(envString("MATRIX_HOMESERVER_URL", ""), "/"),
-			UserID:        envString("MATRIX_USER_ID", ""),
-			AccessToken:   envString("MATRIX_ACCESS_TOKEN", ""),
-			Password:      os.Getenv("MATRIX_PASSWORD"),
-
-			DeviceID:   envString("MATRIX_DEVICE_ID", "BUTLER"),
-			DeviceName: envString("MATRIX_DEVICE_NAME", "Butler"),
-
-			DisplayName: envString("MATRIX_DISPLAY_NAME", "Butler"),
-			AvatarFile:  envString("MATRIX_AVATAR_FILE", ""),
-			AvatarMXC:   envString("MATRIX_AVATAR_MXC", ""),
-
-			Presence:        strings.ToLower(envString("MATRIX_PRESENCE", PresenceOnline)),
-			StatusMsg:       envString("MATRIX_STATUS_MSG", ""),
-			ProfileSyncMode: strings.ToLower(envString("MATRIX_PROFILE_SYNC_MODE", ProfileSyncEnv)),
-
-			E2EE:        envBool("MATRIX_E2EE_ENABLED", true),
-			RequireE2EE: envBool("MATRIX_E2EE_REQUIRED", true),
-
+			DeviceID:        "BUTLER",
+			DeviceName:      "Butler",
+			DisplayName:     "Butler",
+			Presence:        PresenceOnline,
+			ProfileSyncMode: ProfileSyncEnv,
+			E2EE:            true,
+			RequireE2EE:     true,
 			Invite: InvitePolicy{
-				Space: strings.ToLower(envString("MATRIX_INVITE_SPACE_MODE", InviteManual)),
-				Room:  strings.ToLower(envString("MATRIX_INVITE_ROOM_MODE", InviteAllowlist)),
-				DM:    strings.ToLower(envString("MATRIX_INVITE_DM_MODE", InviteAllowlist)),
-				Call:  strings.ToLower(envString("MATRIX_INVITE_CALL_MODE", InviteAllowlist)),
+				Space: InviteManual,
+				Room:  InviteAllowlist,
+				DM:    InviteAllowlist,
+				Call:  InviteAllowlist,
 			},
-			Allowlist:     envList("MATRIX_AUTO_JOIN_ALLOWLIST"),
-			Denylist:      envList("MATRIX_AUTO_JOIN_DENYLIST"),
-			AdminRoomID:   envString("MATRIX_ADMIN_ROOM_ID", ""),
-			AutoRejoin:    envBool("MATRIX_AUTO_REJOIN", true),
-			FollowUpgrade: envBool("MATRIX_FOLLOW_UPGRADES", true),
-			LeaveChildren: envBool("MATRIX_LEAVE_CHILDREN_ON_SPACE_LEAVE", false),
-
-			SpaceMaxDepth:     envInt("MATRIX_SPACE_MAX_DEPTH", 12),
-			JoinRatePerSecond: envFloat("MATRIX_JOIN_RATE_PER_SECOND", 1.0),
-			SyncTimeout:       envDuration("MATRIX_SYNC_TIMEOUT", 90*time.Second),
+			AutoRejoin:        true,
+			FollowUpgrade:     true,
+			SpaceMaxDepth:     12,
+			JoinRatePerSecond: 1.0,
+			SyncTimeout:       90 * time.Second,
 		},
 		Bot: Bot{
-			CommandPrefixes:      envList("BOT_COMMAND_PREFIXES"),
-			OwnerMXIDs:           envList("OWNER_MXIDS"),
-			RequireAdminInvites:  envBool("MATRIX_REQUIRE_ADMIN_INVITES", true),
-			AllowRemoteInvites:   envBool("MATRIX_ALLOW_REMOTE_INVITES", false),
-			MaxPendingInvites:    envInt("MATRIX_MAX_PENDING_INVITES", 25),
-			CommandUserPerMinute: envInt("BOT_COMMAND_USER_PER_MINUTE", 30),
-			CommandRoomPerMinute: envInt("BOT_COMMAND_ROOM_PER_MINUTE", 60),
+			CommandPrefixes:      []string{"!", "/"},
+			RequireAdminInvites:  true,
+			MaxPendingInvites:    25,
+			CommandUserPerMinute: 30,
+			CommandRoomPerMinute: 60,
 		},
 		Directory: Directory{
-			Enabled:         envBool("DIRECTORY_ENABLED", true),
-			IncludeRemote:   envBool("DIRECTORY_INCLUDE_REMOTE", false),
-			RequireJoined:   envBool("DIRECTORY_REQUIRE_JOINED", false),
-			ShowMemberNames: envBool("DIRECTORY_SHOW_MEMBER_NAMES", false),
-			RefreshSeconds:  envInt("DIRECTORY_REFRESH_SECONDS", 120),
-			StaleSeconds:    envInt("DIRECTORY_STALE_SECONDS", 600),
-			MaxEntries:      envInt("DIRECTORY_MAX_ENTRIES", 500),
+			Enabled:        true,
+			RefreshSeconds: 120,
+			StaleSeconds:   600,
+			MaxEntries:     500,
 		},
 	}
+}
 
-	if len(cfg.Bot.CommandPrefixes) == 0 {
-		cfg.Bot.CommandPrefixes = []string{"!", "/"}
+// Load reads the environment and validates everything that can be validated
+// without contacting the homeserver. Defaults() is the single default source.
+func Load() (*Config, error) {
+	cfg := Defaults()
+	cfg.Runtime.Env = envString("BUTLER_ENV", cfg.Runtime.Env)
+	cfg.Runtime.LogLevel = strings.ToLower(envString("BUTLER_LOG_LEVEL", cfg.Runtime.LogLevel))
+	cfg.Runtime.DataDir = envString("PB_DATA_DIR", cfg.Runtime.DataDir)
+	cfg.Runtime.HTTPAddr = envString("PB_HTTP_ADDR", cfg.Runtime.HTTPAddr)
+	cfg.Runtime.SettingsKey = os.Getenv("PB_SETTINGS_ENCRYPTION_ENV")
+	cfg.Retention.InboxDays = envInt("RETENTION_INBOX_DAYS", cfg.Retention.InboxDays)
+	cfg.Retention.AuditDays = envInt("RETENTION_AUDIT_DAYS", cfg.Retention.AuditDays)
+
+	cfg.Matrix.HomeserverURL = strings.TrimRight(envString("MATRIX_HOMESERVER_URL", cfg.Matrix.HomeserverURL), "/")
+	cfg.Matrix.UserID = envString("MATRIX_USER_ID", cfg.Matrix.UserID)
+	cfg.Matrix.AccessToken = envString("MATRIX_ACCESS_TOKEN", cfg.Matrix.AccessToken)
+	cfg.Matrix.Password = os.Getenv("MATRIX_PASSWORD")
+	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
+	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
+	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
+	cfg.Matrix.AvatarFile = envString("MATRIX_AVATAR_FILE", cfg.Matrix.AvatarFile)
+	cfg.Matrix.AvatarMXC = envString("MATRIX_AVATAR_MXC", cfg.Matrix.AvatarMXC)
+	cfg.Matrix.Presence = strings.ToLower(envString("MATRIX_PRESENCE", cfg.Matrix.Presence))
+	cfg.Matrix.StatusMsg = envString("MATRIX_STATUS_MSG", cfg.Matrix.StatusMsg)
+	cfg.Matrix.ProfileSyncMode = strings.ToLower(envString("MATRIX_PROFILE_SYNC_MODE", cfg.Matrix.ProfileSyncMode))
+	cfg.Matrix.E2EE = envBool("MATRIX_E2EE_ENABLED", cfg.Matrix.E2EE)
+	cfg.Matrix.RequireE2EE = envBool("MATRIX_E2EE_REQUIRED", cfg.Matrix.RequireE2EE)
+	cfg.Matrix.Invite.Space = strings.ToLower(envString("MATRIX_INVITE_SPACE_MODE", cfg.Matrix.Invite.Space))
+	cfg.Matrix.Invite.Room = strings.ToLower(envString("MATRIX_INVITE_ROOM_MODE", cfg.Matrix.Invite.Room))
+	cfg.Matrix.Invite.DM = strings.ToLower(envString("MATRIX_INVITE_DM_MODE", cfg.Matrix.Invite.DM))
+	cfg.Matrix.Invite.Call = strings.ToLower(envString("MATRIX_INVITE_CALL_MODE", cfg.Matrix.Invite.Call))
+	cfg.Matrix.Allowlist = envList("MATRIX_AUTO_JOIN_ALLOWLIST")
+	cfg.Matrix.Denylist = envList("MATRIX_AUTO_JOIN_DENYLIST")
+	cfg.Matrix.AdminRoomID = envString("MATRIX_ADMIN_ROOM_ID", cfg.Matrix.AdminRoomID)
+	cfg.Matrix.AutoRejoin = envBool("MATRIX_AUTO_REJOIN", cfg.Matrix.AutoRejoin)
+	cfg.Matrix.FollowUpgrade = envBool("MATRIX_FOLLOW_UPGRADES", cfg.Matrix.FollowUpgrade)
+	cfg.Matrix.LeaveChildren = envBool("MATRIX_LEAVE_CHILDREN_ON_SPACE_LEAVE", cfg.Matrix.LeaveChildren)
+	cfg.Matrix.SpaceMaxDepth = envInt("MATRIX_SPACE_MAX_DEPTH", cfg.Matrix.SpaceMaxDepth)
+	cfg.Matrix.JoinRatePerSecond = envFloat("MATRIX_JOIN_RATE_PER_SECOND", cfg.Matrix.JoinRatePerSecond)
+	cfg.Matrix.SyncTimeout = envDuration("MATRIX_SYNC_TIMEOUT", cfg.Matrix.SyncTimeout)
+
+	if prefixes := envList("BOT_COMMAND_PREFIXES"); len(prefixes) > 0 {
+		cfg.Bot.CommandPrefixes = prefixes
 	}
+	cfg.Bot.OwnerMXIDs = envList("OWNER_MXIDS")
+	cfg.Bot.RequireAdminInvites = envBool("MATRIX_REQUIRE_ADMIN_INVITES", cfg.Bot.RequireAdminInvites)
+	cfg.Bot.AllowRemoteInvites = envBool("MATRIX_ALLOW_REMOTE_INVITES", cfg.Bot.AllowRemoteInvites)
+	cfg.Bot.MaxPendingInvites = envInt("MATRIX_MAX_PENDING_INVITES", cfg.Bot.MaxPendingInvites)
+	cfg.Bot.CommandUserPerMinute = envInt("BOT_COMMAND_USER_PER_MINUTE", cfg.Bot.CommandUserPerMinute)
+	cfg.Bot.CommandRoomPerMinute = envInt("BOT_COMMAND_ROOM_PER_MINUTE", cfg.Bot.CommandRoomPerMinute)
+
+	cfg.Directory.Enabled = envBool("DIRECTORY_ENABLED", cfg.Directory.Enabled)
+	cfg.Directory.IncludeRemote = envBool("DIRECTORY_INCLUDE_REMOTE", cfg.Directory.IncludeRemote)
+	cfg.Directory.RequireJoined = envBool("DIRECTORY_REQUIRE_JOINED", cfg.Directory.RequireJoined)
+	cfg.Directory.ShowMemberNames = envBool("DIRECTORY_SHOW_MEMBER_NAMES", cfg.Directory.ShowMemberNames)
+	cfg.Directory.RefreshSeconds = envInt("DIRECTORY_REFRESH_SECONDS", cfg.Directory.RefreshSeconds)
+	cfg.Directory.StaleSeconds = envInt("DIRECTORY_STALE_SECONDS", cfg.Directory.StaleSeconds)
+	cfg.Directory.MaxEntries = envInt("DIRECTORY_MAX_ENTRIES", cfg.Directory.MaxEntries)
 
 	if raw := os.Getenv("MATRIX_CRYPTO_PICKLE_KEY"); raw != "" {
 		key, err := decodeKey(raw)
@@ -339,9 +382,7 @@ func (m *Matrix) validateShape() error {
 		"MATRIX_INVITE_DM_MODE":    m.Invite.DM,
 		"MATRIX_INVITE_CALL_MODE":  m.Invite.Call,
 	} {
-		switch mode {
-		case InviteAutoAccept, InviteAllowlist, InviteManual, InviteDeny:
-		default:
+		if !ValidInviteMode(mode) {
 			return fmt.Errorf("%s must be one of auto_accept|allowlist|manual|deny, got %q", name, mode)
 		}
 	}

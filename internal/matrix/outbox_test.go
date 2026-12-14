@@ -36,11 +36,11 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		t.Fatalf("client: %v", err)
 	}
 	b := &Bot{
-		cfg:      &config.Config{},
+		cfg:      config.Defaults(),
 		app:      app,
 		log:      zerolog.Nop(),
 		cli:      cli,
-		settings: pb.DefaultSettings(&config.Config{}),
+		settings: pb.DefaultSettings(config.Defaults()),
 		rooms:    map[id.RoomID]*RoomInfo{},
 		members:  map[id.RoomID]map[id.UserID]MemberState{},
 		spaces:   map[id.RoomID][]id.RoomID{},

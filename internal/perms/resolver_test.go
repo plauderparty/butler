@@ -36,7 +36,8 @@ func newTestApp(t *testing.T) *tests.TestApp {
 
 func newResolver(t *testing.T, app *tests.TestApp) *Resolver {
 	t.Helper()
-	cfg := &config.Config{Bot: config.Bot{OwnerMXIDs: []string{"@owner:example.org"}}}
+	cfg := config.Defaults()
+	cfg.Bot.OwnerMXIDs = []string{"@owner:example.org"}
 	return New(app, cfg, zerolog.Nop())
 }
 
