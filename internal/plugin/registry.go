@@ -70,14 +70,14 @@ type Registry struct {
 	pages    *ui.Registry
 	log      zerolog.Logger
 
-	parallelMu sync.RWMutex
-	plugins    []Plugin
-	byKey      map[string]Plugin
-	records    map[string]*core.Record
-	enabled    map[string]bool
-	scopes     map[string][]scope
-	scopesAt   time.Time
-	started    map[string]bool
+	mu       sync.RWMutex
+	plugins  []Plugin
+	byKey    map[string]Plugin
+	records  map[string]*core.Record
+	enabled  map[string]bool
+	scopes   map[string][]scope
+	scopesAt time.Time
+	started  map[string]bool
 }
 
 // New creates an empty registry.
@@ -108,8 +108,8 @@ func (r *Registry) Add(p Plugin) {
 	if m.Key == "" {
 		panic("plugin without key")
 	}
-	r.parallelMu.Lock()
-	defer r.parallelMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, exists := r.byKey[m.Key]; exists {
 		panic("plugin registered twice: " + m.Key)
 	}
@@ -132,9 +132,9 @@ func (r *Registry) Sync() error {
 		existing[rec.GetString(pb.FieldPluginKey)] = rec
 	}
 
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	plugins := append([]Plugin(nil), r.plugins...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 
 	for _, p := range plugins {
 		m := p.Manifest()
@@ -147,16 +147,22 @@ func (r *Registry) Sync() error {
 			rec.Set(pb.FieldPluginConfig, map[string]any{})
 			created = true
 		}
-		rec.Set(pb.FieldName, m.Name)
-		rec.Set(pb.FieldVersion, m.Version)
-		rec.Set(pb.FieldDescription, m.Description)
-		rec.Set(pb.FieldBuiltin, true)
-		if err := r.app.Save(rec); err != nil {
-			return fmt.Errorf("sync plugin %s: %w", m.Key, err)
-		}
-		existing[m.Key] = rec
-		if created {
-			r.log.Info().Str("plugin", m.Key).Msg("created plugin record")
+		changed := created ||
+			rec.GetString(pb.FieldName) != m.Name ||
+			rec.GetString(pb.FieldVersion) != m.Version ||
+			rec.GetString(pb.FieldDescription) != m.Description ||
+			!rec.GetBool(pb.FieldBuiltin)
+		if changed {
+			rec.Set(pb.FieldName, m.Name)
+			rec.Set(pb.FieldVersion, m.Version)
+			rec.Set(pb.FieldDescription, m.Description)
+			rec.Set(pb.FieldBuiltin, true)
+			if err := r.app.Save(rec); err != nil {
+				return fmt.Errorf("sync plugin %s: %w", m.Key, err)
+			}
+			if created {
+				r.log.Info().Str("plugin", m.Key).Msg("created plugin record")
+			}
 		}
 	}
 
@@ -166,9 +172,9 @@ func (r *Registry) Sync() error {
 // RegisterAll calls Register on every known plugin. Disabled plugins still
 // register pages/tools/subscriptions; the host gates them at request time.
 func (r *Registry) RegisterAll(ctx context.Context) error {
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	plugins := append([]Plugin(nil), r.plugins...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 
 	for _, p := range plugins {
 		m := p.Manifest()
@@ -201,9 +207,9 @@ func (r *Registry) RegisterAll(ctx context.Context) error {
 
 // StartAll starts enabled plugins.
 func (r *Registry) StartAll(ctx context.Context) error {
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	plugins := append([]Plugin(nil), r.plugins...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 	for _, p := range plugins {
 		key := p.Manifest().Key
 		if !r.Enabled(key) {
@@ -216,22 +222,22 @@ func (r *Registry) StartAll(ctx context.Context) error {
 		if err := starter.Start(ctx); err != nil {
 			return fmt.Errorf("start plugin %s: %w", key, err)
 		}
-		r.parallelMu.Lock()
+		r.mu.Lock()
 		r.started[key] = true
-		r.parallelMu.Unlock()
+		r.mu.Unlock()
 	}
 	return nil
 }
 
 // StopAll stops plugins started by StartAll.
 func (r *Registry) StopAll(ctx context.Context) {
-	r.parallelMu.Lock()
+	r.mu.Lock()
 	plugins := append([]Plugin(nil), r.plugins...)
 	started := make(map[string]bool, len(r.started))
 	for key, ok := range r.started {
 		started[key] = ok
 	}
-	r.parallelMu.Unlock()
+	r.mu.Unlock()
 	for _, p := range plugins {
 		key := p.Manifest().Key
 		if !started[key] {
@@ -264,17 +270,17 @@ func (r *Registry) Reload() error {
 		byKey[key] = rec
 		enabled[key] = rec.GetBool(pb.FieldEnabled)
 	}
-	r.parallelMu.Lock()
+	r.mu.Lock()
 	r.records = byKey
 	r.enabled = enabled
-	r.parallelMu.Unlock()
+	r.mu.Unlock()
 	return r.reloadScopes()
 }
 
 // Enabled reports the global plugin switch.
 func (r *Registry) Enabled(key string) bool {
-	r.parallelMu.RLock()
-	defer r.parallelMu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.enabled[key]
 }
 
@@ -288,9 +294,9 @@ func (r *Registry) Allowed(sub events.Subscription, evt events.Event) bool {
 		return false
 	}
 	r.refreshScopesIfNeeded()
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	list := append([]scope(nil), r.scopes[sub.Plugin]...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 	if len(list) == 0 {
 		return true
 	}
@@ -307,9 +313,9 @@ func (r *Registry) Allowed(sub events.Subscription, evt events.Event) bool {
 // directory so admins can manage their listing; private rooms need an explicit
 // plugin claim.
 func (r *Registry) ClaimInvite(roomID id.RoomID, kind string, joinRule event.JoinRule, sender id.UserID) (string, bool) {
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	plugins := append([]Plugin(nil), r.plugins...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 	for _, p := range plugins {
 		m := p.Manifest()
 		if !r.Enabled(m.Key) || !r.scopeAllowsInvite(m.Key, roomID, sender) {
@@ -345,9 +351,9 @@ func (r *Registry) ClaimInvite(roomID id.RoomID, kind string, joinRule event.Joi
 // child room before the bot can verify the hierarchy.
 func (r *Registry) scopeAllowsInvite(key string, roomID id.RoomID, sender id.UserID) bool {
 	r.refreshScopesIfNeeded()
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	list := append([]scope(nil), r.scopes[key]...)
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 	if len(list) == 0 {
 		return true
 	}
@@ -375,8 +381,8 @@ func (r *Registry) InstallGates() {
 
 // List returns plugin rows for the status page.
 func (r *Registry) List() []map[string]any {
-	r.parallelMu.RLock()
-	defer r.parallelMu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	keys := make([]string, 0, len(r.records))
 	for key := range r.records {
 		keys = append(keys, key)
@@ -396,8 +402,8 @@ func (r *Registry) List() []map[string]any {
 }
 
 func (r *Registry) record(key string) *core.Record {
-	r.parallelMu.RLock()
-	defer r.parallelMu.RUnlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.records[key]
 }
 
@@ -405,9 +411,9 @@ func (r *Registry) refreshScopesIfNeeded() {
 	if r.app == nil {
 		return
 	}
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	fresh := !r.scopesAt.IsZero() && time.Since(r.scopesAt) < 10*time.Second
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 	if fresh {
 		return
 	}
@@ -416,21 +422,21 @@ func (r *Registry) refreshScopesIfNeeded() {
 
 func (r *Registry) reloadScopes() error {
 	if r.app == nil {
-		r.parallelMu.Lock()
+		r.mu.Lock()
 		r.scopesAt = time.Now()
-		r.parallelMu.Unlock()
+		r.mu.Unlock()
 		return nil
 	}
 	records, err := r.app.FindAllRecords(pb.CollectionPluginScopes)
 	if err != nil {
 		return err
 	}
-	r.parallelMu.RLock()
+	r.mu.RLock()
 	ids := make(map[string]string, len(r.records))
 	for key, rec := range r.records {
 		ids[rec.Id] = key
 	}
-	r.parallelMu.RUnlock()
+	r.mu.RUnlock()
 
 	out := make(map[string][]scope)
 	for _, rec := range records {
@@ -444,9 +450,9 @@ func (r *Registry) reloadScopes() error {
 			Enabled: rec.GetBool(pb.FieldEnabled),
 		})
 	}
-	r.parallelMu.Lock()
+	r.mu.Lock()
 	r.scopes = out
 	r.scopesAt = time.Now()
-	r.parallelMu.Unlock()
+	r.mu.Unlock()
 	return nil
 }

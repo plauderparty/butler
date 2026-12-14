@@ -40,6 +40,12 @@ type cachedPage struct {
 }
 
 // Server renders the public website.
+type asset struct {
+	data        []byte
+	etag        string
+	contentType string
+}
+
 type Server struct {
 	bot     *matrix.Bot
 	dir     *directory.Service
@@ -47,7 +53,7 @@ type Server struct {
 	version string
 	log     zerolog.Logger
 	tmpl    *template.Template
-	assets  fs.FS
+	assets  map[string]asset
 
 	mu    sync.Mutex
 	cache map[string]cachedPage
@@ -60,9 +66,9 @@ func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version
 	if err != nil {
 		return nil, fmt.Errorf("parse public templates: %w", err)
 	}
-	assets, err := fs.Sub(embedded, "assets")
+	assets, err := loadAssets()
 	if err != nil {
-		return nil, fmt.Errorf("public assets: %w", err)
+		return nil, err
 	}
 	return &Server{
 		bot:     bot,
@@ -74,6 +80,44 @@ func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version
 		assets:  assets,
 		cache:   make(map[string]cachedPage),
 	}, nil
+}
+
+func loadAssets() (map[string]asset, error) {
+	fsys, err := fs.Sub(embedded, "assets")
+	if err != nil {
+		return nil, fmt.Errorf("public assets: %w", err)
+	}
+	out := make(map[string]asset)
+	err = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		contentType := mime.TypeByExtension(path.Ext(name))
+		if contentType == "" {
+			contentType = http.DetectContentType(data)
+		}
+		switch path.Ext(name) {
+		case ".woff2":
+			contentType = "font/woff2"
+		case ".webp":
+			contentType = "image/webp"
+		}
+		sum := sha256.Sum256(data)
+		out[name] = asset{
+			data:        data,
+			etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
+			contentType: contentType,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load public assets: %w", err)
+	}
+	return out, nil
 }
 
 // Register adds the public routes. The PocketBase dashboard remains under /_/.
@@ -201,37 +245,25 @@ func (s *Server) handleAsset(re *core.RequestEvent) error {
 		http.NotFound(re.Response, re.Request)
 		return nil
 	}
-	data, err := fs.ReadFile(s.assets, name)
-	if err != nil {
+	file, ok := s.assets[name]
+	if !ok {
 		http.NotFound(re.Response, re.Request)
 		return nil
 	}
-	contentType := mime.TypeByExtension(path.Ext(name))
-	if contentType == "" {
-		contentType = http.DetectContentType(data)
-	}
-	if strings.HasSuffix(name, ".woff2") {
-		contentType = "font/woff2"
-	}
-	if strings.HasSuffix(name, ".webp") {
-		contentType = "image/webp"
-	}
-	re.Response.Header().Set("Content-Type", contentType)
+	re.Response.Header().Set("Content-Type", file.contentType)
 	re.Response.Header().Set("Cache-Control", "public, max-age=86400")
 	re.Response.Header().Set("X-Content-Type-Options", "nosniff")
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
-	re.Response.Header().Set("ETag", etag)
-	if re.Request.Header.Get("If-None-Match") == etag {
+	re.Response.Header().Set("ETag", file.etag)
+	if re.Request.Header.Get("If-None-Match") == file.etag {
 		re.Response.WriteHeader(http.StatusNotModified)
 		return nil
 	}
-	re.Response.Header().Set("Content-Length", fmt.Sprint(len(data)))
+	re.Response.Header().Set("Content-Length", fmt.Sprint(len(file.data)))
 	if re.Request.Method == http.MethodHead {
 		re.Response.WriteHeader(http.StatusOK)
 		return nil
 	}
-	_, err = re.Response.Write(data)
+	_, err := re.Response.Write(file.data)
 	return err
 }
 
