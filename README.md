@@ -72,13 +72,22 @@ cp .env.example .env
 chmod 600 .env
 # edit .env: homeserver, user, device, pickle key, owners
 
-make login      # creates the bot device and prints MATRIX_ACCESS_TOKEN
-# put the token into .env, then
+make login      # browser OIDC/SSO or username + password
 make up
 ```
 
-`make login` uses `MATRIX_PASSWORD` once. Afterwards the access token is the
-normal credential; the password can be removed from `.env`.
+`make login` discovers the homeserver's available methods. Browser sign-in
+uses native OIDC when advertised, with Matrix SSO as a fallback. The password
+method prompts without echo and is never stored. The verified session and its
+refresh token are encrypted and saved in the database, so there is no token
+to copy into `.env`.
+
+The bot renews access tokens in the background and keeps the same device and
+E2EE state. `make login` can be run again while the bot is running to replace
+a revoked session without restarting it. For an SSH session where the browser
+cannot reach the local callback, paste the final redirect URL into the
+terminal. The callback listens on `127.0.0.1:8765` by default; override it
+with `make login BUTLER_LOGIN_PORT=...`.
 
 The default invite policy is `allowlist`. Add your MXID or server to
 `MATRIX_AUTO_JOIN_ALLOWLIST` before inviting the bot, otherwise the invite is
@@ -113,15 +122,13 @@ annotated list.
 |---|---|
 | `MATRIX_HOMESERVER_URL` | Base URL of the homeserver |
 | `MATRIX_USER_ID` | Bot MXID |
-| `MATRIX_ACCESS_TOKEN` | Dedicated device token (preferred) |
-| `MATRIX_PASSWORD` | Only for `butler login` / recovery |
 | `MATRIX_DEVICE_ID` | Stable device ID — never change after first start |
 | `MATRIX_DEVICE_NAME` | Display name of the device |
 | `MATRIX_DISPLAY_NAME`, `MATRIX_AVATAR_FILE`, `MATRIX_AVATAR_MXC` | Profile |
 | `MATRIX_PRESENCE`, `MATRIX_STATUS_MSG` | Presence |
 | `MATRIX_PROFILE_SYNC_MODE` | `env`, `once`, `off` |
 | `MATRIX_E2EE_ENABLED`, `MATRIX_E2EE_REQUIRED` | E2EE switches |
-| `MATRIX_CRYPTO_PICKLE_KEY` | 32-byte key protecting stored Olm state |
+| `MATRIX_CRYPTO_PICKLE_KEY` | 32-byte key protecting Olm state and the saved login |
 | `MATRIX_INVITE_*_MODE` | Invite policy defaults |
 | `MATRIX_AUTO_JOIN_ALLOWLIST`, `MATRIX_AUTO_JOIN_DENYLIST` | Glob patterns |
 | `MATRIX_ADMIN_ROOM_ID` | Alerts and manual approvals |
@@ -176,7 +183,7 @@ The repository and image are private. On a server that pulls the image, run
 `GHCR_USER`/`GHCR_TOKEN` to your deployment tooling). Making the package
 public requires publishing the corresponding GPL source as well.
 
-Runbook details, including token rotation and lost-key recovery, are in
+Runbook details, including session renewal, re-authentication and lost-key recovery, are in
 [docs/OPERATIONS.md](docs/OPERATIONS.md). A Docker/Ansible deployment example
 lives in [deploy/ansible](deploy/ansible).
 

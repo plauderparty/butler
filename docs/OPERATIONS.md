@@ -5,12 +5,11 @@
 1. Create the Matrix user (for example `@butler:example.org`). Do not use a
    personal account.
 2. Copy `.env.example` to `.env`, set `MATRIX_HOMESERVER_URL`,
-   `MATRIX_USER_ID`, `MATRIX_DEVICE_ID`, `MATRIX_PASSWORD`,
-   `MATRIX_CRYPTO_PICKLE_KEY`, `OWNER_MXIDS` and
-   `MATRIX_AUTO_JOIN_ALLOWLIST` (your MXID or server). With the default
-   allowlist policies an empty list rejects every invite.
-3. `make login`, put the printed `MATRIX_ACCESS_TOKEN` into `.env`, remove
-   `MATRIX_PASSWORD` if you do not want the recovery path.
+   `MATRIX_USER_ID`, `MATRIX_DEVICE_ID`, `MATRIX_CRYPTO_PICKLE_KEY`,
+   `OWNER_MXIDS` and `MATRIX_AUTO_JOIN_ALLOWLIST` (your MXID or server).
+   With the default allowlist policies an empty list rejects every invite.
+3. `make login` and sign in. Butler detects OIDC, Matrix SSO or password
+   support and saves the verified session in the database.
 4. `make up`.
 5. Create the dashboard superuser and enable MFA:
    `docker compose exec butler /app/butler superuser upsert you@example.org 'password'`.
@@ -25,7 +24,7 @@
 | Value | Rule |
 |---|---|
 | `MATRIX_DEVICE_ID` | Never change after the first start. It is part of the E2EE identity. |
-| `MATRIX_CRYPTO_PICKLE_KEY` | Never change. It decrypts the stored Olm account and sessions. |
+| `MATRIX_CRYPTO_PICKLE_KEY` | Never change. It decrypts the stored Olm account, sessions and Matrix login. |
 | `data.db` | Contains the Olm account, sessions and all configuration. Losing it loses encrypted history. |
 | One replica | SQLite is single-writer; never run two containers against the same `./data`. |
 
@@ -39,8 +38,9 @@ Two supported methods:
    Uses `VACUUM INTO` and includes the mautrix tables in `data.db`. A restore
    replaces `pb_data`, restarts the process and reopens the database.
 
-Backups contain E2EE private keys. Encrypt them at rest (S3 SSE, encrypted
-volume, `age`/`gpg`) and restrict access.
+Backups contain E2EE private keys and the encrypted Matrix session. The
+pickle key is not in the backup. Encrypt backups at rest (S3 SSE, encrypted
+volume, `age`/`gpg`), restrict access and keep the key separately.
 
 Recommended: keep the PocketBase backup cron enabled (daily) and ship the
 archives off-host, plus a weekly `make backup`.
@@ -59,15 +59,42 @@ The bot stops its workers before a dashboard restore swaps the file. A failed
 restore triggers a process restart automatically; if that also fails, restart
 the container.
 
-## Token rotation
+## Session renewal and re-authentication
 
-1. Run `make login` again (same `MATRIX_DEVICE_ID`).
-2. Replace `MATRIX_ACCESS_TOKEN` in `.env`.
-3. `make restart`.
+The bot refreshes access tokens shortly before expiry and retries a rejected
+request once. Refresh tokens are rotated atomically in `data.db`, and every
+Matrix request uses the same refresh path. No periodic restart or re-login is
+required.
 
-The device and crypto store stay the same. If the homeserver returns
-`M_UNKNOWN_TOKEN`, the bot tries the configured password once, then alerts the
-admin room and reports the error in the superuser-only `/api/butler/health`.
+When the server rejects the refresh token (for example after an administrator
+revoked the session, or an identity provider reached its absolute session
+limit):
+
+1. Run `make login` again. Use the same `MATRIX_DEVICE_ID`.
+2. Sign in through the browser or password prompt. The session is saved
+   automatically and an already-running bot adopts it without a restart.
+3. Check the superuser-only `/api/butler/health` `auth` object: `state`
+   becomes `ready` and `last_error` clears.
+
+The device and crypto store stay the same throughout. An identity provider can
+still impose an absolute or inactivity-based login lifetime; Butler cannot
+extend a session the server is no longer willing to refresh.
+
+## Login troubleshooting
+
+- Both browser methods redirect to a loopback URL. In Docker, `make login`
+  publishes that port on `127.0.0.1` only. Override it with
+  `make login BUTLER_LOGIN_PORT=9000`.
+- If the browser and Butler are on different machines, copy the final redirect
+  URL from the browser's address bar after sign-in and paste it into the
+  terminal.
+- A homeserver must offer native OAuth/OIDC metadata, `m.login.sso`, or
+  password login. Butler cannot exchange an unrelated identity provider token
+  for a Matrix token by itself.
+- A server may decline to issue a refresh token. Login succeeds with a warning,
+  but that session cannot renew itself. Prefer OIDC or SSO when available.
+- A device-ID mismatch is refused before saving. Never delete or change the
+  bot device to work around it; that destroys access to encrypted history.
 
 ## E2EE notes
 

@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 
@@ -141,13 +142,26 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Matrix.HomeserverURL = server.URL
 	cfg.Matrix.UserID = "@butler:test"
-	cfg.Matrix.AccessToken = "token"
+	cfg.Matrix.PickleKey = make([]byte, 32)
 	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
 	cfg.Matrix.E2EE = false
 	cfg.Matrix.RequireE2EE = false
 	cfg.Matrix.SpaceMaxDepth = 4
 	cfg.Matrix.JoinRatePerSecond = 10
 	cfg.Matrix.SyncTimeout = 5 * time.Second
+	store, err := matrixauth.NewPocketBaseStore(app, cfg.Matrix.PickleKey)
+	if err != nil {
+		t.Fatalf("auth store: %v", err)
+	}
+	if _, err := store.SaveLogin(context.Background(), matrixauth.Credential{
+		Homeserver:  cfg.Matrix.HomeserverURL,
+		UserID:      cfg.Matrix.UserID,
+		DeviceID:    cfg.Matrix.DeviceID,
+		Method:      matrixauth.MethodPassword,
+		AccessToken: "token",
+	}); err != nil {
+		t.Fatalf("seed login: %v", err)
+	}
 	bot, err := New(cfg, app, mdb, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new bot: %v", err)
@@ -192,4 +206,165 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 	if rec.GetString(pb.FieldMembership) != string(event.MembershipJoin) {
 		t.Errorf("mirrored membership = %q", rec.GetString(pb.FieldMembership))
 	}
+}
+
+func TestBotStartsSignedOutAndAdoptsNewLogin(t *testing.T) {
+	server := fakeSyncServer(t)
+	defer server.Close()
+
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+	mdb, err := pbutil.Open(app.DataDir())
+	if err != nil {
+		t.Fatalf("mautrix db: %v", err)
+	}
+	t.Cleanup(func() { _ = mdb.Close() })
+
+	cfg := config.Defaults()
+	cfg.Matrix.HomeserverURL = server.URL
+	cfg.Matrix.UserID = "@butler:test"
+	cfg.Matrix.PickleKey = make([]byte, 32)
+	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
+	cfg.Matrix.E2EE = false
+	cfg.Matrix.RequireE2EE = false
+	cfg.Matrix.SyncTimeout = 5 * time.Second
+
+	bot, err := New(cfg, app, mdb, zerolog.Nop())
+	if err != nil {
+		t.Fatalf("new bot: %v", err)
+	}
+	sink := &recordingSink{ch: make(chan *event.Event, 4)}
+	bot.SetSink(sink)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bot.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer bot.Stop()
+
+	if bot.Client() != nil {
+		t.Fatal("signed-out bot should not have a Matrix client")
+	}
+	store, err := matrixauth.NewPocketBaseStore(app, cfg.Matrix.PickleKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveLogin(ctx, matrixauth.Credential{
+		Homeserver:  cfg.Matrix.HomeserverURL,
+		UserID:      cfg.Matrix.UserID,
+		DeviceID:    cfg.Matrix.DeviceID,
+		Method:      matrixauth.MethodPassword,
+		AccessToken: "token",
+	}); err != nil {
+		t.Fatalf("save login: %v", err)
+	}
+
+	select {
+	case evt := <-sink.ch:
+		if evt.ID != "$new" {
+			t.Fatalf("delivered %s, want $new", evt.ID)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatalf("bot did not adopt login and sync")
+	}
+}
+
+func TestSyncRefreshRetriesRejectedToken(t *testing.T) {
+	var refreshCount int
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON := func(payload any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(payload)
+		}
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/_matrix/client/v3/account/whoami":
+			writeJSON(map[string]any{"user_id": "@butler:test", "device_id": "BUTLER"})
+		case "/_matrix/client/v3/refresh":
+			mu.Lock()
+			refreshCount++
+			mu.Unlock()
+			writeJSON(map[string]any{
+				"access_token": "access-new", "refresh_token": "refresh-2", "expires_in_ms": 3600000,
+			})
+		case "/_matrix/client/v3/sync":
+			if auth == "Bearer access-old" {
+				w.WriteHeader(http.StatusUnauthorized)
+				writeJSON(map[string]any{"errcode": "M_UNKNOWN_TOKEN", "error": "expired"})
+				return
+			}
+			if auth != "Bearer access-new" {
+				w.WriteHeader(http.StatusUnauthorized)
+				writeJSON(map[string]any{"errcode": "M_UNKNOWN_TOKEN", "error": "wrong token"})
+				return
+			}
+			writeJSON(map[string]any{
+				"next_batch": "s1", "rooms": map[string]any{"join": map[string]any{}},
+				"to_device": map[string]any{"events": []any{}}, "device_lists": map[string]any{"changed": []any{}, "left": []any{}},
+				"presence": map[string]any{"events": []any{}}, "account_data": map[string]any{"events": []any{}},
+			})
+		default:
+			writeJSON(map[string]any{})
+		}
+	}))
+	defer server.Close()
+
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+	mdb, err := pbutil.Open(app.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mdb.Close() })
+	cfg := config.Defaults()
+	cfg.Matrix.HomeserverURL = server.URL
+	cfg.Matrix.UserID = "@butler:test"
+	cfg.Matrix.PickleKey = make([]byte, 32)
+	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
+	cfg.Matrix.E2EE = false
+	cfg.Matrix.RequireE2EE = false
+	cfg.Matrix.SyncTimeout = 5 * time.Second
+	store, err := matrixauth.NewPocketBaseStore(app, cfg.Matrix.PickleKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveLogin(context.Background(), matrixauth.Credential{
+		Homeserver: cfg.Matrix.HomeserverURL, UserID: cfg.Matrix.UserID, DeviceID: cfg.Matrix.DeviceID,
+		Method: matrixauth.MethodPassword, AccessToken: "access-old", RefreshToken: "refresh-1",
+		RefreshKind: matrixauth.RefreshMatrix, ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bot, err := New(cfg, app, mdb, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot.SetSink(&recordingSink{ch: make(chan *event.Event, 1)})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bot.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer bot.Stop()
+
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, _ := store.Load(context.Background())
+		mu.Lock()
+		n := refreshCount
+		mu.Unlock()
+		if rec.Credential.RefreshToken == "refresh-2" && n > 0 && !bot.LastSync().IsZero() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("sync did not refresh and retry the rejected token")
 }

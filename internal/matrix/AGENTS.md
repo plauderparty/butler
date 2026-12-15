@@ -14,6 +14,8 @@ outbox. Read `docs/ARCHITECTURE.md` before changing sync or state.
   manual, not trusted. Only room/space admins and a claiming plugin/core
   feature may auto-join.
 - `IsEncrypted` must fail closed.
+- Matrix traffic uses `matrixauth.Manager` through the HTTP transport. Never
+  add password login or token refresh logic to the sync/outbox loops.
 
 ## Extending
 

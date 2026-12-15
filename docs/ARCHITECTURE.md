@@ -11,6 +11,18 @@
 | `goolm` + `modernc.org/sqlite` | Pure-Go crypto and SQLite; `CGO_ENABLED=0` and trivial multi-arch builds. |
 | Public site is read-only and unauthenticated | The published directory is public by definition; admin actions stay in Matrix or the dashboard. |
 
+## Authentication
+
+`make login` uses the homeserver's native OAuth/OIDC metadata, Matrix SSO or
+password flow. The verified access and refresh tokens are sealed and stored
+with the rest of the bot state in `data.db`; passwords are never stored. A
+single `internal/matrixauth.Manager` serves every Matrix request, refreshes
+tokens before expiry, retries a rejected request once and serializes rotating
+refresh-token writes with a revision compare-and-swap. The HTTP service can
+start without a session and adopts a login written by the CLI without a
+restart. The stored homeserver, MXID and device ID are immutable so renewals
+and re-authentication never detach the E2EE device.
+
 ## Process layout
 
 Everything runs in one process:
@@ -184,14 +196,14 @@ tables because they live in `data.db`.
 - `make backup` is an offline alternative: stop the container, tar `./data`,
   start it again. Both are consistent; the offline one is easier to verify.
 
-The backup contains the Olm account and Megolm sessions. Treat it as a secret.
+The backup contains the Olm account, Megolm sessions and the encrypted Matrix login. Treat it as a secret.
 
 ## Failure handling
 
 | Failure | Behaviour |
 |---|---|
 | Network / homeserver down | `/sync` retries with exponential backoff and jitter; outbox keeps rows. |
-| Access token revoked | `M_UNKNOWN_TOKEN` is recorded, password re-login is attempted once, otherwise an admin alert is sent and health turns red. |
+| Access token rejected | The shared auth manager refreshes once and persists any rotated refresh token before retrying. A rejected refresh grant marks sign-in required, keeps the bot process alive and waits for a new `make login`. |
 | Crash mid-batch | The sync token is saved after a successful batch, so events are re-delivered; the inbox ledger makes them idempotent. |
 | Rate limiting | Join queue spaces out joins; 429s reschedule using the server's delay. |
 | Room upgraded | Tombstone triggers a join of the replacement room when enabled. |

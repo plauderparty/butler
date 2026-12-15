@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase"
@@ -20,7 +21,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/app"
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixauth"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -48,7 +49,7 @@ func main() {
 		Automigrate:  false,
 	})
 	a.PB.RootCmd.AddCommand(newVersionCommand())
-	a.PB.RootCmd.AddCommand(newLoginCommand(cfg))
+	a.PB.RootCmd.AddCommand(newLoginCommand(a.PB, cfg))
 	serveCmd := newServeCommand(a.PB, cfg)
 	a.PB.RootCmd.AddCommand(serveCmd)
 	// Running the binary without a subcommand serves, matching PocketBase.
@@ -106,22 +107,65 @@ func newVersionCommand() *cobra.Command {
 	}
 }
 
-func newLoginCommand(cfg *config.Config) *cobra.Command {
-	return &cobra.Command{
+func newLoginCommand(pbApp *pocketbase.PocketBase, cfg *config.Config) *cobra.Command {
+	var listen, redirect, method string
+	command := &cobra.Command{
 		Use:          "login",
-		Short:        "Create a dedicated bot device and print its access token",
+		Short:        "Sign in and save an automatically renewable Matrix session",
 		SilenceUsage: true,
 		RunE: func(command *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			result, err := matrix.Login(ctx, cfg)
+			if err := cfg.Matrix.ValidateForLogin(); err != nil {
+				return fmt.Errorf("invalid matrix configuration: %w", err)
+			}
+			if !pbApp.IsBootstrapped() {
+				if err := pbApp.Bootstrap(); err != nil {
+					return fmt.Errorf("open data directory: %w", err)
+				}
+			}
+			if err := pbApp.RunAllMigrations(); err != nil {
+				return fmt.Errorf("prepare database: %w", err)
+			}
+			store, err := matrixauth.NewPocketBaseStore(pbApp, cfg.Matrix.PickleKey)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Login successful.\n\nMATRIX_USER_ID=%s\nMATRIX_DEVICE_ID=%s\nMATRIX_ACCESS_TOKEN=%s\n",
-				result.UserID, result.DeviceID, result.AccessToken)
-			fmt.Println("\nStore the access token in your .env and keep it secret. The device ID must stay stable or E2EE history becomes unreadable.")
+			api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 30*time.Second)
+			if err != nil {
+				return err
+			}
+			prompt := matrixauth.NewTerminalPrompter()
+			service, err := matrixauth.NewLoginService(matrixauth.LoginConfig{
+				HomeserverURL: cfg.Matrix.HomeserverURL,
+				UserID:        cfg.Matrix.UserID,
+				DeviceID:      cfg.Matrix.DeviceID,
+				DeviceName:    cfg.Matrix.DeviceName,
+				CallbackBind:  listen,
+				RedirectURL:   redirect,
+				Method:        method,
+			}, api, store, prompt)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer cancel()
+			ctx, cancelTimeout := context.WithTimeout(ctx, 15*time.Minute)
+			defer cancelTimeout()
+
+			cred, err := service.Run(ctx)
+			if err != nil {
+				return err
+			}
+			prompt.Printf("\nSigned in as %s on device %s.\n", cred.UserID, cred.DeviceID)
+			if cred.Refreshable() {
+				prompt.Printf("The session refreshes automatically. Re-run `make login` only if the server revokes it.\n")
+			} else {
+				prompt.Printf("No refresh token was issued; the session cannot renew itself.\n")
+			}
 			return nil
 		},
 	}
+	command.Flags().StringVar(&listen, "listen", "127.0.0.1:8765", "loopback callback listen address")
+	command.Flags().StringVar(&redirect, "redirect-url", "", "browser redirect URL (default derived from --listen)")
+	command.Flags().StringVar(&method, "method", "auto", "login method: auto, oauth, sso or password")
+	return command
 }

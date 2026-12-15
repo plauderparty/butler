@@ -18,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 )
 
@@ -163,7 +164,7 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 
 	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	resp, err := o.bot.cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
+	resp, err := o.bot.Client().SendMessageEvent(sendCtx, roomID, sendType, sendContent,
 		mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
 	if err != nil {
 		o.fail(rec, err, isPermanentSendError(err))
@@ -179,6 +180,17 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 }
 
 func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
+	if matrixauth.Deferred(err) {
+		// Re-authentication can take as long as the operator needs. Do not consume
+		// delivery attempts or dead-letter messages while the session is parked.
+		rec.Set(pb.FieldStatus, pb.OutboxFailed)
+		rec.Set(pb.FieldLastError, "Matrix sign-in required: "+err.Error())
+		rec.Set(pb.FieldNextAttemptAt, time.Now().UTC().Add(5*time.Second))
+		if serr := o.bot.app.Save(rec); serr != nil {
+			o.log.Warn().Err(serr).Msg("failed to park outbox row during re-authentication")
+		}
+		return
+	}
 	attempts := rec.GetInt(pb.FieldAttempts) + 1
 	rec.Set(pb.FieldAttempts, attempts)
 	rec.Set(pb.FieldLastError, err.Error())

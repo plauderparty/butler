@@ -19,7 +19,7 @@ in the gitignored `.cache/`.
 | `make vuln` | govulncheck |
 | `make deps-check` | Read-only update report |
 | `make deps-update` | Ordered update and verification |
-| `make login`, `make up`, `make logs`, `make shell` | Runtime |
+| `make login`, `make up`, `make logs`, `make shell` | Runtime (`login` publishes a loopback callback) |
 | `make backup`, `make restore` | Data |
 | `make ui-css` | Rebuild the minified public website CSS |
 | `make version-bump`, `make release-check` | Release |
@@ -31,6 +31,7 @@ main.go                     CLI wiring (serve, login, version, migrate, superuse
 internal/app                PocketBase + bot + tools + jobs lifecycle
 internal/config             environment parsing and validation
 internal/matrix             client, E2EE, sync, state, invites, spaces, outbox
+internal/matrixauth         encrypted login storage, OIDC/SSO flows, token refresh
 internal/events             bounded internal event bus
 internal/plugin             plugin contract, host and registry
 internal/plugins            compile-time plugin list

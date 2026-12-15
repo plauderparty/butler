@@ -102,7 +102,6 @@ func TestValidateForServe(t *testing.T) {
 	valid := Matrix{
 		HomeserverURL: "https://matrix.example.org",
 		UserID:        "@butler:example.org",
-		AccessToken:   "token",
 		DeviceID:      "BUTLER",
 		PickleKey:     make([]byte, 32),
 		E2EE:          true,
@@ -122,11 +121,31 @@ func TestValidateForServe(t *testing.T) {
 	if err := noKey.ValidateForServe(); err == nil {
 		t.Error("expected missing pickle key to fail")
 	}
+	noKey.E2EE = false
+	if err := noKey.ValidateForServe(); err == nil {
+		t.Error("expected missing pickle key to fail even without E2EE")
+	}
+}
 
-	noToken := valid
-	noToken.AccessToken = ""
-	if err := noToken.ValidateForServe(); err == nil {
-		t.Error("expected missing credentials to fail")
+func TestValidateForLogin(t *testing.T) {
+	valid := Matrix{
+		HomeserverURL: "https://matrix.example.org",
+		UserID:        "@butler:example.org",
+		DeviceID:      "BUTLER",
+		PickleKey:     make([]byte, 32),
+	}
+	if err := valid.ValidateForLogin(); err != nil {
+		t.Fatalf("valid login config rejected: %v", err)
+	}
+	noKey := valid
+	noKey.PickleKey = nil
+	if err := noKey.ValidateForLogin(); err == nil {
+		t.Error("expected missing login encryption key to fail")
+	}
+	noDevice := valid
+	noDevice.DeviceID = ""
+	if err := noDevice.ValidateForLogin(); err == nil {
+		t.Error("expected missing device ID to fail")
 	}
 }
 
@@ -152,7 +171,7 @@ func TestEnvDuration(t *testing.T) {
 func clearEnv(t *testing.T) {
 	t.Helper()
 	vars := []string{
-		"MATRIX_HOMESERVER_URL", "MATRIX_USER_ID", "MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD",
+		"MATRIX_HOMESERVER_URL", "MATRIX_USER_ID",
 		"MATRIX_DEVICE_ID", "MATRIX_DEVICE_NAME", "MATRIX_DISPLAY_NAME", "MATRIX_PRESENCE",
 		"MATRIX_PROFILE_SYNC_MODE", "MATRIX_E2EE_ENABLED", "MATRIX_E2EE_REQUIRED",
 		"MATRIX_CRYPTO_PICKLE_KEY", "MATRIX_INVITE_SPACE_MODE", "MATRIX_INVITE_ROOM_MODE",

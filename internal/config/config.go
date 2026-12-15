@@ -76,8 +76,6 @@ type Retention struct {
 type Matrix struct {
 	HomeserverURL string
 	UserID        string
-	AccessToken   string
-	Password      string
 
 	DeviceID   string
 	DeviceName string
@@ -202,8 +200,6 @@ func Load() (*Config, error) {
 
 	cfg.Matrix.HomeserverURL = strings.TrimRight(envString("MATRIX_HOMESERVER_URL", cfg.Matrix.HomeserverURL), "/")
 	cfg.Matrix.UserID = envString("MATRIX_USER_ID", cfg.Matrix.UserID)
-	cfg.Matrix.AccessToken = envString("MATRIX_ACCESS_TOKEN", cfg.Matrix.AccessToken)
-	cfg.Matrix.Password = os.Getenv("MATRIX_PASSWORD")
 	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
@@ -291,18 +287,43 @@ func (m *Matrix) ValidateForServe() error {
 	if err := validateMXID(m.UserID); err != nil {
 		return fmt.Errorf("MATRIX_USER_ID: %w", err)
 	}
-	if m.AccessToken == "" && m.Password == "" {
-		return errors.New("either MATRIX_ACCESS_TOKEN or MATRIX_PASSWORD is required (run `butler login` to create a dedicated device)")
+	if m.DeviceID == "" {
+		return errors.New("MATRIX_DEVICE_ID is required; it is the stable bot identity")
 	}
-	if m.E2EE {
-		if m.DeviceID == "" {
-			return errors.New("MATRIX_DEVICE_ID is required when E2EE is enabled")
-		}
-		if len(m.PickleKey) == 0 {
-			return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required when E2EE is enabled (generate one with: openssl rand -base64 32)")
-		}
-	} else if m.RequireE2EE {
+	if len(m.PickleKey) == 0 {
+		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required (generate one with: openssl rand -base64 32); it protects E2EE state and the saved Matrix login")
+	}
+	if !m.E2EE && m.RequireE2EE {
 		return errors.New("MATRIX_E2EE_REQUIRED is set but MATRIX_E2EE_ENABLED is false")
+	}
+	return nil
+}
+
+// ValidateForLogin performs the additional checks needed by the interactive
+// login command. Credentials are never read from the environment, but the
+// encryption key is needed to protect the saved session.
+func (m *Matrix) ValidateForLogin() error {
+	if m.HomeserverURL == "" {
+		return errors.New("MATRIX_HOMESERVER_URL is required")
+	}
+	u, err := url.Parse(m.HomeserverURL)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("MATRIX_HOMESERVER_URL must use http or https, got %q", u.Scheme)
+	}
+	if m.UserID == "" {
+		return errors.New("MATRIX_USER_ID is required")
+	}
+	if err := validateMXID(m.UserID); err != nil {
+		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	}
+	if m.DeviceID == "" {
+		return errors.New("MATRIX_DEVICE_ID is required")
+	}
+	if len(m.PickleKey) == 0 {
+		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required to encrypt the saved Matrix session")
 	}
 	return nil
 }

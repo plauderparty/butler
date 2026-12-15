@@ -27,6 +27,7 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 		pb.CollectionInvites,
 		pb.CollectionInbox,
 		pb.CollectionCryptoStatus,
+		pb.CollectionMatrixAuth,
 		pb.CollectionGroups,
 		pb.CollectionGroupMembers,
 		pb.CollectionGrants,
@@ -125,6 +126,9 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		}
 		if err := upEnvSeed(app); err != nil {
 			t.Fatalf("upEnvSeed pass %d: %v", i+1, err)
+		}
+		if err := upMatrixAuth(app); err != nil {
+			t.Fatalf("upMatrixAuth pass %d: %v", i+1, err)
 		}
 	}
 

@@ -22,7 +22,6 @@
     # Required secrets (provide via --extra-vars or vault).
     butler_homeserver_url: https://matrix.example.org
     butler_user_id: "@butler:example.org"
-    butler_access_token: ""
     butler_device_id: BUTLER
     butler_device_name: Butler
     butler_display_name: Butler

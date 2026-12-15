@@ -14,6 +14,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/directory"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/perms"
 	"github.com/plauderparty/butler/internal/plugin"
@@ -31,17 +32,18 @@ type Deps struct {
 }
 
 type healthResponse struct {
-	OK            bool   `json:"ok"`
-	Version       string `json:"version"`
-	UserID        string `json:"user_id"`
-	DeviceID      string `json:"device_id"`
-	UptimeSeconds int64  `json:"uptime_seconds"`
-	LastSyncAge   int64  `json:"last_sync_age_seconds"`
-	SyncStalled   bool   `json:"sync_stalled"`
-	CryptoReady   bool   `json:"crypto_ready"`
-	Rooms         int    `json:"rooms"`
-	OutboxPending int64  `json:"outbox_pending"`
-	AuthError     string `json:"auth_error,omitempty"`
+	OK            bool              `json:"ok"`
+	Version       string            `json:"version"`
+	UserID        string            `json:"user_id"`
+	DeviceID      string            `json:"device_id"`
+	UptimeSeconds int64             `json:"uptime_seconds"`
+	LastSyncAge   int64             `json:"last_sync_age_seconds"`
+	SyncStalled   bool              `json:"sync_stalled"`
+	CryptoReady   bool              `json:"crypto_ready"`
+	Rooms         int               `json:"rooms"`
+	OutboxPending int64             `json:"outbox_pending"`
+	AuthError     string            `json:"auth_error,omitempty"`
+	Auth          matrixauth.Status `json:"auth"`
 }
 
 // Register adds the routes to the PocketBase router.
@@ -183,7 +185,9 @@ func buildHealth(deps Deps) healthResponse {
 	} else {
 		stalled = time.Since(last) > 5*time.Minute
 	}
-	ok := deps.Bot.AuthError() == "" && !stalled
+	authStatus := deps.Bot.Auth().Status()
+	authOK := authStatus.State == matrixauth.StateReady || authStatus.State == matrixauth.StateRefreshing
+	ok := authStatus.SignedIn && authOK && deps.Bot.AuthError() == "" && !stalled
 	return healthResponse{
 		OK:            ok,
 		Version:       deps.Version,
@@ -196,6 +200,7 @@ func buildHealth(deps Deps) healthResponse {
 		Rooms:         deps.Bot.RoomCount(),
 		OutboxPending: deps.Bot.OutboxPending(),
 		AuthError:     deps.Bot.AuthError(),
+		Auth:          authStatus,
 	}
 }
 

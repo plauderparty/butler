@@ -23,6 +23,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
+	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 )
@@ -46,8 +47,10 @@ type Bot struct {
 	log zerolog.Logger
 	mdb *pbutil.DB
 
-	cli    *mautrix.Client
-	crypto *cryptohelper.CryptoHelper
+	auth     *matrixauth.Manager
+	clientMu sync.RWMutex
+	cli      *mautrix.Client
+	crypto   *cryptohelper.CryptoHelper
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
@@ -100,10 +103,26 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 	if err != nil {
 		return nil, err
 	}
+	logger := log.With().Str("component", "matrix").Logger()
+	api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 30*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("matrix auth API: %w", err)
+	}
+	store, err := matrixauth.NewPocketBaseStore(app, cfg.Matrix.PickleKey)
+	if err != nil {
+		return nil, fmt.Errorf("matrix credential store: %w", err)
+	}
+	auth := matrixauth.NewManager(store, api, matrixauth.Identity{
+		Homeserver: cfg.Matrix.HomeserverURL,
+		UserID:     cfg.Matrix.UserID,
+		DeviceID:   cfg.Matrix.DeviceID,
+	}, logger)
+
 	b := &Bot{
 		cfg:            cfg,
+		auth:           auth,
 		app:            app,
-		log:            log.With().Str("component", "matrix").Logger(),
+		log:            logger,
 		mdb:            mdb,
 		settings:       settings,
 		rooms:          make(map[id.RoomID]*RoomInfo),
@@ -158,7 +177,20 @@ func (b *Bot) Publish(ctx context.Context, evt events.Event) {
 }
 
 // Client exposes the underlying client for tools that need raw API access.
-func (b *Bot) Client() *mautrix.Client { return b.cli }
+func (b *Bot) Client() *mautrix.Client {
+	b.clientMu.RLock()
+	defer b.clientMu.RUnlock()
+	return b.cli
+}
+
+// Auth exposes session status and refresh management to diagnostics.
+func (b *Bot) Auth() *matrixauth.Manager { return b.auth }
+
+func (b *Bot) setClient(cli *mautrix.Client) {
+	b.clientMu.Lock()
+	b.cli = cli
+	b.clientMu.Unlock()
+}
 
 // Crypto exposes the crypto helper (nil when E2EE is disabled).
 func (b *Bot) Crypto() *cryptohelper.CryptoHelper { return b.crypto }
@@ -193,18 +225,20 @@ func (b *Bot) ReloadSettings() error {
 
 // UserID returns the bot's MXID.
 func (b *Bot) UserID() id.UserID {
-	if b.cli == nil {
+	cli := b.Client()
+	if cli == nil {
 		return ""
 	}
-	return b.cli.UserID
+	return cli.UserID
 }
 
 // DeviceID returns the bot's device ID.
 func (b *Bot) DeviceID() id.DeviceID {
-	if b.cli == nil {
+	cli := b.Client()
+	if cli == nil {
 		return ""
 	}
-	return b.cli.DeviceID
+	return cli.DeviceID
 }
 
 // StartedAt reports when Start succeeded.
@@ -235,28 +269,119 @@ func (b *Bot) RoomCount() int {
 	return len(b.rooms)
 }
 
-// Start connects to the homeserver and starts all background workers.
+// Start starts the session supervisor. The HTTP service can run while no
+// Matrix session exists yet; a saved or newly written login is adopted without
+// restarting the process.
 func (b *Bot) Start(parent context.Context) error {
 	if b.closed.Load() {
 		return errors.New("bot has already been stopped")
 	}
 	ctx, cancel := context.WithCancel(parent)
+	b.ctx = ctx
+	b.cancel = cancel
+	b.startedAt = time.Now()
 
-	cli, err := mautrix.NewClient(b.cfg.Matrix.HomeserverURL, id.UserID(b.cfg.Matrix.UserID), b.cfg.Matrix.AccessToken)
+	b.wg.Add(2)
+	go func() {
+		defer b.wg.Done()
+		b.auth.Run(ctx)
+	}()
+	go func() {
+		defer b.wg.Done()
+		b.connectionLoop(ctx)
+	}()
+	return nil
+}
+
+func (b *Bot) connectionLoop(ctx context.Context) {
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if b.Client() != nil {
+			return
+		}
+		changed := b.auth.Changed()
+		if _, err := b.auth.Reload(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			b.authErr.Store(err.Error())
+			if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
+				waitChange(ctx, changed)
+				continue
+			}
+		}
+		if !b.auth.SignedIn() {
+			b.authErr.Store("Matrix sign-in required: run `make login`")
+			waitChange(ctx, changed)
+			backoff = time.Second
+			continue
+		}
+
+		err := b.connect(ctx)
+		if err == nil {
+			b.authErr.Store("")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		b.authErr.Store(err.Error())
+		b.log.Warn().Err(err).Msg("matrix connection failed")
+		if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
+			waitChange(ctx, changed)
+			backoff = time.Second
+			continue
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-changed:
+			timer.Stop()
+			_, _ = b.auth.Reload(ctx)
+		case <-timer.C:
+		}
+		if backoff < time.Minute {
+			backoff *= 2
+		}
+	}
+}
+
+func waitChange(ctx context.Context, changed <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	}
+}
+
+func (b *Bot) connect(ctx context.Context) error {
+	token, err := b.auth.AccessToken(ctx)
 	if err != nil {
-		cancel()
+		return err
+	}
+	cli, err := mautrix.NewClient(b.cfg.Matrix.HomeserverURL, id.UserID(b.cfg.Matrix.UserID), token)
+	if err != nil {
 		return fmt.Errorf("create matrix client: %w", err)
 	}
+	cli.Client = matrixauth.NewHTTPClient(cli.Client, b.auth)
 	cli.Log = b.log
 	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
 	if b.cfg.Matrix.SyncTimeout > 0 {
 		cli.Client.Timeout = b.cfg.Matrix.SyncTimeout
 	}
-	b.cli = cli
+	if err := b.authenticate(ctx, cli); err != nil {
+		return err
+	}
+	if err := b.initCrypto(ctx, cli); err != nil {
+		return err
+	}
 
 	syncer, ok := cli.Syncer.(*mautrix.DefaultSyncer)
 	if !ok {
-		cancel()
 		return errors.New("unexpected default syncer type")
 	}
 	syncer.FilterJSON = &mautrix.Filter{
@@ -265,17 +390,6 @@ func (b *Bot) Start(parent context.Context) error {
 			State:    &mautrix.FilterPart{LazyLoadMembers: false},
 		},
 	}
-
-	if err := b.authenticate(ctx); err != nil {
-		cancel()
-		return err
-	}
-
-	if err := b.initCrypto(ctx); err != nil {
-		cancel()
-		return err
-	}
-
 	// Invite room state arrives as separate state events; move it onto the
 	// invite event so the policy can see the create/join-rules/name events.
 	syncer.OnSync(cli.MoveInviteState)
@@ -285,13 +399,10 @@ func (b *Bot) Start(parent context.Context) error {
 		return true
 	})
 
+	b.setClient(cli)
 	if err := b.applyProfile(ctx); err != nil {
 		b.log.Warn().Err(err).Msg("failed to apply profile at startup")
 	}
-
-	b.ctx = ctx
-	b.cancel = cancel
-	b.startedAt = time.Now()
 
 	// Hydrate and reconcile before /sync starts so a batch can never race the
 	// cache rebuild or the stale-room scan.
@@ -316,7 +427,7 @@ func (b *Bot) Start(parent context.Context) error {
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
-		b.runSync(ctx)
+		b.runSync(ctx, cli)
 	}()
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).
@@ -332,9 +443,9 @@ func (b *Bot) Stop() {
 	if !b.closed.CompareAndSwap(false, true) {
 		return
 	}
-	if b.cli != nil {
+	if cli := b.Client(); cli != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = b.cli.SetPresence(ctx, mautrix.ReqPresence{Presence: event.PresenceOffline, StatusMsg: "offline"})
+		_ = cli.SetPresence(ctx, mautrix.ReqPresence{Presence: event.PresenceOffline, StatusMsg: "offline"})
 		cancel()
 	}
 	if b.cancel != nil {
@@ -349,80 +460,71 @@ func (b *Bot) Stop() {
 	b.log.Info().Msg("matrix client stopped")
 }
 
-func (b *Bot) authenticate(ctx context.Context) error {
-	if b.cli.AccessToken == "" {
-		if b.cfg.Matrix.Password == "" {
-			return errors.New("no access token and no password configured")
-		}
-		if err := b.loginWithPassword(ctx); err != nil {
-			return err
-		}
-	}
-
-	who, err := b.cli.Whoami(ctx)
+func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
+	who, err := cli.Whoami(ctx)
 	if err != nil {
-		return fmt.Errorf("whoami failed (check MATRIX_ACCESS_TOKEN): %w", err)
+		return fmt.Errorf("whoami failed: %w", err)
 	}
-	if who.UserID != b.cli.UserID {
-		return fmt.Errorf("token belongs to %s but MATRIX_USER_ID is %s", who.UserID, b.cli.UserID)
+	if who.UserID != cli.UserID {
+		return fmt.Errorf("token belongs to %s but MATRIX_USER_ID is %s", who.UserID, cli.UserID)
 	}
 	if who.DeviceID == "" {
-		if b.cfg.Matrix.E2EE {
-			return errors.New("homeserver returned an empty device ID; a dedicated device is required for E2EE")
-		}
-	} else if b.cli.DeviceID != "" && who.DeviceID != b.cli.DeviceID {
-		return fmt.Errorf("token device ID %q does not match MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, b.cli.DeviceID)
-	} else {
-		b.cli.DeviceID = who.DeviceID
+		return errors.New("homeserver returned an empty device ID; a dedicated device is required for E2EE")
 	}
+	if cli.DeviceID != "" && who.DeviceID != cli.DeviceID {
+		return fmt.Errorf("token device ID %q does not match MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, cli.DeviceID)
+	}
+	cli.DeviceID = who.DeviceID
 	return nil
 }
 
-func (b *Bot) loginWithPassword(ctx context.Context) error {
-	req := &mautrix.ReqLogin{
-		Type: mautrix.AuthTypePassword,
-		Identifier: mautrix.UserIdentifier{
-			Type: mautrix.IdentifierTypeUser,
-			User: b.cfg.Matrix.UserID,
-		},
-		Password:                 b.cfg.Matrix.Password,
-		DeviceID:                 id.DeviceID(b.cfg.Matrix.DeviceID),
-		InitialDeviceDisplayName: b.cfg.Matrix.DeviceName,
-		StoreCredentials:         true,
-	}
-	resp, err := b.cli.Login(ctx, req)
-	if err != nil {
-		return fmt.Errorf("matrix login failed: %w", err)
-	}
-	b.cli.AccessToken = resp.AccessToken
-	b.cli.DeviceID = resp.DeviceID
-	return nil
-}
-
-func (b *Bot) runSync(ctx context.Context) {
+func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 	// This is a deliberate replacement for mautrix's SyncWithContext, which
 	// saves the next_batch token *before* dispatching events. Saving after a
 	// successful pass makes the inbox ledger at-least-once: a crash replays the
 	// batch and event_id de-duplication prevents double execution.
-	filterID, err := b.cli.Store.LoadFilterID(ctx, b.cli.UserID)
-	if err != nil {
-		b.log.Error().Err(err).Msg("cannot load sync filter")
-		return
-	}
-	if filterID == "" {
-		resFilter, ferr := b.cli.CreateFilter(ctx, b.cli.Syncer.GetFilterJSON(b.cli.UserID))
-		if ferr != nil {
-			b.log.Error().Err(ferr).Msg("cannot create sync filter")
+	var (
+		filterID string
+		err      error
+	)
+	for {
+		filterID, err = cli.Store.LoadFilterID(ctx, cli.UserID)
+		if err == nil && filterID == "" {
+			var resFilter *mautrix.RespCreateFilter
+			resFilter, err = cli.CreateFilter(ctx, cli.Syncer.GetFilterJSON(cli.UserID))
+			if err == nil {
+				filterID = resFilter.FilterID
+				err = cli.Store.SaveFilterID(ctx, cli.UserID, filterID)
+			}
+		}
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
 			return
 		}
-		filterID = resFilter.FilterID
-		if serr := b.cli.Store.SaveFilterID(ctx, b.cli.UserID, filterID); serr != nil {
-			b.log.Error().Err(serr).Msg("cannot persist sync filter")
+		b.log.Warn().Err(err).Msg("cannot prepare sync filter; retrying")
+		if matrixauth.AuthRequired(err) {
+			changed := b.auth.Changed()
+			_, _ = b.auth.Reload(ctx)
+			if !b.auth.SignedIn() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-changed:
+				}
+				_, _ = b.auth.Reload(ctx)
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
 			return
+		case <-time.After(time.Second):
 		}
 	}
 
-	since, err := b.cli.Store.LoadNextBatch(ctx, b.cli.UserID)
+	since, err := cli.Store.LoadNextBatch(ctx, cli.UserID)
 	if err != nil {
 		b.log.Error().Err(err).Msg("cannot load sync token")
 		return
@@ -438,27 +540,32 @@ func (b *Bot) runSync(ctx context.Context) {
 		if since == "" || failures > 0 {
 			timeout = 0
 		}
-		resp, err := b.cli.SyncRequest(ctx, timeout, since, filterID, false, b.cli.SyncPresence)
+		resp, err := cli.SyncRequest(ctx, timeout, since, filterID, false, cli.SyncPresence)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
 			failures++
-			if errors.Is(err, mautrix.MUnknownToken) {
+			if matrixauth.AuthRequired(err) {
 				b.authErr.Store(err.Error())
-				b.log.Error().Err(err).Msg("token rejected; trying password re-login if configured")
-				if b.cfg.Matrix.Password != "" {
-					if lerr := b.loginWithPassword(ctx); lerr == nil {
-						b.authErr.Store("")
-						b.syncErr.Store("")
-						failures = 0
-						continue
+				b.log.Error().Err(err).Msg("Matrix sign-in is required; waiting for a new login")
+				changed := b.auth.Changed()
+				_, _ = b.auth.Reload(ctx)
+				if !b.auth.SignedIn() {
+					select {
+					case <-ctx.Done():
+						return
+					case <-changed:
 					}
+					_, _ = b.auth.Reload(ctx)
 				}
-				b.Alert(ctx, "Matrix access token was rejected. Update MATRIX_ACCESS_TOKEN and restart the bot.")
-				return
+				b.authErr.Store("")
+				b.syncErr.Store("")
+				failures = 0
+				backoff = time.Second
+				continue
 			}
-			wait, fatal := b.failedSyncWait(resp, err)
+			wait, fatal := b.failedSyncWait(cli, resp, err)
 			if fatal != nil {
 				b.log.Error().Err(fatal).Msg("fatal sync error")
 				return
@@ -483,7 +590,7 @@ func (b *Bot) runSync(ctx context.Context) {
 
 		processed := false
 		for attempt := 0; attempt < 3; attempt++ {
-			perr := b.cli.Syncer.ProcessResponse(ctx, resp, since)
+			perr := cli.Syncer.ProcessResponse(ctx, resp, since)
 			if perr == nil {
 				perr = b.takeSyncErr()
 			}
@@ -503,7 +610,7 @@ func (b *Bot) runSync(ctx context.Context) {
 			b.Alert(ctx, "A sync batch could not be processed after retries and was skipped. Check the logs.")
 		}
 
-		if err := b.cli.Store.SaveNextBatch(ctx, b.cli.UserID, resp.NextBatch); err != nil {
+		if err := cli.Store.SaveNextBatch(ctx, cli.UserID, resp.NextBatch); err != nil {
 			b.log.Error().Err(err).Msg("cannot persist sync token; will retry the same batch")
 			select {
 			case <-ctx.Done():
@@ -527,11 +634,11 @@ func (b *Bot) takeSyncErr() error {
 }
 
 // failedSyncWait mirrors mautrix's backoff hook and lets it veto retries.
-func (b *Bot) failedSyncWait(resp *mautrix.RespSync, err error) (time.Duration, error) {
-	if b.cli.Syncer == nil {
+func (b *Bot) failedSyncWait(cli *mautrix.Client, resp *mautrix.RespSync, err error) (time.Duration, error) {
+	if cli.Syncer == nil {
 		return time.Second, nil
 	}
-	wait, ferr := b.cli.Syncer.OnFailedSync(resp, err)
+	wait, ferr := cli.Syncer.OnFailedSync(resp, err)
 	if ferr != nil {
 		return 0, ferr
 	}

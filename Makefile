@@ -130,8 +130,14 @@ env: ## Create .env and a writable data directory
 	@mkdir -p data
 	@$(DOCKER) run --rm -v "$(CURDIR)/data:/data" $(ALPINE_IMAGE) chown -R 10001:10001 /data
 
-login: env ## Create the bot device and print its access token
-	$(COMPOSE) run --rm --build butler login
+BUTLER_LOGIN_PORT ?= 8765
+
+login: env ## Sign in and save an automatically renewable Matrix session
+	$(COMPOSE) run --rm --build \
+		-p 127.0.0.1:$(BUTLER_LOGIN_PORT):$(BUTLER_LOGIN_PORT) \
+		butler login \
+		--listen 0.0.0.0:$(BUTLER_LOGIN_PORT) \
+		--redirect-url http://127.0.0.1:$(BUTLER_LOGIN_PORT)/callback
 
 up: env ## Build and start the stack
 	VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) $(COMPOSE) up -d --build

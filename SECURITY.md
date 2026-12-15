@@ -10,14 +10,16 @@ vulnerability.
 
 The bot holds:
 
-- A Matrix access token for its own device.
+- Access and refresh tokens for its own Matrix device, encrypted at rest.
 - The Olm/Megolm private keys for that device.
 - PocketBase superuser-adjacent configuration (groups, grants, tools).
 
-Anyone with the database or backups can read encrypted history the bot has
-seen and impersonate the bot until the device is logged out. Treat `data.db`,
-`MATRIX_ACCESS_TOKEN`, `MATRIX_CRYPTO_PICKLE_KEY` and backups as top-tier
-secrets.
+The Matrix session payload is sealed with a key derived from
+`MATRIX_CRYPTO_PICKLE_KEY`. Anyone with both the database/backup and that key
+can read encrypted history the bot has seen and impersonate the bot until the
+device is logged out. Treat `data.db`, `MATRIX_CRYPTO_PICKLE_KEY` and backups
+as top-tier secrets, and keep the key separate from backups. The interactive
+password is never stored.
 
 ## Hardening checklist
 
@@ -29,8 +31,8 @@ secrets.
 - Store `.env` with mode `0600`, owned by the deploy user.
 - Encrypt backups at rest and restrict access.
 - Run one replica against one data volume.
-- Rotate the access token if it may have leaked; the device and keys stay the
-  same.
+- Revoke the session and run `make login` if credentials may have leaked. Do not
+  delete or replace the device; that loses access to encrypted history.
 
 ## E2EE
 

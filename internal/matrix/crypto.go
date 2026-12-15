@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -18,7 +19,7 @@ import (
 // initCrypto wires mautrix's cryptohelper to the shared PocketBase database.
 // The helper creates its own tables inside data.db, so a PocketBase backup
 // snapshot includes the Olm account and all Megolm sessions.
-func (b *Bot) initCrypto(ctx context.Context) error {
+func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if !b.cfg.Matrix.E2EE {
 		if b.cfg.Matrix.RequireE2EE {
 			return fmt.Errorf("E2EE is required but disabled")
@@ -28,9 +29,9 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 		return nil
 	}
 
-	helper, err := cryptohelper.NewCryptoHelper(b.cli, b.cfg.Matrix.PickleKey, b.mdb.Database())
+	helper, err := cryptohelper.NewCryptoHelper(cli, b.cfg.Matrix.PickleKey, b.mdb.Database())
 	if err != nil {
-		return b.cryptoFailure(ctx, fmt.Errorf("create crypto helper: %w", err))
+		return b.cryptoFailure(ctx, cli, fmt.Errorf("create crypto helper: %w", err))
 	}
 	helper.DecryptErrorCallback = func(evt *event.Event, err error) {
 		b.log.Warn().
@@ -41,12 +42,12 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 			Msg("failed to decrypt event")
 	}
 	if err := helper.Init(ctx); err != nil {
-		return b.cryptoFailure(ctx, fmt.Errorf(
+		return b.cryptoFailure(ctx, cli, fmt.Errorf(
 			"initialise crypto: %w (hint: if this device was logged out or deleted on the homeserver, "+
 				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
 	}
 	b.crypto = helper
-	b.cli.Crypto = helper
+	cli.Crypto = helper
 	b.cryptoReady.Store(true)
 
 	if err := b.saveCryptoStatus(ctx, helper, ""); err != nil {
@@ -58,9 +59,9 @@ func (b *Bot) initCrypto(ctx context.Context) error {
 	return nil
 }
 
-func (b *Bot) cryptoFailure(ctx context.Context, err error) error {
-	if b.cli != nil {
-		b.cli.Crypto = nil
+func (b *Bot) cryptoFailure(ctx context.Context, cli *mautrix.Client, err error) error {
+	if cli != nil {
+		cli.Crypto = nil
 	}
 	b.crypto = nil
 	b.cryptoReady.Store(false)
