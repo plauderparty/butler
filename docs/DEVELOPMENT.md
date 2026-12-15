@@ -19,15 +19,51 @@ in the gitignored `.cache/`.
 | `make vuln` | govulncheck |
 | `make deps-check` | Read-only update report |
 | `make deps-update` | Ordered update and verification |
+| `make dev` | Production-like stack with live reload and unified logs |
 | `make login`, `make up`, `make logs`, `make shell` | Runtime (`login` publishes a loopback callback) |
 | `make backup`, `make restore` | Data |
 | `make ui-css` | Rebuild the minified public website CSS |
 | `make version-bump`, `make release-check` | Release |
 
+## Live development
+
+`make dev` extends `docker-compose.yml` with `docker-compose.dev.yml`. It uses
+the same `.env`, `./data`, port and Compose project as `make up`, and keeps the
+same runtime hardening: non-root user, read-only root filesystem, dropped
+capabilities, healthcheck and stop grace period. Stop an existing stack with
+`make down` before switching to development mode; if the project already has
+containers that were not started by `make dev`, the script refuses to take
+them over.
+
+The development image contains the Go toolchain and a small supervisor
+(`cmd/devserve`). The source tree is mounted read-only; Go caches and the
+temporary binary live in named volumes. Saves are debounced, then the
+supervisor rebuilds with the production tags and settings and restarts the
+application inside the same container. Logs therefore stay connected across a
+reload. A failed build leaves the previous process running and prints the
+compiler error. If the application exits on its own, it stays stopped until
+the next source change.
+
+Go code, migrations, templates and embedded assets are reloaded this way.
+Generated CSS is rebuilt when `internal/ui/assets/css/site.css` changes;
+editing `internal/ui/src/styles.css` still requires `make ui-css` first.
+Changes to `.env`, Compose files, the Dockerfile or the supervisor itself
+require restarting `make dev`. Migrations run on the restarted process just as
+they do in production, against the same `./data` directory.
+
+While running, the script follows the logs of every active service in the
+stack, including optional profiles such as `COMPOSE_PROFILES=tls`. The first
+Ctrl+C starts a graceful stop and keeps the logs visible. A second Ctrl+C, or
+the timeout, kills any containers that are still running. The default timeout
+is 30 seconds; override it with `DEV_STOP_TIMEOUT` (for example,
+`make dev DEV_STOP_TIMEOUT=10`). `DEV_LOG_TAIL` controls how many existing log
+lines are shown before following (default 100).
+
 ## Layout
 
 ```
 main.go                     CLI wiring (serve, login, version, migrate, superuser)
+cmd/devserve                Development build/watch supervisor (not in production)
 internal/app                PocketBase + bot + tools + jobs lifecycle
 internal/config             environment parsing and validation
 internal/matrix             client, E2EE, sync, state, invites, spaces, outbox

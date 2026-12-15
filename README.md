@@ -73,7 +73,7 @@ chmod 600 .env
 # edit .env: homeserver, user, device, pickle key, owners
 
 make login      # browser OIDC/SSO or username + password
-make up
+make up         # or: make dev for live reload and combined container logs
 ```
 
 `make login` discovers the homeserver's available methods. Browser sign-in

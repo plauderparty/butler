@@ -35,6 +35,37 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -o /out/butler .
 
 # ---------------------------------------------------------------------------
+# Development
+# ---------------------------------------------------------------------------
+# The source tree is mounted read-only at runtime. Build output and Go caches
+# live in volumes, and the supervisor is the only development-only binary.
+FROM ${GO_IMAGE} AS dev
+
+RUN apk add --no-cache ca-certificates tzdata \
+    && addgroup -S -g 10001 butler \
+    && adduser -S -D -H -u 10001 -G butler butler \
+    && mkdir -p /app /devbuild /cache/go-build /cache/gomod /tmp \
+    && chown -R butler:butler /devbuild /cache
+
+ENV CGO_ENABLED=0 \
+    GOTOOLCHAIN=local \
+    HOME=/tmp \
+    GOCACHE=/cache/go-build \
+    GOMODCACHE=/cache/gomod
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+COPY cmd/devserve ./cmd/devserve
+RUN go build -trimpath -buildvcs=false -o /usr/local/bin/devserve ./cmd/devserve \
+    && rm -rf /src/cmd
+
+WORKDIR /app
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/devserve"]
+
+# ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
 FROM ${ALPINE_IMAGE} AS runtime

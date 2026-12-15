@@ -34,7 +34,7 @@ DOCKER_GO := $(DOCKER) run --rm \
 	$(GO_IMAGE)
 
 .PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update ui-css \
-	env login up down restart logs ps pull shell backup restore version-bump release-check clean
+	env login dev up down restart logs ps pull shell backup restore version-bump release-check clean
 
 help: ## Show this help (default)
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
@@ -136,6 +136,9 @@ login: env ## Sign in and save an automatically renewable Matrix session
 	$(COMPOSE) run --rm --build \
 		-p 127.0.0.1:$(BUTLER_LOGIN_PORT):$(BUTLER_LOGIN_PORT) \
 		butler login --listen 0.0.0.0:$(BUTLER_LOGIN_PORT)
+
+dev: env ## Run the stack with live code reload and unified container logs
+	@bash scripts/dev.sh
 
 up: env ## Build and start the stack
 	VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) $(COMPOSE) up -d --build

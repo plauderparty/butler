@@ -1,0 +1,29 @@
+services:
+  butler:
+    image: butler-dev:local
+    build:
+      target: dev
+    restart: "no"
+    environment:
+      DEV_SOURCE_DIR: /src
+      DEV_BUILD_DIR: /devbuild
+      DEV_APP_DIR: /app
+      DEV_VERSION: ${VERSION:-dev}
+      DEV_COMMIT: ${COMMIT:-none}
+      DEV_BUILD_DATE: ${BUILD_DATE:-unknown}
+    volumes:
+      - .:/src:ro
+      - dev_build:/devbuild
+      - dev_gomod:/cache/gomod
+      - dev_gobuild:/cache/go-build
+    labels:
+      com.plauderparty.butler.dev: "true"
+
+  caddy:
+    labels:
+      com.plauderparty.butler.dev: "true"
+
+volumes:
+  dev_build:
+  dev_gomod:
+  dev_gobuild:
