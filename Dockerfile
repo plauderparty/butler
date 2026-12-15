@@ -21,9 +21,9 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
 
-ARG VERSION=dev
-ARG COMMIT=none
-ARG BUILD_DATE=unknown
+ARG VERSION
+ARG COMMIT
+ARG BUILD_DATE
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

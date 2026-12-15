@@ -56,9 +56,8 @@ build: ## Build the container image
 
 build-bin: ## Compile the binary into ./bin
 	@mkdir -p bin .cache
-	$(DOCKER_GO) go build -trimpath -tags goolm \
-		-ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(BUILD_DATE)" \
-		-o bin/butler .
+	$(DOCKER_GO) env VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) \
+		sh scripts/build.sh bin/butler
 
 test: ## Run all unit tests
 	@mkdir -p .cache

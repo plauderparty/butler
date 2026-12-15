@@ -38,7 +38,7 @@ jobs:
               if [ -n "$unformatted" ]; then echo "unformatted:"; echo "$unformatted"; exit 1; fi
               go vet -tags goolm ./...
               go test -tags goolm -count=1 ./...
-              go build -trimpath -tags goolm -o /tmp/butler .
+              sh scripts/build.sh /tmp/butler
             '
 
       - name: Race tests

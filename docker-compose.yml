@@ -12,9 +12,9 @@ services:
     build:
       context: .
       args:
-        VERSION: ${VERSION:-dev}
-        COMMIT: ${COMMIT:-none}
-        BUILD_DATE: ${BUILD_DATE:-unknown}
+        VERSION: ${VERSION:-}
+        COMMIT: ${COMMIT:-}
+        BUILD_DATE: ${BUILD_DATE:-}
     restart: unless-stopped
     env_file:
       - .env
