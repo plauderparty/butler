@@ -129,7 +129,7 @@ func newLoginCommand(pbApp *pocketbase.PocketBase, cfg *config.Config) *cobra.Co
 			if err != nil {
 				return err
 			}
-			api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 30*time.Second)
+			api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 0)
 			if err != nil {
 				return err
 			}
@@ -164,7 +164,7 @@ func newLoginCommand(pbApp *pocketbase.PocketBase, cfg *config.Config) *cobra.Co
 			return nil
 		},
 	}
-	command.Flags().StringVar(&listen, "listen", "127.0.0.1:8765", "loopback callback listen address")
+	command.Flags().StringVar(&listen, "listen", matrixauth.DefaultLoginCallbackBind, "loopback callback listen address")
 	command.Flags().StringVar(&redirect, "redirect-url", "", "browser redirect URL (default derived from --listen)")
 	command.Flags().StringVar(&method, "method", "auto", "login method: auto, oauth, sso or password")
 	return command

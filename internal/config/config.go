@@ -271,6 +271,24 @@ func Load() (*Config, error) {
 // ValidateForServe performs the checks that only matter when the bot actually
 // connects to a homeserver.
 func (m *Matrix) ValidateForServe() error {
+	if err := m.validateIdentity(); err != nil {
+		return err
+	}
+	if !m.E2EE && m.RequireE2EE {
+		return errors.New("MATRIX_E2EE_REQUIRED is set but MATRIX_E2EE_ENABLED is false")
+	}
+	return nil
+}
+
+// ValidateForLogin uses the same identity and encryption requirements as the
+// running bot. The login command does not need the E2EE policy check.
+func (m *Matrix) ValidateForLogin() error {
+	return m.validateIdentity()
+}
+
+// validateIdentity is the single validation path for the homeserver, bot
+// identity and the key that protects both E2EE state and the saved session.
+func (m *Matrix) validateIdentity() error {
 	if m.HomeserverURL == "" {
 		return errors.New("MATRIX_HOMESERVER_URL is required")
 	}
@@ -292,38 +310,6 @@ func (m *Matrix) ValidateForServe() error {
 	}
 	if len(m.PickleKey) == 0 {
 		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required (generate one with: openssl rand -base64 32); it protects E2EE state and the saved Matrix login")
-	}
-	if !m.E2EE && m.RequireE2EE {
-		return errors.New("MATRIX_E2EE_REQUIRED is set but MATRIX_E2EE_ENABLED is false")
-	}
-	return nil
-}
-
-// ValidateForLogin performs the additional checks needed by the interactive
-// login command. Credentials are never read from the environment, but the
-// encryption key is needed to protect the saved session.
-func (m *Matrix) ValidateForLogin() error {
-	if m.HomeserverURL == "" {
-		return errors.New("MATRIX_HOMESERVER_URL is required")
-	}
-	u, err := url.Parse(m.HomeserverURL)
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("MATRIX_HOMESERVER_URL must use http or https, got %q", u.Scheme)
-	}
-	if m.UserID == "" {
-		return errors.New("MATRIX_USER_ID is required")
-	}
-	if err := validateMXID(m.UserID); err != nil {
-		return fmt.Errorf("MATRIX_USER_ID: %w", err)
-	}
-	if m.DeviceID == "" {
-		return errors.New("MATRIX_DEVICE_ID is required")
-	}
-	if len(m.PickleKey) == 0 {
-		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required to encrypt the saved Matrix session")
 	}
 	return nil
 }

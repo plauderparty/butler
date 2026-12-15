@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const DefaultLoginCallbackBind = "127.0.0.1:8765"
+
 // LoginConfig is the installation identity an interactive login must match.
 type LoginConfig struct {
 	HomeserverURL string
@@ -37,7 +39,7 @@ func NewLoginService(cfg LoginConfig, api *API, store Store, prompt Prompter) (*
 		return nil, fmt.Errorf("homeserver URL, user ID and device ID are required for login")
 	}
 	if cfg.CallbackBind == "" {
-		cfg.CallbackBind = "127.0.0.1:8765"
+		cfg.CallbackBind = DefaultLoginCallbackBind
 	}
 	if cfg.RedirectURL == "" {
 		redirect, err := DefaultRedirectURL(cfg.CallbackBind)
@@ -67,11 +69,11 @@ func (s *LoginService) Run(ctx context.Context) (Credential, error) {
 		cred Credential
 	)
 	switch method {
-	case "password":
+	case MethodPassword:
 		cred, err = s.loginPassword(ctx)
-	case "sso":
+	case MethodSSO:
 		cred, err = s.loginSSO(ctx)
-	case "oauth":
+	case MethodOAuth:
 		cred, err = s.loginOAuth(ctx, caps.Metadata)
 	default:
 		err = fmt.Errorf("unknown login method %q", method)
@@ -92,16 +94,16 @@ func (s *LoginService) Run(ctx context.Context) (Credential, error) {
 	return saved.Credential, nil
 }
 
-func (s *LoginService) selectMethod(ctx context.Context, caps Capabilities) (string, error) {
+func (s *LoginService) selectMethod(ctx context.Context, caps Capabilities) (AuthMethod, error) {
 	var choices []Choice
 	if caps.OAuth {
-		choices = append(choices, Choice{ID: "oauth", Label: "Browser sign-in (OIDC)", Note: "recommended when available"})
+		choices = append(choices, Choice{ID: string(MethodOAuth), Label: "Browser sign-in (OIDC)", Note: "recommended when available"})
 	}
 	if caps.SSO {
-		choices = append(choices, Choice{ID: "sso", Label: "Browser sign-in (Matrix SSO)"})
+		choices = append(choices, Choice{ID: string(MethodSSO), Label: "Browser sign-in (Matrix SSO)"})
 	}
 	if caps.Password {
-		choices = append(choices, Choice{ID: "password", Label: "Username and password"})
+		choices = append(choices, Choice{ID: string(MethodPassword), Label: "Username and password"})
 	}
 	if len(choices) == 0 {
 		return "", fmt.Errorf("homeserver advertises no supported login method (need OIDC, SSO or password)")
@@ -109,15 +111,16 @@ func (s *LoginService) selectMethod(ctx context.Context, caps Capabilities) (str
 	if desired := strings.ToLower(strings.TrimSpace(s.cfg.Method)); desired != "" && desired != "auto" {
 		for _, choice := range choices {
 			if choice.ID == desired {
-				return desired, nil
+				return AuthMethod(desired), nil
 			}
 		}
 		return "", fmt.Errorf("login method %q is not offered by this homeserver", desired)
 	}
 	if len(choices) == 1 {
-		return choices[0].ID, nil
+		return AuthMethod(choices[0].ID), nil
 	}
-	return s.prompt.Choose(ctx, "Choose how to sign in:", choices)
+	selected, err := s.prompt.Choose(ctx, "Choose how to sign in:", choices)
+	return AuthMethod(selected), err
 }
 
 func (s *LoginService) loginPassword(ctx context.Context) (Credential, error) {

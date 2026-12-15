@@ -16,7 +16,10 @@ import (
 	"maunium.net/go/mautrix"
 )
 
-const maxAPIResponse = 1 << 20
+const (
+	maxAPIResponse    = 1 << 20
+	DefaultAPITimeout = 30 * time.Second
+)
 
 // TokenSet is the token material returned by a login or refresh response.
 type TokenSet struct {
@@ -58,7 +61,7 @@ func NewAPI(homeserver string, timeout time.Duration) (*API, error) {
 		return nil, fmt.Errorf("invalid homeserver URL: %w", err)
 	}
 	if timeout <= 0 {
-		timeout = 30 * time.Second
+		timeout = DefaultAPITimeout
 	}
 	return &API{
 		base: base,

@@ -5,10 +5,13 @@ package matrixauth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+
+	"github.com/plauderparty/butler/internal/pb"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -52,13 +55,13 @@ func TestPocketBaseStoreEncryptsAndComparesRevision(t *testing.T) {
 	if rec.Revision != 1 {
 		t.Fatalf("revision = %d, want 1", rec.Revision)
 	}
-	stored, err := app.FindRecordById("matrix_auth", "matrixauth00001")
+	stored, err := app.FindRecordById(pb.CollectionMatrixAuth, pb.MatrixAuthRecordID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := stored.GetString("payload")
+	payload := stored.GetString(pb.FieldAuthPayload)
 	for _, secret := range []string{"secret-access-token", "secret-refresh-token", "client-secret"} {
-		if payload == secret || containsString(payload, secret) {
+		if payload == secret || strings.Contains(payload, secret) {
 			t.Fatalf("ciphertext contains plaintext %q", secret)
 		}
 	}
@@ -113,13 +116,4 @@ func TestPocketBaseStoreEncryptsAndComparesRevision(t *testing.T) {
 	if final.Credential.AccessToken != "interactive-login" || final.Revision != 3 {
 		t.Fatalf("re-login result = %+v rev=%d", final.Credential, final.Revision)
 	}
-}
-
-func containsString(haystack, needle string) bool {
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
-		}
-	}
-	return false
 }

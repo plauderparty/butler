@@ -213,17 +213,6 @@ func (m *Manager) SignedIn() bool {
 	return m.rec != nil && m.state != StateReauthRequired
 }
 
-// Snapshot returns a metadata-only copy of the current session.
-func (m *Manager) Snapshot() (homeserver, userID, deviceID string, ok bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.rec == nil {
-		return "", "", "", false
-	}
-	c := m.rec.Credential
-	return c.Homeserver, c.UserID, c.DeviceID, true
-}
-
 // Status returns a sanitized operational view for health endpoints.
 func (m *Manager) Status() Status {
 	m.mu.RLock()
@@ -307,6 +296,7 @@ func (m *Manager) Refresh(ctx context.Context, rejectedToken string) (string, er
 
 	m.mu.Lock()
 	m.state = StateRefreshing
+	m.lastErr = ""
 	m.broadcastLocked()
 	m.mu.Unlock()
 

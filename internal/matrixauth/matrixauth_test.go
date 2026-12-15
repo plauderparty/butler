@@ -33,7 +33,6 @@ type memStore struct {
 func (s *memStore) Load(context.Context) (*Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.loads++
 	if s.rec == nil {
 		return nil, ErrNotSignedIn
 	}

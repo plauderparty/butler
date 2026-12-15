@@ -149,8 +149,10 @@ func (s *PocketBaseStore) update(ctx context.Context, expected int64, cred Crede
 	// The revision predicate is the compare-and-swap. PocketBase's record
 	// Save only updates by id and would allow an older refresh response to
 	// overwrite a newer interactive login.
-	res, err := s.app.DB().NewQuery(
-		"UPDATE matrix_auth SET payload = {:payload}, revision = {:revision}, updated = {:updated} WHERE id = {:id} AND revision = {:expected}").
+	query := fmt.Sprintf(
+		"UPDATE %s SET payload = {:payload}, revision = {:revision}, updated = {:updated} WHERE id = {:id} AND revision = {:expected}",
+		pb.CollectionMatrixAuth)
+	res, err := s.app.DB().NewQuery(query).
 		Bind(dbx.Params{
 			"payload":  payload,
 			"revision": next,

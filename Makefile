@@ -135,9 +135,7 @@ BUTLER_LOGIN_PORT ?= 8765
 login: env ## Sign in and save an automatically renewable Matrix session
 	$(COMPOSE) run --rm --build \
 		-p 127.0.0.1:$(BUTLER_LOGIN_PORT):$(BUTLER_LOGIN_PORT) \
-		butler login \
-		--listen 0.0.0.0:$(BUTLER_LOGIN_PORT) \
-		--redirect-url http://127.0.0.1:$(BUTLER_LOGIN_PORT)/callback
+		butler login --listen 0.0.0.0:$(BUTLER_LOGIN_PORT)
 
 up: env ## Build and start the stack
 	VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) $(COMPOSE) up -d --build

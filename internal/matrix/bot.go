@@ -88,7 +88,7 @@ type Bot struct {
 	startedAt   time.Time
 	lastSyncAt  atomic.Int64
 	cryptoReady atomic.Bool
-	authErr     atomic.Value
+	connErr     atomic.Value
 	syncErr     atomic.Value
 
 	ctx    context.Context
@@ -104,7 +104,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		return nil, err
 	}
 	logger := log.With().Str("component", "matrix").Logger()
-	api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 30*time.Second)
+	api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 0)
 	if err != nil {
 		return nil, fmt.Errorf("matrix auth API: %w", err)
 	}
@@ -137,7 +137,6 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		intentionalAt:  make(map[id.RoomID]time.Time),
 		walking:        make(map[id.RoomID]struct{}),
 	}
-	b.authErr.Store("")
 	b.syncErr.Store("")
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
@@ -256,10 +255,23 @@ func (b *Bot) LastSync() time.Time {
 // CryptoReady reports whether the Olm machine initialised.
 func (b *Bot) CryptoReady() bool { return b.cryptoReady.Load() }
 
-// AuthError returns a fatal authentication error, if any.
+// AuthError derives the current authentication/connection problem from the
+// session manager and the last connection attempt. There is no second copy of
+// auth state in the bot.
 func (b *Bot) AuthError() string {
-	v, _ := b.authErr.Load().(string)
-	return v
+	st := b.auth.Status()
+	switch st.State {
+	case matrixauth.StateSignedOut:
+		return "Matrix sign-in required: run `make login`"
+	case matrixauth.StateReauthRequired, matrixauth.StateError:
+		if st.LastError != "" {
+			return st.LastError
+		}
+	}
+	if v, _ := b.connErr.Load().(string); v != "" {
+		return v
+	}
+	return st.LastError
 }
 
 // RoomCount returns the number of mirrored rooms.
@@ -307,34 +319,33 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			b.authErr.Store(err.Error())
 			if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
 				waitChange(ctx, changed)
 				continue
 			}
 		}
 		if !b.auth.SignedIn() {
-			b.authErr.Store("Matrix sign-in required: run `make login`")
 			waitChange(ctx, changed)
 			backoff = time.Second
 			continue
 		}
 
+		b.connErr.Store("")
 		err := b.connect(ctx)
 		if err == nil {
-			b.authErr.Store("")
+			b.connErr.Store("")
 			return
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		b.authErr.Store(err.Error())
 		b.log.Warn().Err(err).Msg("matrix connection failed")
 		if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
 			waitChange(ctx, changed)
 			backoff = time.Second
 			continue
 		}
+		b.connErr.Store(err.Error())
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -547,7 +558,6 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 		if err != nil {
 			failures++
 			if matrixauth.AuthRequired(err) {
-				b.authErr.Store(err.Error())
 				b.log.Error().Err(err).Msg("Matrix sign-in is required; waiting for a new login")
 				changed := b.auth.Changed()
 				_, _ = b.auth.Reload(ctx)
@@ -559,7 +569,6 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 					}
 					_, _ = b.auth.Reload(ctx)
 				}
-				b.authErr.Store("")
 				b.syncErr.Store("")
 				failures = 0
 				backoff = time.Second

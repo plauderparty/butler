@@ -186,8 +186,9 @@ func buildHealth(deps Deps) healthResponse {
 		stalled = time.Since(last) > 5*time.Minute
 	}
 	authStatus := deps.Bot.Auth().Status()
+	authErr := deps.Bot.AuthError()
 	authOK := authStatus.State == matrixauth.StateReady || authStatus.State == matrixauth.StateRefreshing
-	ok := authStatus.SignedIn && authOK && deps.Bot.AuthError() == "" && !stalled
+	ok := authStatus.SignedIn && authOK && authErr == "" && !stalled
 	return healthResponse{
 		OK:            ok,
 		Version:       deps.Version,
@@ -199,7 +200,7 @@ func buildHealth(deps Deps) healthResponse {
 		CryptoReady:   deps.Bot.CryptoReady(),
 		Rooms:         deps.Bot.RoomCount(),
 		OutboxPending: deps.Bot.OutboxPending(),
-		AuthError:     deps.Bot.AuthError(),
+		AuthError:     authErr,
 		Auth:          authStatus,
 	}
 }
