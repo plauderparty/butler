@@ -155,16 +155,13 @@ func (s *LoginService) loginSSO(ctx context.Context) (Credential, error) {
 	q.Set("state", state)
 	redirect.RawQuery = q.Encode()
 
-	cb, listenErr := listenCallback(s.cfg.CallbackBind, s.cfg.RedirectURL, state)
-	if cb != nil {
-		defer cb.Close()
-	}
-	authURL, err := s.api.SSORedirectURL(ctx, redirect.String())
-	if err != nil {
-		return Credential{}, fmt.Errorf("start Matrix SSO: %w", err)
-	}
-	s.printBrowserInstructions(authURL, listenErr)
-	values, err := waitCallback(ctx, cb, s.cfg.RedirectURL, state, s.prompt)
+	values, err := s.browserLogin(ctx, state, func() (string, error) {
+		authURL, err := s.api.SSORedirectURL(ctx, redirect.String())
+		if err != nil {
+			return "", fmt.Errorf("start Matrix SSO: %w", err)
+		}
+		return authURL, nil
+	})
 	if err != nil {
 		return Credential{}, err
 	}
@@ -226,12 +223,9 @@ func (s *LoginService) loginOAuth(ctx context.Context, meta *OAuthMetadata) (Cre
 	q.Set("login_hint", "mxid:"+s.cfg.UserID)
 	authURL.RawQuery = q.Encode()
 
-	cb, listenErr := listenCallback(s.cfg.CallbackBind, s.cfg.RedirectURL, state)
-	if cb != nil {
-		defer cb.Close()
-	}
-	s.printBrowserInstructions(authURL.String(), listenErr)
-	values, err := waitCallback(ctx, cb, s.cfg.RedirectURL, state, s.prompt)
+	values, err := s.browserLogin(ctx, state, func() (string, error) {
+		return authURL.String(), nil
+	})
 	if err != nil {
 		return Credential{}, err
 	}
@@ -250,11 +244,24 @@ func (s *LoginService) loginOAuth(ctx context.Context, meta *OAuthMetadata) (Cre
 	return s.verifyTokens(ctx, MethodOAuth, kind, tokens, reg)
 }
 
-func (s *LoginService) printBrowserInstructions(authURL string, listenErr error) {
+func (s *LoginService) browserLogin(ctx context.Context, state string, makeURL func() (string, error)) (url.Values, error) {
+	cb, listenErr := listenCallback(s.cfg.CallbackBind, s.cfg.RedirectURL, state)
+	if cb != nil {
+		defer cb.Close()
+	}
+	authURL, err := makeURL()
+	if err != nil {
+		return nil, err
+	}
 	s.prompt.Printf("\nOpen this URL in a browser to sign in:\n\n  %s\n\n", authURL)
 	if listenErr != nil {
 		s.prompt.Printf("The local callback listener could not start (%v). After signing in, copy the full redirect URL from the browser address bar and paste it below.\n", listenErr)
 	}
+	values, err := waitCallback(ctx, cb, s.cfg.RedirectURL, state, s.prompt)
+	if cb != nil {
+		cb.Close()
+	}
+	return values, err
 }
 
 func (s *LoginService) verifyTokens(ctx context.Context, method AuthMethod, kind RefreshKind, tokens TokenSet, reg *OAuthRegistration) (Credential, error) {

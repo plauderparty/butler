@@ -158,8 +158,6 @@ func newLoginCommand(pbApp *pocketbase.PocketBase, cfg *config.Config) *cobra.Co
 			prompt.Printf("\nSigned in as %s on device %s.\n", cred.UserID, cred.DeviceID)
 			if cred.Refreshable() {
 				prompt.Printf("The session refreshes automatically. Re-run `make login` only if the server revokes it.\n")
-			} else {
-				prompt.Printf("No refresh token was issued; the session cannot renew itself.\n")
 			}
 			return nil
 		},

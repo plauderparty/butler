@@ -219,7 +219,7 @@ func (m *Manager) Status() Status {
 	defer m.mu.RUnlock()
 	st := Status{
 		State:       m.state,
-		SignedIn:    m.rec != nil && m.state != StateSignedOut,
+		SignedIn:    m.rec != nil && m.state != StateSignedOut && m.state != StateReauthRequired,
 		LastRefresh: m.lastRefresh,
 		LastError:   m.lastErr,
 	}

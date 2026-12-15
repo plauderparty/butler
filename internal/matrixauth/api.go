@@ -82,10 +82,10 @@ func (a *API) endpoint(parts ...string) string {
 	return u.String()
 }
 
-func (a *API) doRequest(ctx context.Context, method, target, bearer string, body []byte, contentType string, out any) (*http.Response, error) {
+func (a *API) doRequest(ctx context.Context, method, target, bearer string, body []byte, contentType string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
@@ -96,22 +96,22 @@ func (a *API) doRequest(ctx context.Context, method, target, bearer string, body
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse))
 	if err != nil {
-		return resp, fmt.Errorf("read matrix response: %w", err)
+		return fmt.Errorf("read matrix response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp, decodeAPIError(resp.StatusCode, raw)
+		return decodeAPIError(resp.StatusCode, raw)
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return resp, fmt.Errorf("decode matrix response: %w", err)
+			return fmt.Errorf("decode matrix response: %w", err)
 		}
 	}
-	return resp, nil
+	return nil
 }
 
 func (a *API) postJSON(ctx context.Context, target, bearer string, input, out any) error {
@@ -119,13 +119,11 @@ func (a *API) postJSON(ctx context.Context, target, bearer string, input, out an
 	if err != nil {
 		return fmt.Errorf("encode matrix request: %w", err)
 	}
-	_, err = a.doRequest(ctx, http.MethodPost, target, bearer, body, "application/json", out)
-	return err
+	return a.doRequest(ctx, http.MethodPost, target, bearer, body, "application/json", out)
 }
 
 func (a *API) getJSON(ctx context.Context, target, bearer string, out any) error {
-	_, err := a.doRequest(ctx, http.MethodGet, target, bearer, nil, "", out)
-	return err
+	return a.doRequest(ctx, http.MethodGet, target, bearer, nil, "", out)
 }
 
 func decodeAPIError(status int, raw []byte) error {
@@ -164,14 +162,12 @@ type loginFlows struct {
 }
 
 type OAuthMetadata struct {
-	Issuer                            string   `json:"issuer"`
-	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
-	RegistrationEndpoint              string   `json:"registration_endpoint"`
-	TokenEndpoint                     string   `json:"token_endpoint"`
-	GrantTypesSupported               []string `json:"grant_types_supported"`
-	ResponseTypesSupported            []string `json:"response_types_supported"`
-	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
-	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
+	RegistrationEndpoint          string   `json:"registration_endpoint"`
+	TokenEndpoint                 string   `json:"token_endpoint"`
+	GrantTypesSupported           []string `json:"grant_types_supported"`
+	ResponseTypesSupported        []string `json:"response_types_supported"`
+	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported"`
 }
 
 func (a *API) Discover(ctx context.Context) (Capabilities, error) {
@@ -219,8 +215,6 @@ type userIdentifier struct {
 }
 
 type loginResponse struct {
-	UserID       string `json:"user_id"`
-	DeviceID     string `json:"device_id"`
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresInMS  int64  `json:"expires_in_ms"`
@@ -383,7 +377,6 @@ type oauthTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
-	TokenType    string `json:"token_type"`
 	Error        string `json:"error"`
 	Description  string `json:"error_description"`
 }

@@ -320,12 +320,16 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 				return
 			}
 			if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
-				waitChange(ctx, changed)
+				if !b.waitForSession(ctx) {
+					return
+				}
 				continue
 			}
 		}
 		if !b.auth.SignedIn() {
-			waitChange(ctx, changed)
+			if !b.waitForSession(ctx) {
+				return
+			}
 			backoff = time.Second
 			continue
 		}
@@ -341,7 +345,9 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 		}
 		b.log.Warn().Err(err).Msg("matrix connection failed")
 		if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
-			waitChange(ctx, changed)
+			if !b.waitForSession(ctx) {
+				return
+			}
 			backoff = time.Second
 			continue
 		}
@@ -362,11 +368,24 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 	}
 }
 
-func waitChange(ctx context.Context, changed <-chan struct{}) {
+// waitForSession waits until the session manager can serve credentials again.
+// It reloads before and after sleeping so a login written just before the
+// change notification is not missed.
+func (b *Bot) waitForSession(ctx context.Context) bool {
+	changed := b.auth.Changed()
+	if _, err := b.auth.Reload(ctx); err == nil && b.auth.SignedIn() {
+		return true
+	}
 	select {
 	case <-ctx.Done():
+		return false
 	case <-changed:
 	}
+	if ctx.Err() != nil {
+		return false
+	}
+	_, err := b.auth.Reload(ctx)
+	return err == nil && b.auth.SignedIn()
 }
 
 func (b *Bot) connect(ctx context.Context) error {
@@ -516,15 +535,8 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 		}
 		b.log.Warn().Err(err).Msg("cannot prepare sync filter; retrying")
 		if matrixauth.AuthRequired(err) {
-			changed := b.auth.Changed()
-			_, _ = b.auth.Reload(ctx)
-			if !b.auth.SignedIn() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-changed:
-				}
-				_, _ = b.auth.Reload(ctx)
+			if !b.waitForSession(ctx) {
+				return
 			}
 			continue
 		}
@@ -559,15 +571,8 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 			failures++
 			if matrixauth.AuthRequired(err) {
 				b.log.Error().Err(err).Msg("Matrix sign-in is required; waiting for a new login")
-				changed := b.auth.Changed()
-				_, _ = b.auth.Reload(ctx)
-				if !b.auth.SignedIn() {
-					select {
-					case <-ctx.Done():
-						return
-					case <-changed:
-					}
-					_, _ = b.auth.Reload(ctx)
+				if !b.waitForSession(ctx) {
+					return
 				}
 				b.syncErr.Store("")
 				failures = 0
