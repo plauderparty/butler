@@ -37,10 +37,6 @@ func configFromEnv(appArgs []string) (Config, error) {
 		SourceDir: envOr("DEV_SOURCE_DIR", "/src"),
 		BuildDir:  envOr("DEV_BUILD_DIR", "/devbuild"),
 		AppDir:    envOr("DEV_APP_DIR", "/app"),
-		GoBinary:  envOr("DEV_GO_BINARY", "go"),
-		Version:   envOr("DEV_VERSION", "dev"),
-		Commit:    envOr("DEV_COMMIT", "none"),
-		Date:      envOr("DEV_BUILD_DATE", "unknown"),
 		AppArgs:   appArgs,
 	}
 	if len(cfg.AppArgs) == 0 {

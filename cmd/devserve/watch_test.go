@@ -49,6 +49,15 @@ func TestScanSourceTracksBuildInputs(t *testing.T) {
 	if third.digest == second.digest {
 		t.Fatal("Go source change did not alter the snapshot")
 	}
+
+	writeTestFile(t, root, "scripts/build.sh", "#!/bin/sh\n")
+	fourth, err := scanSource(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fourth.digest == third.digest {
+		t.Fatal("build script change did not alter the snapshot")
+	}
 }
 
 func TestScanSourceIgnoresNonBuildFiles(t *testing.T) {

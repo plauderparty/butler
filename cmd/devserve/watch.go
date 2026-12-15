@@ -30,7 +30,6 @@ var ignoredTopDirs = map[string]struct{}{
 	"dist":    {},
 	"docs":    {},
 	"pb_data": {},
-	"scripts": {},
 }
 
 // scanSource fingerprints every file that can influence the application build.
@@ -63,7 +62,7 @@ func scanSource(root string) (snapshot, error) {
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || shouldIgnoreFile(entry.Name()) {
+		if !entry.Type().IsRegular() || shouldIgnoreFile(rel, entry.Name()) {
 			return nil
 		}
 
@@ -102,7 +101,10 @@ func topLevel(rel string) string {
 	return rel
 }
 
-func shouldIgnoreFile(name string) bool {
+func shouldIgnoreFile(rel, name string) bool {
+	if topLevel(rel) == "scripts" {
+		return rel != "scripts/build.sh"
+	}
 	if strings.HasPrefix(name, ".env") ||
 		strings.HasPrefix(name, "Dockerfile") ||
 		strings.HasPrefix(name, "docker-compose") {

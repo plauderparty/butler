@@ -27,12 +27,8 @@ ARG BUILD_DATE=unknown
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build \
-      -trimpath \
-      -buildvcs=false \
-      -tags goolm \
-      -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
-      -o /out/butler .
+    VERSION="${VERSION}" COMMIT="${COMMIT}" BUILD_DATE="${BUILD_DATE}" \
+    sh scripts/build.sh /out/butler
 
 # ---------------------------------------------------------------------------
 # Development

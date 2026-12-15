@@ -67,7 +67,7 @@ func NewSupervisor(cfg Config, logger *log.Logger) (*Supervisor, error) {
 		return nil, fmt.Errorf("create build directory: %w", err)
 	}
 	if cfg.Build == nil {
-		cfg.Build = goBuild(cfg)
+		cfg.Build = scriptBuild(cfg)
 	}
 	if logger == nil {
 		logger = newLogger(cfg.ErrorOutput)

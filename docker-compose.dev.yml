@@ -8,9 +8,9 @@ services:
       DEV_SOURCE_DIR: /src
       DEV_BUILD_DIR: /devbuild
       DEV_APP_DIR: /app
-      DEV_VERSION: ${VERSION:-dev}
-      DEV_COMMIT: ${COMMIT:-none}
-      DEV_BUILD_DATE: ${BUILD_DATE:-unknown}
+      VERSION: ${VERSION:-}
+      COMMIT: ${COMMIT:-}
+      BUILD_DATE: ${BUILD_DATE:-}
     volumes:
       - .:/src:ro
       - dev_build:/devbuild

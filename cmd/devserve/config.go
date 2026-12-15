@@ -20,16 +20,10 @@ type BuildFunc func(ctx context.Context, sourceDir, output string) error
 
 // Config controls the development supervisor.
 type Config struct {
-	SourceDir  string
-	BuildDir   string
-	AppDir     string
-	BinaryName string
-
-	GoBinary string
-	Version  string
-	Commit   string
-	Date     string
-	AppArgs  []string
+	SourceDir string
+	BuildDir  string
+	AppDir    string
+	AppArgs   []string
 
 	PollInterval    time.Duration
 	Debounce        time.Duration
@@ -42,21 +36,6 @@ type Config struct {
 }
 
 func (c *Config) applyDefaults() {
-	if c.BinaryName == "" {
-		c.BinaryName = "butler"
-	}
-	if c.GoBinary == "" {
-		c.GoBinary = "go"
-	}
-	if c.Version == "" {
-		c.Version = "dev"
-	}
-	if c.Commit == "" {
-		c.Commit = "none"
-	}
-	if c.Date == "" {
-		c.Date = "unknown"
-	}
 	if c.AppArgs == nil {
 		c.AppArgs = []string{"serve"}
 	}
@@ -107,7 +86,7 @@ func (c Config) validate() error {
 }
 
 func (c Config) binaryPath() string {
-	return filepath.Join(c.BuildDir, c.BinaryName)
+	return filepath.Join(c.BuildDir, "butler")
 }
 
 func newLogger(errOut io.Writer) *log.Logger {
