@@ -3,7 +3,9 @@
 package pb
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -316,8 +318,11 @@ func (s Settings) InviteMode(kind string) string {
 // key exists.
 func GetState(app core.App, key string, out any) (bool, error) {
 	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load state %q: %w", key, err)
 	}
 	raw, err := json.Marshal(rec.Get(FieldStateValue))
 	if err != nil {
@@ -345,6 +350,22 @@ func SetState(app core.App, key string, value any) error {
 	rec.Set(FieldStateValue, value)
 	if err := app.Save(rec); err != nil {
 		return fmt.Errorf("save state %q: %w", key, err)
+	}
+	return nil
+}
+
+// DeleteState removes a JSON value from bot_state. Removing a missing key is
+// not an error, which lets reconcilers repeat cleanup safely.
+func DeleteState(app core.App, key string) error {
+	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load state %q: %w", key, err)
+	}
+	if err := app.Delete(rec); err != nil {
+		return fmt.Errorf("delete state %q: %w", key, err)
 	}
 	return nil
 }

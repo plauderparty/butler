@@ -29,8 +29,8 @@ reasoning and the event flow.
 
 - Matrix client login with a dedicated device, Olm/Megolm E2EE (`goolm`,
   CGO-free builds).
-- Profile management: display name, avatar upload, device name, presence and
-  status message, configurable sync mode.
+- Profile management: display name, device name, presence and status message,
+  plus a synchronized avatar folder with configurable sync mode.
 - Durable outgoing queue with retries and rate-limit handling.
 - Invite policy per room kind (`space`, `room`, `dm`, `call`) with
   auto-accept, allowlist, manual approval and deny.
@@ -124,7 +124,8 @@ annotated list.
 | `MATRIX_USER_ID` | Bot MXID |
 | `MATRIX_DEVICE_ID` | Stable device ID — never change after first start |
 | `MATRIX_DEVICE_NAME` | Display name of the device |
-| `MATRIX_DISPLAY_NAME`, `MATRIX_AVATAR_FILE`, `MATRIX_AVATAR_MXC` | Profile |
+| `MATRIX_DISPLAY_NAME` | Profile display name |
+| `MATRIX_AVATAR_DIR`, `MATRIX_AVATAR_SYNC_INTERVAL` | Managed avatar folder and check interval (defaults to `$PB_DATA_DIR/avatar`, 30s) |
 | `MATRIX_PRESENCE`, `MATRIX_STATUS_MSG` | Presence |
 | `MATRIX_PROFILE_SYNC_MODE` | `env`, `once`, `off` |
 | `MATRIX_E2EE_ENABLED`, `MATRIX_E2EE_REQUIRED` | E2EE switches |
@@ -140,6 +141,20 @@ annotated list.
 | `BOT_COMMAND_USER_PER_MINUTE`, `BOT_COMMAND_ROOM_PER_MINUTE` | Global command ceilings |
 | `DIRECTORY_ENABLED`, `DIRECTORY_INCLUDE_REMOTE`, `DIRECTORY_REQUIRE_JOINED` | Public site source |
 | `DIRECTORY_SHOW_MEMBER_NAMES`, `DIRECTORY_REFRESH_SECONDS`, `DIRECTORY_STALE_SECONDS`, `DIRECTORY_MAX_ENTRIES` | Public site privacy and cache |
+
+### Avatar sync
+
+Place one PNG, JPEG, WebP or GIF in `$PB_DATA_DIR/avatar` (by default; set
+`MATRIX_AVATAR_DIR` to use another folder). No URL or filename is configured.
+Butler checks the folder every 30 seconds by default, uploads new content and
+restores the file if another client changes the avatar. A file that is invalid,
+too large, or accompanied by other files is ignored with a warning.
+
+Removing the image clears the avatar after at least a one-minute settling
+period, and only if the server still uses the avatar Butler uploaded. Removing a file after
+changing the avatar elsewhere leaves that newer avatar alone. In `once` mode
+the check runs only at startup and on `!profile apply`; `off` disables it. In
+the default `env` mode it runs continuously.
 
 ## Permissions in one minute
 

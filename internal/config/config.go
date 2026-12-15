@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,15 @@ const (
 	ProfileSyncOnce = "once"
 	ProfileSyncOff  = "off"
 )
+
+const (
+	defaultDataDir            = "./pb_data"
+	defaultAvatarSyncInterval = 30 * time.Second
+)
+
+func defaultAvatarDir(dataDir string) string {
+	return filepath.Join(dataDir, "avatar")
+}
 
 // Invite policy modes.
 const (
@@ -80,9 +90,9 @@ type Matrix struct {
 	DeviceID   string
 	DeviceName string
 
-	DisplayName string
-	AvatarFile  string
-	AvatarMXC   string
+	DisplayName        string
+	AvatarDir          string
+	AvatarSyncInterval time.Duration
 
 	Presence        string
 	StatusMsg       string
@@ -143,7 +153,7 @@ func Defaults() *Config {
 		Runtime: Runtime{
 			Env:      "production",
 			LogLevel: "info",
-			DataDir:  "./pb_data",
+			DataDir:  defaultDataDir,
 			HTTPAddr: "127.0.0.1:8090",
 		},
 		Retention: Retention{
@@ -151,13 +161,15 @@ func Defaults() *Config {
 			AuditDays: 180,
 		},
 		Matrix: Matrix{
-			DeviceID:        "BUTLER",
-			DeviceName:      "Butler",
-			DisplayName:     "Butler",
-			Presence:        PresenceOnline,
-			ProfileSyncMode: ProfileSyncEnv,
-			E2EE:            true,
-			RequireE2EE:     true,
+			DeviceID:           "BUTLER",
+			DeviceName:         "Butler",
+			DisplayName:        "Butler",
+			AvatarDir:          defaultAvatarDir(defaultDataDir),
+			AvatarSyncInterval: defaultAvatarSyncInterval,
+			Presence:           PresenceOnline,
+			ProfileSyncMode:    ProfileSyncEnv,
+			E2EE:               true,
+			RequireE2EE:        true,
 			Invite: InvitePolicy{
 				Space: InviteManual,
 				Room:  InviteAllowlist,
@@ -203,8 +215,11 @@ func Load() (*Config, error) {
 	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
-	cfg.Matrix.AvatarFile = envString("MATRIX_AVATAR_FILE", cfg.Matrix.AvatarFile)
-	cfg.Matrix.AvatarMXC = envString("MATRIX_AVATAR_MXC", cfg.Matrix.AvatarMXC)
+	cfg.Matrix.AvatarDir = defaultAvatarDir(cfg.Runtime.DataDir)
+	if dir := strings.TrimSpace(os.Getenv("MATRIX_AVATAR_DIR")); dir != "" {
+		cfg.Matrix.AvatarDir = dir
+	}
+	cfg.Matrix.AvatarSyncInterval = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval)
 	cfg.Matrix.Presence = strings.ToLower(envString("MATRIX_PRESENCE", cfg.Matrix.Presence))
 	cfg.Matrix.StatusMsg = envString("MATRIX_STATUS_MSG", cfg.Matrix.StatusMsg)
 	cfg.Matrix.ProfileSyncMode = strings.ToLower(envString("MATRIX_PROFILE_SYNC_MODE", cfg.Matrix.ProfileSyncMode))
@@ -402,8 +417,11 @@ func (m *Matrix) validateShape() error {
 	if m.AdminRoomID != "" && !strings.HasPrefix(m.AdminRoomID, "!") {
 		return fmt.Errorf("MATRIX_ADMIN_ROOM_ID must be a room ID starting with '!', got %q", m.AdminRoomID)
 	}
-	if m.AvatarMXC != "" && !strings.HasPrefix(m.AvatarMXC, "mxc://") {
-		return fmt.Errorf("MATRIX_AVATAR_MXC must start with mxc://, got %q", m.AvatarMXC)
+	if m.AvatarDir == "" {
+		return errors.New("MATRIX_AVATAR_DIR must not be empty")
+	}
+	if m.AvatarSyncInterval < time.Second {
+		return fmt.Errorf("MATRIX_AVATAR_SYNC_INTERVAL must be at least 1s, got %s", m.AvatarSyncInterval)
 	}
 	return nil
 }

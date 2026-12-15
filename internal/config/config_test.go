@@ -47,6 +47,42 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestAvatarDefaultsFollowDataDir(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_CRYPTO_PICKLE_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("PB_DATA_DIR", "/srv/butler-data")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Matrix.AvatarDir != "/srv/butler-data/avatar" {
+		t.Errorf("AvatarDir = %q", cfg.Matrix.AvatarDir)
+	}
+	if cfg.Matrix.AvatarSyncInterval != 30*time.Second {
+		t.Errorf("AvatarSyncInterval = %s", cfg.Matrix.AvatarSyncInterval)
+	}
+
+	t.Setenv("MATRIX_AVATAR_DIR", "/mnt/avatar")
+	t.Setenv("MATRIX_AVATAR_SYNC_INTERVAL", "2m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load override: %v", err)
+	}
+	if cfg.Matrix.AvatarDir != "/mnt/avatar" || cfg.Matrix.AvatarSyncInterval != 2*time.Minute {
+		t.Errorf("avatar overrides = %q, %s", cfg.Matrix.AvatarDir, cfg.Matrix.AvatarSyncInterval)
+	}
+}
+
+func TestLoadRejectsTooFrequentAvatarSync(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_CRYPTO_PICKLE_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("MATRIX_AVATAR_SYNC_INTERVAL", "100ms")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for sub-second avatar sync interval")
+	}
+}
+
 func TestLoadInvalidInviteMode(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("MATRIX_INVITE_ROOM_MODE", "sometimes")

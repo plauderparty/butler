@@ -475,8 +475,8 @@ func (t *profileTool) Execute(ctx context.Context, inv *Invocation) (*Result, er
 	cfg := inv.Bot.Config()
 	if len(inv.Args) == 0 || inv.Args[0] == "show" {
 		text := fmt.Sprintf(
-			"Display name: %s\nAvatar (env file): %s\nAvatar (mxc): %s\nDevice name: %s\nPresence: %s\nStatus: %s\nProfile sync: %s",
-			cfg.Matrix.DisplayName, cfg.Matrix.AvatarFile, cfg.Matrix.AvatarMXC,
+			"Display name: %s\nAvatar folder: %s\nDevice name: %s\nPresence: %s\nStatus: %s\nProfile sync: %s",
+			cfg.Matrix.DisplayName, cfg.Matrix.AvatarDir,
 			cfg.Matrix.DeviceName, cfg.Matrix.Presence, cfg.Matrix.StatusMsg, cfg.Matrix.ProfileSyncMode,
 		)
 		return &Result{Text: text}, nil

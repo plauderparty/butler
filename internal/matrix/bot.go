@@ -21,6 +21,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrixauth"
@@ -84,6 +85,10 @@ type Bot struct {
 	outbox *Outbox
 	joins  *JoinQueue
 
+	avatar       *avatar.Reconciler
+	avatarWake   chan struct{}
+	avatarNotice *avatarNotifier
+
 	version     string
 	startedAt   time.Time
 	lastSyncAt  atomic.Int64
@@ -136,10 +141,13 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		rejoinAt:       make(map[id.RoomID]time.Time),
 		intentionalAt:  make(map[id.RoomID]time.Time),
 		walking:        make(map[id.RoomID]struct{}),
+		avatarWake:     make(chan struct{}, 1),
+		avatarNotice:   &avatarNotifier{log: logger},
 	}
 	b.syncErr.Store("")
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
+	b.avatar = b.newAvatarReconciler()
 	return b, nil
 }
 
@@ -149,8 +157,25 @@ func (b *Bot) SetVersion(v string) { b.version = v }
 // Version returns the build version.
 func (b *Bot) Version() string { return b.version }
 
-// ApplyProfile pushes the configured profile to the homeserver.
-func (b *Bot) ApplyProfile(ctx context.Context) error { return b.applyProfile(ctx) }
+// ApplyProfile pushes the configured profile and reconciles the managed avatar
+// immediately. The background sync loop remains the authority between calls.
+func (b *Bot) ApplyProfile(ctx context.Context) error {
+	if err := b.applyProfile(ctx); err != nil {
+		return err
+	}
+	if b.cfg.Matrix.ProfileSyncMode == config.ProfileSyncOff {
+		return nil
+	}
+	result, err := b.syncAvatar(ctx)
+	b.avatarNotice.report(result, err)
+	if err != nil {
+		return err
+	}
+	if result.Warning != "" {
+		return errors.New(result.Warning)
+	}
+	return nil
+}
 
 // SetRoomUpgradeHook runs after a room-upgrade reference migration, e.g. to
 // invalidate the permission resolver cache.
@@ -302,6 +327,13 @@ func (b *Bot) Start(parent context.Context) error {
 		defer b.wg.Done()
 		b.connectionLoop(ctx)
 	}()
+	if b.cfg.Matrix.ProfileSyncMode == config.ProfileSyncEnv {
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			b.runAvatarSync(ctx)
+		}()
+	}
 	return nil
 }
 
@@ -432,6 +464,13 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.setClient(cli)
 	if err := b.applyProfile(ctx); err != nil {
 		b.log.Warn().Err(err).Msg("failed to apply profile at startup")
+	}
+	switch b.cfg.Matrix.ProfileSyncMode {
+	case config.ProfileSyncEnv:
+		b.wakeAvatar()
+	case config.ProfileSyncOnce:
+		result, err := b.syncAvatar(ctx)
+		b.avatarNotice.report(result, err)
 	}
 
 	// Hydrate and reconcile before /sync starts so a batch can never race the
