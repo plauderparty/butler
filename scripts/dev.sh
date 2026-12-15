@@ -102,17 +102,7 @@ run_uninterruptible() {
 }
 
 kill_running_containers() {
-  local output id
-  local -a ids=()
-  if ! output="$(compose ps -q)"; then
-    log "could not list running containers to kill"
-    return 1
-  fi
-  while IFS= read -r id; do
-    [ -n "$id" ] && ids+=("$id")
-  done <<< "$output"
-  [ "${#ids[@]}" -gt 0 ] || return 0
-  run_uninterruptible "$DOCKER" kill "${ids[@]}"
+  run_uninterruptible "${COMPOSE[@]}" kill
 }
 
 wait_for_exit() {

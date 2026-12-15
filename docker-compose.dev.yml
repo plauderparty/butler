@@ -10,7 +10,6 @@ services:
     environment:
       DEV_SOURCE_DIR: /src
       DEV_BUILD_DIR: /devbuild
-      DEV_APP_DIR: /app
       VERSION: ${VERSION:-}
       COMMIT: ${COMMIT:-}
       BUILD_DATE: ${BUILD_DATE:-}

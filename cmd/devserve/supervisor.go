@@ -281,7 +281,9 @@ func (s *Supervisor) handleBuildResult(result buildResult) {
 
 func (s *Supervisor) startApp() error {
 	cmd := exec.Command(s.cfg.binaryPath(), s.cfg.AppArgs...)
-	cmd.Dir = s.cfg.AppDir
+	if s.cfg.AppDir != "" {
+		cmd.Dir = s.cfg.AppDir
+	}
 	cmd.Env = os.Environ()
 	cmd.Stdout = s.cfg.Output
 	cmd.Stderr = s.cfg.ErrorOutput

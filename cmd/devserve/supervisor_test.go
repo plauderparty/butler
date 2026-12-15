@@ -165,10 +165,10 @@ while :; do sleep 0.05; done
 `,
 	}
 	supervisor := newTestSupervisor(t, Config{
-		SourceDir:       sourceDir,
-		BuildDir:        buildDir,
-		AppDir:          appDir,
-		Build:           builder.build,
+		SourceDir:    sourceDir,
+		BuildDir:     buildDir,
+		AppDir:       appDir,
+		Build:        builder.build,
 		PollInterval: 15 * time.Millisecond,
 		Debounce:     25 * time.Millisecond,
 	})

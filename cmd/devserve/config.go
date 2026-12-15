@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const buildScript = "scripts/build.sh"
+
 // BuildFunc compiles the application into output.
 type BuildFunc func(ctx context.Context, sourceDir, output string) error
 
@@ -37,9 +39,6 @@ type Config struct {
 func (c *Config) applyDefaults() {
 	if c.AppArgs == nil {
 		c.AppArgs = []string{"serve"}
-	}
-	if c.AppDir == "" {
-		c.AppDir = c.SourceDir
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = 250 * time.Millisecond
@@ -70,10 +69,12 @@ func (c Config) validate() error {
 	} else if !info.IsDir() {
 		return fmt.Errorf("source directory %q is not a directory", c.SourceDir)
 	}
-	if info, err := os.Stat(c.AppDir); err != nil {
-		return fmt.Errorf("application directory: %w", err)
-	} else if !info.IsDir() {
-		return fmt.Errorf("application directory %q is not a directory", c.AppDir)
+	if c.AppDir != "" {
+		if info, err := os.Stat(c.AppDir); err != nil {
+			return fmt.Errorf("application directory: %w", err)
+		} else if !info.IsDir() {
+			return fmt.Errorf("application directory %q is not a directory", c.AppDir)
+		}
 	}
 	if len(c.AppArgs) == 0 {
 		return fmt.Errorf("application argument list must not be empty")

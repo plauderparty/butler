@@ -21,7 +21,7 @@ func scriptBuild(cfg Config) BuildFunc {
 		if err := os.MkdirAll(tempDir, 0o755); err != nil {
 			return fmt.Errorf("create build temporary directory: %w", err)
 		}
-		cmd := exec.CommandContext(ctx, "sh", filepath.Join(sourceDir, "scripts", "build.sh"), output)
+		cmd := exec.CommandContext(ctx, "sh", filepath.Join(sourceDir, filepath.FromSlash(buildScript)), output)
 		cmd.Dir = sourceDir
 		cmd.Env = setEnv(os.Environ(), map[string]string{"TMPDIR": tempDir})
 		cmd.Stdout = cfg.Output

@@ -103,7 +103,7 @@ func topLevel(rel string) string {
 
 func shouldIgnoreFile(rel, name string) bool {
 	if topLevel(rel) == "scripts" {
-		return rel != "scripts/build.sh"
+		return rel != buildScript
 	}
 	if strings.HasPrefix(name, ".env") ||
 		strings.HasPrefix(name, "Dockerfile") ||

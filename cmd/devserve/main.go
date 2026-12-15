@@ -36,7 +36,6 @@ func configFromEnv(appArgs []string) (Config, error) {
 	cfg := Config{
 		SourceDir: envOr("DEV_SOURCE_DIR", "/src"),
 		BuildDir:  envOr("DEV_BUILD_DIR", "/devbuild"),
-		AppDir:    envOr("DEV_APP_DIR", "/app"),
 		AppArgs:   appArgs,
 	}
 	if len(cfg.AppArgs) == 0 {
