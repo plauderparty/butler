@@ -100,13 +100,13 @@ while :; do sleep 0.05; done
 	waitForLogCount(t, logPath, "term ", 3)
 }
 
-func TestSupervisorForcesShutdownAfterTimeout(t *testing.T) {
+func TestSupervisorReloadTimeoutReplacesStuckApplication(t *testing.T) {
 	sourceDir := t.TempDir()
 	buildDir := t.TempDir()
 	appDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "app.log")
 	t.Setenv("DEV_TEST_APP_LOG", logPath)
-	writeTestFile(t, sourceDir, "main.go", "package main\n")
+	writeTestFile(t, sourceDir, "main.go", "package main\n// revision 1\n")
 
 	builder := &fakeBuilder{
 		calls: make(chan struct{}, 8),
@@ -117,29 +117,34 @@ while :; do sleep 0.05; done
 `,
 	}
 	supervisor := newTestSupervisor(t, Config{
-		SourceDir:       sourceDir,
-		BuildDir:        buildDir,
-		AppDir:          appDir,
-		Build:           builder.build,
-		PollInterval:    15 * time.Millisecond,
-		Debounce:        25 * time.Millisecond,
-		ShutdownTimeout: 150 * time.Millisecond,
+		SourceDir:     sourceDir,
+		BuildDir:      buildDir,
+		AppDir:        appDir,
+		Build:         builder.build,
+		PollInterval:  15 * time.Millisecond,
+		Debounce:      25 * time.Millisecond,
+		ReloadTimeout: 150 * time.Millisecond,
 	})
 	signals := make(chan os.Signal, 4)
 	run := runSupervisor(t, supervisor, signals)
 	waitForLogCount(t, logPath, "start ", 1)
+	oldPID := firstLoggedPID(t, logPath)
 
 	started := time.Now()
+	writeSourceRevision(t, sourceDir, 2)
+	waitForBuild(t, builder.calls)
+	waitForLogCount(t, logPath, "start ", 2)
+	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
+		t.Fatalf("supervisor did not wait for graceful reload shutdown (%s)", elapsed)
+	}
+	if err := syscall.Kill(oldPID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("ignoring old application is still alive after reload: %v", err)
+	}
+
+	signals <- syscall.SIGTERM
 	signals <- syscall.SIGTERM
 	if err := run.wait(t, 5*time.Second); err != nil {
 		t.Fatalf("supervisor returned an error: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
-		t.Fatalf("supervisor did not wait for graceful shutdown (%s)", elapsed)
-	}
-	pid := firstLoggedPID(t, logPath)
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("ignoring application is still alive after shutdown: %v", err)
 	}
 }
 
@@ -164,9 +169,8 @@ while :; do sleep 0.05; done
 		BuildDir:        buildDir,
 		AppDir:          appDir,
 		Build:           builder.build,
-		PollInterval:    15 * time.Millisecond,
-		Debounce:        25 * time.Millisecond,
-		ShutdownTimeout: 5 * time.Second,
+		PollInterval: 15 * time.Millisecond,
+		Debounce:     25 * time.Millisecond,
 	})
 	signals := make(chan os.Signal, 4)
 	run := runSupervisor(t, supervisor, signals)

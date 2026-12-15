@@ -11,8 +11,10 @@ production image.
   temporary file. Never overwrite the running binary before a build succeeds.
   A failed build must leave the previous application running.
 - The application runs as a child in its own process group. Reloads use SIGTERM
-  followed by SIGKILL after `DEV_RELOAD_TIMEOUT`; container shutdown uses
-  `DEV_SHUTDOWN_TIMEOUT`. A second shutdown signal kills immediately.
+  followed by SIGKILL after `DEV_RELOAD_TIMEOUT`. Container shutdown forwards
+  SIGTERM and lets Docker enforce the stop grace period; the host script owns
+  the forced-kill timeout, and a second signal to the supervisor kills
+  immediately.
 - The supervisor must never require a writable source tree. Build output and
   caches belong in the configured build/cache directories.
 

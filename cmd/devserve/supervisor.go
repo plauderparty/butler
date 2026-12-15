@@ -99,7 +99,8 @@ func (s *Supervisor) Run(signals <-chan os.Signal) error {
 	for {
 		if s.shuttingDown {
 			s.stopBuildForShutdown()
-			s.stopApp(s.cfg.ShutdownTimeout, "stopping application")
+			// Container stop grace is enforced by Docker, matching production.
+			s.stopApp(0, "stopping application")
 			return nil
 		}
 
@@ -328,8 +329,12 @@ func (s *Supervisor) stopApp(grace time.Duration, reason string) {
 		s.log.Printf("signal application: %v", err)
 	}
 
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
+	var timeout <-chan time.Time
+	if grace > 0 {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	for {
 		select {
 		case exit := <-s.appExits:
@@ -345,7 +350,7 @@ func (s *Supervisor) stopApp(grace time.Duration, reason string) {
 				s.killApp(app)
 				return
 			}
-		case <-timer.C:
+		case <-timeout:
 			s.log.Printf("application did not stop within %s; killing", grace)
 			s.killApp(app)
 			return

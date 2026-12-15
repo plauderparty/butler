@@ -38,8 +38,9 @@ them over.
 The development image contains the Go toolchain and a small supervisor
 (`cmd/devserve`). The source tree is mounted read-only; Go caches and the
 temporary binary live in named volumes. Saves are debounced, then the
-supervisor rebuilds with the production tags and settings and restarts the
-application inside the same container. Logs therefore stay connected across a
+supervisor rebuilds through `scripts/build.sh`, the same compiler definition
+used by the production image, and restarts the application inside the same
+container. Logs therefore stay connected across a
 reload. A failed build leaves the previous process running and prints the
 compiler error. If the application exits on its own, it stays stopped until
 the next source change.

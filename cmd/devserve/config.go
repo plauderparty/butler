@@ -25,10 +25,9 @@ type Config struct {
 	AppDir    string
 	AppArgs   []string
 
-	PollInterval    time.Duration
-	Debounce        time.Duration
-	ReloadTimeout   time.Duration
-	ShutdownTimeout time.Duration
+	PollInterval  time.Duration
+	Debounce      time.Duration
+	ReloadTimeout time.Duration
 
 	Build       BuildFunc
 	Output      io.Writer
@@ -50,9 +49,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.ReloadTimeout <= 0 {
 		c.ReloadTimeout = 10 * time.Second
-	}
-	if c.ShutdownTimeout <= 0 {
-		c.ShutdownTimeout = 30 * time.Second
 	}
 	if c.Output == nil {
 		c.Output = os.Stdout

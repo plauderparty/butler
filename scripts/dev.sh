@@ -115,43 +115,36 @@ kill_running_containers() {
   run_uninterruptible "$DOCKER" kill "${ids[@]}"
 }
 
+wait_for_exit() {
+  local pid="$1" attempts="$2" i
+  for ((i = 0; i < attempts; i++)); do
+    pid_is_running "$pid" || return 0
+    sleep "$POLL_SECONDS"
+  done
+  ! pid_is_running "$pid"
+}
+
+# Let a child drain for a moment, then terminate it if it is still around.
+terminate_pid() {
+  local pid="$1"
+  wait_for_exit "$pid" 10 && return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait_for_exit "$pid" 10 && return 0
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
 # Give the log follower a moment to consume the final container output before
 # terminating it. It normally exits on its own once all containers stop.
 stop_log_follower() {
   [ -n "$logs_pid" ] || return 0
-  local i
-  for ((i = 0; i < 10; i++)); do
-    pid_is_running "$logs_pid" || break
-    sleep "$POLL_SECONDS"
-  done
-  if pid_is_running "$logs_pid"; then
-    kill -TERM "$logs_pid" 2>/dev/null || true
-    for ((i = 0; i < 10; i++)); do
-      pid_is_running "$logs_pid" || break
-      sleep "$POLL_SECONDS"
-    done
-  fi
-  if pid_is_running "$logs_pid"; then
-    kill -KILL "$logs_pid" 2>/dev/null || true
-  fi
+  terminate_pid "$logs_pid"
   wait "$logs_pid" 2>/dev/null || true
   logs_pid=""
 }
 
 settle_stop_command() {
   [ -n "$stop_pid" ] || return 0
-  local i
-  for ((i = 0; i < 10; i++)); do
-    pid_is_running "$stop_pid" || break
-    sleep "$POLL_SECONDS"
-  done
-  if pid_is_running "$stop_pid"; then
-    kill -TERM "$stop_pid" 2>/dev/null || true
-    sleep "$POLL_SECONDS"
-  fi
-  if pid_is_running "$stop_pid"; then
-    kill -KILL "$stop_pid" 2>/dev/null || true
-  fi
+  terminate_pid "$stop_pid"
   wait "$stop_pid" 2>/dev/null || true
   stop_pid=""
 }

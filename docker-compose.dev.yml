@@ -1,3 +1,6 @@
+x-dev-label: &dev-label
+  com.plauderparty.butler.dev: "true"
+
 services:
   butler:
     image: butler-dev:local
@@ -16,12 +19,10 @@ services:
       - dev_build:/devbuild
       - dev_gomod:/cache/gomod
       - dev_gobuild:/cache/go-build
-    labels:
-      com.plauderparty.butler.dev: "true"
+    labels: *dev-label
 
   caddy:
-    labels:
-      com.plauderparty.butler.dev: "true"
+    labels: *dev-label
 
 volumes:
   dev_build:

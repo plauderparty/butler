@@ -53,9 +53,6 @@ func configFromEnv(appArgs []string) (Config, error) {
 	if cfg.ReloadTimeout, err = envDuration("DEV_RELOAD_TIMEOUT", 10*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.ShutdownTimeout, err = envDuration("DEV_SHUTDOWN_TIMEOUT", 30*time.Second); err != nil {
-		return Config{}, err
-	}
 	return cfg, nil
 }
 
