@@ -24,6 +24,9 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 		pb.CollectionRooms,
 		pb.CollectionRoomMembers,
 		pb.CollectionSpaceChildren,
+		pb.CollectionEnrollments,
+		pb.CollectionEnrollTargets,
+		pb.CollectionEnrollJoins,
 		pb.CollectionInvites,
 		pb.CollectionInbox,
 		pb.CollectionCryptoStatus,
@@ -134,6 +137,9 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		}
 		if err := upAppserviceSchema(app); err != nil {
 			t.Fatalf("upAppserviceSchema pass %d: %v", i+1, err)
+		}
+		if err := upSpaceEnrollment(app); err != nil {
+			t.Fatalf("upSpaceEnrollment pass %d: %v", i+1, err)
 		}
 	}
 

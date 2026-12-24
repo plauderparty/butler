@@ -67,8 +67,11 @@ func TestAdminInviteModeAcceptsOnlyVerifiedRoomAdmins(t *testing.T) {
 		evt := inviteEventWithPowerLevel(roomID, "@admin:example.org", 100, true)
 		b.handleInvite(ctx, evt, RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom})
 		rec := mustInviteRecord(t, b, roomID)
-		if got := rec.GetString(pb.FieldStatus); got != pb.InviteStatusAccepted {
-			t.Fatalf("status = %q, want accepted (error %q)", got, rec.GetString(pb.FieldError))
+		if got := rec.GetString(pb.FieldStatus); got != pb.InviteStatusPending {
+			t.Fatalf("status = %q, want pending verification (error %q)", got, rec.GetString(pb.FieldError))
+		}
+		if got := rec.GetString(pb.FieldDecidedBy); got != inviteDecisionVerification {
+			t.Fatalf("decided_by = %q, want verification", got)
 		}
 		if claimerCalled {
 			t.Fatal("admin policy must not require a plugin claim")

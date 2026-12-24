@@ -123,8 +123,41 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	case <-time.After(interval):
 	}
 
+	guard := q.bot.ensureInviteGuard()
+	verifyInvite := req.Source == "invite" && req.Inviter != ""
+	if verifyInvite {
+		if guard.isQuarantined(req.RoomID) {
+			q.bot.markInviteBlocked(req.RoomID, "bot is already leaving after a failed authority verification")
+			return
+		}
+		if guard.cooldownActive(req.RoomID, req.Inviter) {
+			q.bot.markInviteBlocked(req.RoomID, "inviter is in cooldown after failed authority verification")
+			q.log.Info().Str("room_id", string(req.RoomID)).Str("inviter", string(req.Inviter)).Msg("join suppressed by invite verification cooldown")
+			return
+		}
+	}
+
 	if info, ok := q.bot.roomInfo(req.RoomID); ok && info.Membership == event.MembershipJoin {
+		if verifyInvite {
+			if !guard.beginProbation(req.RoomID, req.Inviter) {
+				return
+			}
+			if !q.verifyInviteMembership(ctx, req) {
+				return
+			}
+		}
 		q.markChild(req, pb.JoinStatusJoined, "")
+		isSpace := q.bot.isSpaceRoom(ctx, req.RoomID)
+		if verifyInvite {
+			isSpace = q.bot.isVerifiedSpaceRoom(ctx, req.RoomID)
+		}
+		if isSpace {
+			if verifyInvite {
+				q.bot.activateEnrollmentForVerifiedSpace(ctx, req.RoomID, req.Inviter)
+			}
+			q.bot.StartSpaceWalk(req.RoomID)
+		}
+		q.bot.WakeSpaceEnrollment()
 		return
 	}
 
@@ -132,6 +165,11 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 		Str("room_id", string(req.RoomID)).
 		Str("source", req.Source).
 		Msg("joining room")
+
+	if verifyInvite && !guard.beginProbation(req.RoomID, req.Inviter) {
+		q.log.Info().Str("room_id", string(req.RoomID)).Msg("join skipped because the room is quarantined")
+		return
+	}
 
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -141,6 +179,9 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 		Reason: req.Reason,
 	})
 	if err != nil {
+		if verifyInvite {
+			guard.endProbation(req.RoomID)
+		}
 		q.handleJoinError(ctx, req, err)
 		return
 	}
@@ -149,11 +190,8 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	// joined room, so fetch its state explicitly before using the cache.
 	q.bot.hydrateRoomState(joinCtx, req.RoomID)
 
-	if req.Source == "invite" && req.Inviter != "" {
-		if reason, ok := q.bot.verifyJoinedInvite(ctx, req.RoomID, req.Inviter); !ok {
-			q.log.Warn().Str("room_id", string(req.RoomID)).Str("reason", reason).Msg("leaving room after post-join authority check")
-			q.bot.markInviteBlocked(req.RoomID, reason)
-			_ = q.bot.LeaveRoom(ctx, req.RoomID, "invite authority verification failed: "+reason)
+	if verifyInvite {
+		if !q.verifyInviteMembership(ctx, req) {
 			return
 		}
 	}
@@ -170,8 +208,44 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	q.markChild(req, pb.JoinStatusJoined, "")
 
 	// If the room turns out to be a space, walk its children as well.
-	if q.bot.isSpaceRoom(joinCtx, req.RoomID) {
+	isSpace := q.bot.isSpaceRoom(joinCtx, req.RoomID)
+	if verifyInvite {
+		// Stripped invite state may claim a room is a Space. Activation must
+		// use the live create event, not that untrusted hint.
+		isSpace = q.bot.isVerifiedSpaceRoom(ctx, req.RoomID)
+	}
+	if isSpace {
+		if verifyInvite {
+			q.bot.activateEnrollmentForVerifiedSpace(ctx, req.RoomID, req.Inviter)
+		}
 		q.bot.StartSpaceWalk(req.RoomID)
+	}
+	if q.bot.enrollment != nil {
+		q.bot.enrollment.Wake()
+	}
+}
+
+func (q *JoinQueue) verifyInviteMembership(ctx context.Context, req JoinRequest) bool {
+	guard := q.bot.ensureInviteGuard()
+	if reason, ok := q.bot.verifyJoinedInvite(ctx, req.RoomID, req.Inviter); ok {
+		guard.endProbation(req.RoomID)
+		q.bot.markInviteVerified(req.RoomID)
+		q.log.Info().Str("room_id", string(req.RoomID)).Str("inviter", string(req.Inviter)).Msg("invite authority verified")
+		return true
+	} else {
+		guard.rejectVerifiedInvite(req.RoomID, req.Inviter, reason)
+		q.bot.markInviteBlocked(req.RoomID, reason)
+		q.log.Warn().Str("room_id", string(req.RoomID)).Str("inviter", string(req.Inviter)).Str("reason", reason).Msg("rejecting invite after post-join authority check")
+		leaveCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := q.bot.LeaveRoom(leaveCtx, req.RoomID, "invite authority verification failed: "+reason)
+		cancel()
+		if err != nil {
+			q.log.Warn().Err(err).Str("room_id", string(req.RoomID)).Msg("failed to leave after rejected invite; retry queued")
+		} else {
+			guard.clearQuarantine(req.RoomID)
+			q.log.Info().Str("room_id", string(req.RoomID)).Str("inviter", string(req.Inviter)).Msg("left room after rejected invite verification")
+		}
+		return false
 	}
 }
 
@@ -236,6 +310,20 @@ func (q *JoinQueue) markChild(req JoinRequest, status, lastErr string) {
 	if err := q.bot.app.Save(rec); err != nil {
 		q.log.Debug().Err(err).Msg("failed to update space child status")
 	}
+}
+
+// isVerifiedSpaceRoom checks the live create event. Unlike isSpaceRoom it does
+// not trust a cached type derived from stripped invite state.
+func (b *Bot) isVerifiedSpaceRoom(ctx context.Context, roomID id.RoomID) bool {
+	if b.cli == nil {
+		info, ok := b.roomInfo(roomID)
+		return ok && info.Type == "space"
+	}
+	var create event.CreateEventContent
+	if err := b.cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err != nil {
+		return false
+	}
+	return string(create.Type) == string(event.RoomTypeSpace)
 }
 
 // isSpaceRoom fetches the create event to determine the room type. The state

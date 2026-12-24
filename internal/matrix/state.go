@@ -140,6 +140,9 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 					}
 					if info.Type == "space" {
 						b.StartSpaceWalk(evt.RoomID)
+						b.WakeSpaceEnrollment()
+					} else {
+						b.WakeSpaceEnrollment()
 					}
 				case event.MembershipLeave:
 					if info.Type == "space" && b.Settings().SpaceLeaveChildren {
@@ -162,6 +165,9 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 		// Invitations for the bot need policy handling.
 		if stateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
 			b.handleInvite(ctx, evt, snap)
+		} else if stateKey != string(b.UserID()) && snap.Kind() == pb.RoomTypeSpace &&
+			evt.Content.AsMember().Membership == event.MembershipJoin {
+			b.WakeSpaceEnrollment()
 		}
 	}
 
@@ -169,6 +175,7 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 		b.persistRoom(snap)
 	}
 	if evt.Type == event.StateCreate && snap.Kind() == pb.RoomTypeSpace && snap.Membership == event.MembershipJoin {
+		b.maybeActivateEnrollmentFromVerifiedInvite(evt.RoomID)
 		b.StartSpaceWalk(evt.RoomID)
 	}
 
@@ -177,8 +184,12 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 	}
 	if evt.Type == event.StateSpaceParent {
 		content := evt.Content.AsSpaceParent()
+		parentID := id.RoomID(stateKey)
 		if content.Canonical {
-			b.setParentSpace(evt.RoomID, id.RoomID(stateKey))
+			b.setParentSpace(evt.RoomID, parentID)
+		}
+		if b.enrollment != nil {
+			b.enrollment.InvalidateSpaceParent(evt.RoomID, parentID)
 		}
 	}
 	if evt.Type == event.StateTombstone {

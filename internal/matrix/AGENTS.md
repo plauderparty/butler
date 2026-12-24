@@ -10,9 +10,12 @@ outbox. Read `docs/ARCHITECTURE.md` before changing sync or state.
 - Initial-sync history is mirrored as state but never executed as commands.
 - State is updated before events are published.
 - Tool/plugin code never calls `/send` directly; use the outbox.
-- Invite authority is evaluated from stripped state; unknown authority is
-  manual, not trusted. The `admin` mode accepts only verified room/space
-  admins without a plugin claim; other modes retain allowlist/plugin rules.
+- Invite authority must be verified against the target room/space and is never
+  waived by ownership, allowlists or manual approval. Unknown authority joins
+  under quarantine and leaves immediately on failure; cooldowns are in-memory.
+- Space enrollment activates only from a verified Space invite. It uses the
+  narrow `AdminJoiner` capability, never generic admin tools, and still requires
+  the bot to be joined (and able to invite in private rooms).
 - `IsEncrypted` must fail closed.
 - Matrix traffic uses the appservice bot client with `as_token`; E2EE uses an
   appservice device login (`m.login.application_service`). Never add password

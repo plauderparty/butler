@@ -96,6 +96,7 @@ func TestVerifyJoinedInviteUsesLivePowerLevels(t *testing.T) {
 	b, _ := newMatrixTestBot(t, "https://example.org")
 	b.settings.RequireAdminInvites = true
 	roomID := id.RoomID("!room:example.org")
+	b.cli = nil
 	b.rooms[roomID] = &RoomInfo{
 		RoomID:     roomID,
 		Type:       pb.RoomTypeRoom,
@@ -103,6 +104,10 @@ func TestVerifyJoinedInviteUsesLivePowerLevels(t *testing.T) {
 		PowerLevels: &event.PowerLevelsEventContent{
 			Users: map[id.UserID]int{"@admin:example.org": 100, "@member:example.org": 0},
 		},
+	}
+	b.members[roomID] = map[id.UserID]MemberState{
+		"@admin:example.org":  {Membership: event.MembershipJoin},
+		"@member:example.org": {Membership: event.MembershipJoin},
 	}
 	if reason, ok := b.verifyJoinedInvite(context.Background(), roomID, "@admin:example.org"); !ok {
 		t.Fatalf("admin rejected: %s", reason)

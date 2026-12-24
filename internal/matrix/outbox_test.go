@@ -55,6 +55,8 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
+	b.inviteGuard = newInviteGuard()
+	b.enrollment = newSpaceEnrollment(b)
 	return b, app
 }
 

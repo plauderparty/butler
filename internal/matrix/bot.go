@@ -85,6 +85,8 @@ type Bot struct {
 	bus  *events.Bus
 
 	inviteClaimer func(id.RoomID, string, event.JoinRule, id.UserID) (string, bool)
+	inviteGuard   *InviteGuard
+	enrollment    *SpaceEnrollment
 
 	outbox *Outbox
 	joins  *JoinQueue
@@ -153,6 +155,8 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
+	b.inviteGuard = newInviteGuard()
+	b.enrollment = newSpaceEnrollment(b)
 	b.avatar = b.newAvatarReconciler()
 	return b, nil
 }
@@ -435,7 +439,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.reconcileJoinedRooms(ctx)
 
 	b.workers.Do(func() {
-		b.wg.Add(3)
+		b.wg.Add(5)
 		go func() {
 			defer b.wg.Done()
 			b.outbox.Run(ctx)
@@ -448,7 +452,17 @@ func (b *Bot) connect(ctx context.Context) error {
 			defer b.wg.Done()
 			b.flushMembers(ctx)
 		}()
+		go func() {
+			defer b.wg.Done()
+			b.runInviteGuard(ctx)
+		}()
+		go func() {
+			defer b.wg.Done()
+			b.ensureEnrollment().Run(ctx)
+		}()
 		b.resumePendingJoins(ctx)
+		b.recoverPendingInvites(ctx)
+		b.WakeSpaceEnrollment()
 	})
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).
@@ -665,6 +679,13 @@ func (b *Bot) failedSyncWait(cli *mautrix.Client, resp *mautrix.RespSync, err er
 		return 0, ferr
 	}
 	return wait, nil
+}
+
+func (b *Bot) ensureInviteGuard() *InviteGuard {
+	if b.inviteGuard == nil {
+		b.inviteGuard = newInviteGuard()
+	}
+	return b.inviteGuard
 }
 
 // Alert sends an operational warning to the admin room when one is configured.

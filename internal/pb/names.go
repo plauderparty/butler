@@ -13,6 +13,9 @@ const (
 	CollectionRooms         = "matrix_rooms"
 	CollectionRoomMembers   = "room_members"
 	CollectionSpaceChildren = "space_children"
+	CollectionEnrollments   = "space_enrollments"
+	CollectionEnrollTargets = "space_enrollment_targets"
+	CollectionEnrollJoins   = "space_enrollment_joins"
 	CollectionInvites       = "matrix_invites"
 	CollectionInbox         = "matrix_inbox"
 	CollectionCryptoStatus  = "bot_crypto_status"
@@ -168,6 +171,16 @@ const (
 	FieldRoomPLKnown      = "power_levels_known"
 	FieldInvitePlugin     = "plugin_key"
 )
+
+// space_enrollments fields.
+const (
+	FieldChangedBy  = "changed_by"
+	FieldChangedAt  = "changed_at"
+	FieldLastScanAt = "last_scan_at"
+)
+
+// space_enrollment_targets fields.
+const ()
 
 // directory_overrides fields.
 const (
@@ -326,6 +339,19 @@ const (
 	InviteStatusDenied   = "denied"
 	InviteStatusBlocked  = "blocked"
 	InviteStatusFailed   = "failed"
+
+	EnrollTargetEligible    = "eligible"
+	EnrollTargetPendingJoin = "pending_join"
+	EnrollTargetNeedsInvite = "needs_invite"
+	EnrollTargetNoParent    = "missing_parent"
+	EnrollTargetNoPerm      = "no_invite_permission"
+	EnrollTargetLeft        = "left"
+
+	EnrollJoinPending = "pending"
+	EnrollJoinJoined  = "joined"
+	EnrollJoinSkipped = "skipped"
+	EnrollJoinFailed  = "failed"
+	EnrollJoinDead    = "dead"
 
 	InviterAuthorityOwner   = "owner"
 	InviterAuthorityAdmin   = "admin"

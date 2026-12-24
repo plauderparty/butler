@@ -24,6 +24,14 @@ func TestDashboardInviteDecisionJoinsRoom(t *testing.T) {
 	var joins atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.member/") {
+			_, _ = w.Write([]byte(`{"membership":"join"}`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/state/m.room.power_levels") {
+			_, _ = w.Write([]byte(`{"users":{"@inviter:test":100}}`))
+			return
+		}
 		if r.Method == http.MethodPost && (strings.Contains(r.URL.Path, "/join/") || strings.HasSuffix(r.URL.Path, "/join")) {
 			joins.Add(1)
 			_, _ = w.Write([]byte(`{"room_id":"!invited:test"}`))
@@ -44,6 +52,9 @@ func TestDashboardInviteDecisionJoinsRoom(t *testing.T) {
 	rec.Set(pb.FieldRoomID, string(roomID))
 	rec.Set(pb.FieldStatus, pb.InviteStatusAccepted)
 	rec.Set(pb.FieldRoomType, pb.RoomTypeRoom)
+	rec.Set(pb.FieldInviter, "@inviter:test")
+	rec.Set(pb.FieldRoomPLKnown, true)
+	rec.Set(pb.FieldInviterIsAdmin, true)
 	if err := app.Save(rec); err != nil {
 		t.Fatalf("save invite: %v", err)
 	}

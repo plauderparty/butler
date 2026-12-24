@@ -186,6 +186,7 @@ func (b *Bot) handleSpaceChild(ctx context.Context, evt *event.Event, space Room
 	if len(content.Via) == 0 && content.Order == "" {
 		// An m.space.child event with empty content removes the child.
 		b.removeSpaceChild(evt.RoomID, childID)
+		b.WakeSpaceEnrollment()
 		return
 	}
 	via := content.Via
@@ -201,6 +202,7 @@ func (b *Bot) handleSpaceChild(ctx context.Context, evt *event.Event, space Room
 		Via:         via,
 		Reason:      "new space child",
 	})
+	b.WakeSpaceEnrollment()
 }
 
 func (b *Bot) upsertChildEvent(spaceID, childID id.RoomID, via []string, order string, suggested bool) {

@@ -39,6 +39,11 @@ type inviteAuthority struct {
 // handleInvite applies the configured invite policy. It is called for every
 // m.room.member invite addressed to the bot, including invites seen during the
 // initial sync.
+//
+// Room and Space invitations have a strict target-authority requirement that
+// policy, allowlists and manual approval cannot waive: the inviter must be a
+// current administrator of the target. Unknown authority is checked with a
+// short temporary join and immediate leave on failure.
 func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo) {
 	details := inviteFromStripped(evt)
 	if details.IsDirect || snap.IsDirect {
@@ -82,11 +87,18 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 	})
 	b.persistRoom(updated)
 
-	mode := settings.InviteMode(details.Kind)
+	if details.Kind == pb.RoomTypeDM {
+		b.handleDMInvite(ctx, evt, details, rec, settings)
+		return
+	}
+	b.handleChannelInvite(ctx, evt, details, authority, rec, settings)
+}
 
+func (b *Bot) handleDMInvite(ctx context.Context, evt *event.Event, details inviteDetails, rec *core.Record, settings pb.Settings) {
+	mode := settings.InviteMode(details.Kind)
 	reason := ""
 	switch {
-	case details.Kind == pb.RoomTypeDM && settings.DMPolicy == "deny":
+	case settings.DMPolicy == "deny":
 		mode = config.InviteDeny
 		reason = "DM policy is deny"
 	case b.inviteMatches(settings.AutoJoinDenylist, evt, details):
@@ -99,56 +111,77 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 		mode = config.InviteDeny
 		reason = "inviter has too many pending invites"
 	}
-
-	// The "admin" mode is the general-purpose bot policy: a verified room or
-	// space admin may always invite Butler, without a plugin claiming the room
-	// or an allowlist entry. Unknown authority still goes to manual approval.
-	if mode == config.InviteAdmin && mode != config.InviteDeny {
-		if details.Kind == pb.RoomTypeDM {
-			mode = config.InviteManual
-			reason = "direct-message invites require manual approval"
-		} else if !b.isOwner(evt.Sender) {
-			switch {
-			case authority.Known && authority.IsAdmin:
-				// accepted below
-			case authority.Known:
-				mode = config.InviteDeny
-				reason = "inviter is not a room or space admin"
-			default:
-				mode = config.InviteManual
-				reason = "inviter authority is unknown; manual approval required"
-			}
+	if reason != "" && rec != nil {
+		rec.Set(pb.FieldError, reason)
+		_ = b.app.Save(rec)
+	}
+	switch mode {
+	case config.InviteDeny:
+		b.rejectInvite(ctx, rec, evt.RoomID, reason)
+	case config.InviteAutoAccept:
+		b.acceptDMInvite(rec, evt.RoomID, "policy:auto_accept")
+	case config.InviteAllowlist:
+		if b.isOwner(evt.Sender) || b.inviteMatches(settings.AutoJoinAllowlist, evt, details) {
+			b.acceptDMInvite(rec, evt.RoomID, "policy:allowlist")
+		} else {
+			b.rejectInvite(ctx, rec, evt.RoomID, "inviter or DM is not in the allow list")
+		}
+	default:
+		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", reason)
+		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
+			b.notifyInvite(ctx, evt, details, rec)
 		}
 	}
+}
 
-	// A normal room or space admin must have sent the invite. Matrix sometimes
-	// omits power levels from stripped invite state, so an unknown authority is
-	// escalated to manual approval instead of being silently trusted.
-	if mode != config.InviteDeny && mode != config.InviteAdmin && settings.RequireAdminInvites &&
-		details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && rec != nil {
-		switch {
-		case authority.Known && !authority.IsAdmin:
+func (b *Bot) handleChannelInvite(ctx context.Context, evt *event.Event, details inviteDetails, authority inviteAuthority, rec *core.Record, settings pb.Settings) {
+	guard := b.ensureInviteGuard()
+	mode := settings.InviteMode(details.Kind)
+	reason := ""
+	switch {
+	case b.inviteMatches(settings.AutoJoinDenylist, evt, details):
+		mode = config.InviteDeny
+		reason = "inviter or room matches the deny list"
+	case !settings.AllowRemoteInvites && !b.isOwner(evt.Sender) && b.inviteIsRemote(evt):
+		mode = config.InviteDeny
+		reason = "remote homeserver invites are disabled"
+	case b.pendingInviteCount(evt.Sender) >= settings.MaxPendingInvites:
+		mode = config.InviteDeny
+		reason = "inviter has too many pending invites"
+	}
+
+	// Known non-administrators are rejected without joining. This is stricter
+	// than the allow list and cannot be bypassed by manual approval.
+	if mode != config.InviteDeny && authority.Known && !authority.IsAdmin {
+		mode = config.InviteDeny
+		reason = "inviter is not a room or space administrator"
+	}
+
+	if mode != config.InviteDeny && guard.cooldownActive(evt.RoomID, evt.Sender) {
+		mode = config.InviteDeny
+		reason = "inviter is in cooldown after failed authority verification"
+	}
+	if mode != config.InviteDeny && guard.isQuarantined(evt.RoomID) {
+		mode = config.InviteDeny
+		reason = "bot is leaving the room after failed authority verification"
+	}
+
+	if mode != config.InviteDeny && mode == config.InviteAllowlist {
+		if !b.isOwner(evt.Sender) && !b.inviteMatches(settings.AutoJoinAllowlist, evt, details) {
 			mode = config.InviteDeny
-			reason = "inviter is not a room or space admin"
-		case !authority.Known && (mode == config.InviteAutoAccept || mode == config.InviteAllowlist):
-			mode = config.InviteManual
-			reason = "inviter authority is unknown; manual approval required"
+			reason = "inviter or room is not in the allow list"
 		}
 	}
 
-	// An invite is only actionable when an enabled plugin (or the core public
-	// directory) claims that kind of room. This prevents a room admin from
-	// silently pulling the bot into an unrelated feature. Admin-policy invites
-	// are intentionally exempt because the bot is a general-purpose butler.
-	claimedBy := ""
-	claimed := false
-	if mode != config.InviteDeny && mode != config.InviteAdmin && details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && b.inviteClaimer != nil {
-		claimedBy, claimed = b.inviteClaimer(evt.RoomID, details.Kind, details.JoinRule, evt.Sender)
-		if !claimed {
+	// A plugin/core claim is still required outside the general admin policy.
+	// The claim never waives the inviter authority check above or below.
+	if mode != config.InviteDeny && mode != config.InviteAdmin && b.inviteClaimer != nil && !b.isOwner(evt.Sender) {
+		claimed, ok := b.inviteClaimer(evt.RoomID, details.Kind, details.JoinRule, evt.Sender)
+		if !ok {
 			mode = config.InviteManual
 			reason = "no enabled plugin claims this room"
 		} else if rec != nil {
-			rec.Set(pb.FieldInvitePlugin, claimedBy)
+			rec.Set(pb.FieldInvitePlugin, claimed)
 		}
 	}
 	if reason != "" && rec != nil {
@@ -157,42 +190,32 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 	}
 
 	switch mode {
-	case config.InviteAdmin:
-		if b.isOwner(evt.Sender) || authority.Known && authority.IsAdmin {
-			b.acceptInvite(ctx, rec, evt.RoomID, inviteActor(details, evt.Sender), "policy:admin_invite")
-		} else if authority.Known {
-			b.rejectInvite(ctx, rec, evt.RoomID, "inviter is not a room or space admin")
-		} else {
-			b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", "inviter authority is unknown; manual approval required")
-			if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
-				b.notifyInvite(ctx, evt, details, rec)
-			}
-		}
-	case config.InviteAutoAccept:
-		b.acceptInvite(ctx, rec, evt.RoomID, inviteActor(details, evt.Sender), "policy:auto_accept")
-	case config.InviteAllowlist:
-		// A verified room/space admin who claims the room through an enabled
-		// plugin is at least as trustworthy as the allowlist. This is what makes
-		// "only the room admin may invite" usable without pre-adding every admin.
-		allowByAdmin := settings.RequireAdminInvites && details.Kind != pb.RoomTypeDM &&
-			authority.IsAdmin && claimedBy != ""
-		allowByOwner := b.isOwner(evt.Sender)
-		if allowByOwner || b.inviteMatches(settings.AutoJoinAllowlist, evt, details) || allowByAdmin {
-			b.acceptInvite(ctx, rec, evt.RoomID, inviteActor(details, evt.Sender), "policy:admin_authority")
-		} else {
-			b.rejectInvite(ctx, rec, evt.RoomID, "inviter or room is not in the allow list")
-		}
 	case config.InviteDeny:
 		if reason == "" {
 			reason = "invite policy is deny"
 		}
+		b.log.Info().Str("room_id", string(evt.RoomID)).Str("inviter", string(evt.Sender)).Str("reason", reason).Msg("invite denied")
 		b.rejectInvite(ctx, rec, evt.RoomID, reason)
-	default: // manual
+	case config.InviteManual:
 		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", reason)
 		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
 			b.notifyInvite(ctx, evt, details, rec)
 		}
+	default:
+		b.queueInviteVerification(rec, evt.RoomID, evt.Sender, "policy:"+mode)
 	}
+}
+
+// queueInviteVerification queues a temporary join. Authority is verified
+// against live room state after joining before the invite becomes accepted.
+func (b *Bot) queueInviteVerification(rec *core.Record, roomID id.RoomID, inviter id.UserID, by string) {
+	reason := "verifying inviter authority"
+	if by != "" && by != inviteDecisionVerification {
+		reason += " (" + by + ")"
+	}
+	b.setInviteStatus(rec, pb.InviteStatusPending, inviteDecisionVerification, reason)
+	b.log.Info().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("queuing temporary join to verify inviter authority")
+	b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: reason, Inviter: inviter})
 }
 
 func inviteFromStripped(evt *event.Event) inviteDetails {
@@ -370,27 +393,17 @@ func (b *Bot) setInviteStatus(rec *core.Record, status, by, lastErr string) {
 	}
 }
 
-func (b *Bot) acceptInvite(ctx context.Context, rec *core.Record, roomID id.RoomID, inviter id.UserID, by string) {
+func (b *Bot) acceptDMInvite(rec *core.Record, roomID id.RoomID, by string) {
 	b.setInviteStatus(rec, pb.InviteStatusAccepted, by, "")
-	b.joins.Enqueue(JoinRequest{
-		RoomID:  roomID,
-		Source:  "invite",
-		Reason:  by,
-		Inviter: inviter,
-	})
-}
-
-func inviteActor(details inviteDetails, inviter id.UserID) id.UserID {
-	if details.Kind == pb.RoomTypeDM {
-		return ""
-	}
-	return inviter
+	b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: by})
 }
 
 func (b *Bot) rejectInvite(ctx context.Context, rec *core.Record, roomID id.RoomID, reason string) {
 	b.setInviteStatus(rec, pb.InviteStatusBlocked, "policy", reason)
 	go func() {
-		if err := b.LeaveRoom(ctx, roomID, "invite rejected: "+reason); err != nil {
+		leaveCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := b.LeaveRoom(leaveCtx, roomID, "invite rejected: "+reason); err != nil {
 			b.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to reject invite")
 		}
 	}()
@@ -487,13 +500,22 @@ func (b *Bot) ApproveInvite(ctx context.Context, roomID id.RoomID, approve bool,
 			b.setInviteStatus(rec, pb.InviteStatusAccepted, by, "")
 			return nil
 		}
-		// A dashboard decision sets the status to accepted before this runs, so
-		// always enqueue; the join queue de-duplicates concurrent requests.
 		inviter := id.UserID(rec.GetString(pb.FieldInviter))
 		if rec.GetString(pb.FieldRoomType) == pb.RoomTypeDM {
-			inviter = ""
+			b.acceptDMInvite(rec, roomID, by)
+			return nil
 		}
-		b.acceptInvite(ctx, rec, roomID, inviter, by)
+		if inviter == "" {
+			b.rejectInvite(ctx, rec, roomID, "invite has no identifiable inviter")
+			return nil
+		}
+		// A recorded non-administrator cannot be approved. Unknown authority
+		// still goes through the temporary-join verification path.
+		if rec.GetBool(pb.FieldRoomPLKnown) && !rec.GetBool(pb.FieldInviterIsAdmin) {
+			b.rejectInvite(ctx, rec, roomID, "inviter is not a room or space administrator")
+			return nil
+		}
+		b.queueInviteVerification(rec, roomID, inviter, by)
 		return nil
 	}
 	if known && info.Membership != event.MembershipInvite {
@@ -557,28 +579,39 @@ func displayJoinRule(rule event.JoinRule) string {
 	return string(rule)
 }
 
-// verifyJoinedInvite checks the inviter's real power level after a join. It
-// protects against stripped invite state that is incomplete or misleading.
+// verifyJoinedInvite checks the inviter's live power level and membership
+// after a join. Unknown or unreadable authority always fails closed; a caller
+// with no live client may only use the already-hydrated room cache in tests.
 func (b *Bot) verifyJoinedInvite(ctx context.Context, roomID id.RoomID, inviter id.UserID) (string, bool) {
+	if inviter == "" {
+		return "invite has no identifiable inviter", false
+	}
 	settings := b.Settings()
-	if !settings.RequireAdminInvites || b.isOwner(inviter) {
-		return "", true
+	adminLevel := settings.AdminPowerLevel
+	if adminLevel <= 0 {
+		adminLevel = 100
 	}
-	var pl event.PowerLevelsEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &pl); err == nil {
-		if pl.GetUserLevel(inviter) >= settings.AdminPowerLevel {
+
+	if b.cli == nil {
+		return b.verifyInviterFromCache(roomID, inviter, adminLevel)
+	}
+
+	var member event.MemberEventContent
+	if err := b.cli.StateEvent(ctx, roomID, event.StateMember, string(inviter), &member); err != nil {
+		return "inviter membership could not be verified after join", false
+	}
+	if member.Membership != event.MembershipJoin {
+		return "inviter is not joined to the room", false
+	}
+
+	var power event.PowerLevelsEventContent
+	if err := b.cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &power); err == nil {
+		if power.GetUserLevel(inviter) >= adminLevel {
 			return "", true
 		}
-		return "inviter is not a room or space admin", false
+		return "inviter is not a room or space administrator", false
 	}
-	if info, ok := b.RoomInfo(roomID); ok && info.PowerLevels != nil {
-		if info.ActorPowerLevel(inviter) >= settings.AdminPowerLevel {
-			return "", true
-		}
-		return "inviter is not a room or space admin", false
-	}
-	// Room v12+ may not rely on power levels for the creator. Use the create
-	// event as a fallback, then fail closed.
+	// Room v12+ may not rely on power levels for the creator.
 	var create event.CreateEventContent
 	if err := b.cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err == nil {
 		if create.Creator == inviter {
@@ -593,13 +626,43 @@ func (b *Bot) verifyJoinedInvite(ctx context.Context, roomID id.RoomID, inviter 
 	return "inviter authority could not be verified after join", false
 }
 
+func (b *Bot) verifyInviterFromCache(roomID id.RoomID, inviter id.UserID, adminLevel int) (string, bool) {
+	b.roomsMu.RLock()
+	member, known := b.members[roomID][inviter]
+	info := b.rooms[roomID]
+	var level int
+	if info != nil && info.PowerLevels != nil {
+		level = info.PowerLevels.GetUserLevel(inviter)
+	}
+	b.roomsMu.RUnlock()
+	if !known || member.Membership != event.MembershipJoin {
+		return "inviter is not joined to the room", false
+	}
+	if info == nil || info.PowerLevels == nil {
+		return "inviter authority could not be verified", false
+	}
+	if level < adminLevel {
+		return "inviter is not a room or space administrator", false
+	}
+	return "", true
+}
+
 func (b *Bot) markInviteBlocked(roomID id.RoomID, reason string) {
 	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInvites,
 		"room_id = {:id}", map[string]any{"id": string(roomID)})
 	if err != nil {
 		return
 	}
-	b.setInviteStatus(rec, pb.InviteStatusBlocked, "post-join verification", reason)
+	b.setInviteStatus(rec, pb.InviteStatusBlocked, inviteDecisionPostJoin, reason)
+}
+
+func (b *Bot) markInviteVerified(roomID id.RoomID) {
+	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionInvites,
+		"room_id = {:id}", map[string]any{"id": string(roomID)})
+	if err != nil {
+		return
+	}
+	b.setInviteStatus(rec, pb.InviteStatusAccepted, inviteDecisionPostJoin, "")
 }
 
 // markInviteFailed records that an accepted invite could not be joined.
@@ -610,6 +673,55 @@ func (b *Bot) markInviteFailed(roomID id.RoomID, cause error) {
 		return
 	}
 	b.setInviteStatus(rec, pb.InviteStatusFailed, "join", cause.Error())
+}
+
+// recoverPendingInvites finishes verification after a restart. Joins are
+// idempotent and the invite row records that authority still needs checking.
+func (b *Bot) recoverPendingInvites(ctx context.Context) {
+	records, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
+		"status = {:pending} && decided_by = {:by} && room_type != {:dm}",
+		"", 200, 0,
+		map[string]any{
+			"pending": pb.InviteStatusPending,
+			"by":      inviteDecisionVerification,
+			"dm":      pb.RoomTypeDM,
+		})
+	if err == nil {
+		for _, rec := range records {
+			roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
+			inviter := id.UserID(rec.GetString(pb.FieldInviter))
+			if roomID == "" || inviter == "" {
+				continue
+			}
+			b.log.Info().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("resuming pending invite verification")
+			b.joins.Enqueue(JoinRequest{
+				RoomID:  roomID,
+				Source:  "invite",
+				Reason:  "resume invite verification after restart",
+				Inviter: inviter,
+			})
+		}
+	}
+
+	// A crash between recording a failed verification and leaving the room
+	// must not leave the bot joined. The cooldown itself is intentionally not
+	// restored; only the membership cleanup is.
+	rejected, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
+		"status = {:blocked} && decided_by = {:by}",
+		"", 200, 0,
+		map[string]any{"blocked": pb.InviteStatusBlocked, "by": inviteDecisionPostJoin})
+	if err != nil {
+		return
+	}
+	guard := b.ensureInviteGuard()
+	for _, rec := range rejected {
+		info, ok := b.roomInfo(id.RoomID(rec.GetString(pb.FieldRoomID)))
+		if !ok || info.Membership != event.MembershipJoin {
+			continue
+		}
+		guard.quarantineOnly(info.RoomID, id.UserID(rec.GetString(pb.FieldInviter)), rec.GetString(pb.FieldError))
+		b.log.Warn().Str("room_id", string(info.RoomID)).Msg("recovered rejected invite membership after restart; leaving room")
+	}
 }
 
 // ProcessInviteDecisions applies decisions made in the PocketBase dashboard.

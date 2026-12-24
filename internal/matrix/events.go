@@ -33,6 +33,13 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if evt.Type == event.EventEncrypted {
 		return
 	}
+	// A temporary verification join must never execute commands or trigger
+	// automation. The room stays quarantined until authority is verified or
+	// the bot has left.
+	if b.inviteGuard != nil && b.inviteGuard.blocked(evt.RoomID) {
+		b.log.Debug().Str("room_id", string(evt.RoomID)).Str("event_id", string(evt.ID)).Msg("ignoring event in quarantined room")
+		return
+	}
 	if evt.Type.Class == event.StateEventType {
 		b.applyState(ctx, evt)
 		b.publishStateEvent(ctx, evt)
