@@ -16,12 +16,12 @@
 Butler runs as a Matrix application service using `mautrix/appservice`, not a
 puppeting bridge. The homeserver loads an appservice registration YAML that
 declares an ID, `as_token`, `hs_token`, `sender_localpart` and an exclusive user
-namespace. The bot MXID defaults to `@<MATRIX_BOT_LOCALPART>:<MATRIX_SERVER_NAME>`
-(`@butler:<server>` by default) and can be overridden with `MATRIX_USER_ID`
-only when it matches the registration.
+namespace. The runtime bot MXID is derived from the registration
+`sender_localpart` + `MATRIX_SERVER_NAME`; `MATRIX_BOT_LOCALPART` only supplies
+the default localpart (`butler`) when generating a new registration.
 
 `internal/appservice` loads and validates the registration, listens on
-`MATRIX_APPSERVICE_LISTEN` (a Unix socket or plain HTTP; never TLS inside
+the registration URL (a Unix socket or plain HTTP; never TLS inside
 Butler), and authenticates homeserver pushes with `hs_token`. Tuwunel creates
 the `sender_localpart` account itself; Butler also verifies registration with
 `m.login.application_service` and tolerates an existing account. There is no

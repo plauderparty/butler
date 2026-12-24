@@ -142,8 +142,7 @@ func newAppserviceTestConfigMode(t *testing.T, homeserverURL string, e2ee bool, 
 		Path:         regPath,
 		ID:           "butler",
 		BotUserID:    "@butler:test",
-		Listen:       listen,
-		ServerName:   "test",
+		URL:          listen,
 		Transactions: eventMode == config.EventModeTransactions,
 	}); err != nil {
 		t.Fatalf("write registration: %v", err)
@@ -152,10 +151,9 @@ func newAppserviceTestConfigMode(t *testing.T, homeserverURL string, e2ee bool, 
 	cfg.Matrix.HomeserverURL = homeserverURL
 	cfg.Matrix.ServerName = "test"
 	cfg.Matrix.BotLocalpart = "butler"
-	cfg.Matrix.UserID = "@butler:test"
 	cfg.Matrix.AppserviceID = "butler"
 	cfg.Matrix.AppserviceRegistration = regPath
-	cfg.Matrix.AppserviceListen = listen
+	cfg.Matrix.AppserviceURL = listen
 	cfg.Matrix.AppserviceSocketMode = 0o600
 	cfg.Matrix.AppserviceEventMode = eventMode
 	cfg.Matrix.PickleKey = make([]byte, 32)
@@ -250,11 +248,11 @@ func TestAppserviceTransactionEndpointAuthenticatesAndAcks(t *testing.T) {
 	}
 	defer bot.Stop()
 
-	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "@butler:test", "test")
+	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceListen, "unix://")
+	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceURL, "unix://")
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)

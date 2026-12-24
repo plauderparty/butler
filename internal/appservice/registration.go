@@ -18,6 +18,10 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
+// DefaultSocketMode is the default permission mode for a Unix appservice
+// socket. The homeserver process/group needs read/write access to connect.
+const DefaultSocketMode os.FileMode = 0o660
+
 // ListenSpec is the parsed local listener address for the appservice endpoint.
 type ListenSpec struct {
 	Network  string
@@ -33,19 +37,19 @@ type ListenSpec struct {
 func ParseListen(raw string) (ListenSpec, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return ListenSpec{}, errors.New("MATRIX_APPSERVICE_LISTEN is required")
+		return ListenSpec{}, errors.New("appservice endpoint URL is required")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return ListenSpec{}, fmt.Errorf("invalid appservice listen address %q: %w", raw, err)
+		return ListenSpec{}, fmt.Errorf("invalid appservice endpoint URL %q: %w", raw, err)
 	}
 	switch u.Scheme {
 	case "unix":
 		if u.Host != "" || u.RawQuery != "" || u.Fragment != "" {
-			return ListenSpec{}, fmt.Errorf("invalid unix listen address %q: use unix:///absolute/path.sock", raw)
+			return ListenSpec{}, fmt.Errorf("invalid unix endpoint URL %q: use unix:///absolute/path.sock", raw)
 		}
 		if !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
-			return ListenSpec{}, fmt.Errorf("invalid unix listen address %q: path must be absolute", raw)
+			return ListenSpec{}, fmt.Errorf("invalid unix endpoint URL %q: path must be absolute", raw)
 		}
 		return ListenSpec{
 			Network:  "unix",
@@ -55,17 +59,17 @@ func ParseListen(raw string) (ListenSpec, error) {
 		}, nil
 	case "http":
 		if u.Host == "" || u.Port() == "" {
-			return ListenSpec{}, fmt.Errorf("invalid HTTP listen address %q: use http://host:port", raw)
+			return ListenSpec{}, fmt.Errorf("invalid HTTP endpoint URL %q: use http://host:port", raw)
 		}
 		if u.Path != "" && u.Path != "/" {
-			return ListenSpec{}, fmt.Errorf("invalid HTTP listen address %q: a path is not allowed", raw)
+			return ListenSpec{}, fmt.Errorf("invalid HTTP endpoint URL %q: a path is not allowed", raw)
 		}
 		if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return ListenSpec{}, fmt.Errorf("invalid HTTP listen address %q", raw)
+			return ListenSpec{}, fmt.Errorf("invalid HTTP endpoint URL %q", raw)
 		}
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
 		if err != nil || port == 0 {
-			return ListenSpec{}, fmt.Errorf("invalid HTTP port in %q", raw)
+			return ListenSpec{}, fmt.Errorf("invalid HTTP port in endpoint URL %q", raw)
 		}
 		host := u.Host
 		return ListenSpec{
@@ -74,40 +78,16 @@ func ParseListen(raw string) (ListenSpec, error) {
 			URL:     "http://" + host,
 		}, nil
 	case "https":
-		return ListenSpec{}, errors.New("MATRIX_APPSERVICE_LISTEN must not use https; Butler does not handle TLS, terminate it outside or use http:///unix://")
+		return ListenSpec{}, errors.New("appservice endpoint URL must not use https; Butler does not handle TLS, use http:// or unix://")
 	default:
-		return ListenSpec{}, fmt.Errorf("MATRIX_APPSERVICE_LISTEN must use unix:// or http://, got %q", raw)
+		return ListenSpec{}, fmt.Errorf("appservice endpoint URL must use unix:// or http://, got %q", raw)
 	}
-}
-
-// ValidateRegistrationURL checks that a registration URL points at a plain
-// HTTP or Unix-socket endpoint, matching Butler's no-TLS listener policy.
-func ValidateRegistrationURL(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return errors.New("registration url is empty")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("registration url is invalid: %w", err)
-	}
-	switch u.Scheme {
-	case "unix":
-		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
-			return fmt.Errorf("registration url %q is not a valid unix:///absolute/path.sock URL", raw)
-		}
-	case "http":
-		if u.Host == "" || u.Port() == "" {
-			return fmt.Errorf("registration url %q must include host and port", raw)
-		}
-	default:
-		return fmt.Errorf("registration url %q must use http:// or unix://; Butler does not serve TLS", raw)
-	}
-	return nil
 }
 
 // LoadRegistration reads and validates the appservice registration YAML.
-func LoadRegistration(path string, botUserID id.UserID, serverName string) (*appservice.Registration, error) {
+// The bot MXID is derived from sender_localpart + serverName, so the
+// registration is the single runtime source for the bot identity.
+func LoadRegistration(path string, serverName string) (*appservice.Registration, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
 	}
@@ -115,7 +95,7 @@ func LoadRegistration(path string, botUserID id.UserID, serverName string) (*app
 	if err != nil {
 		return nil, fmt.Errorf("load appservice registration %q: %w", path, err)
 	}
-	if err := ValidateRegistration(reg, botUserID, serverName); err != nil {
+	if err := ValidateRegistration(reg, serverName); err != nil {
 		return nil, fmt.Errorf("invalid appservice registration %q: %w", path, err)
 	}
 	return reg, nil
@@ -123,7 +103,7 @@ func LoadRegistration(path string, botUserID id.UserID, serverName string) (*app
 
 // ValidateRegistration ensures the registration is internally consistent and
 // describes exactly the configured bot identity.
-func ValidateRegistration(reg *appservice.Registration, botUserID id.UserID, serverName string) error {
+func ValidateRegistration(reg *appservice.Registration, serverName string) error {
 	if reg == nil {
 		return errors.New("registration is nil")
 	}
@@ -136,21 +116,20 @@ func ValidateRegistration(reg *appservice.Registration, botUserID id.UserID, ser
 	if strings.TrimSpace(reg.ServerToken) == "" {
 		return errors.New("registration hs_token is required")
 	}
-	if err := ValidateRegistrationURL(reg.URL); err != nil {
-		return err
+	if _, err := ParseListen(reg.URL); err != nil {
+		return fmt.Errorf("registration url: %w", err)
 	}
-	localpart, domain, err := botUserID.Parse()
-	if err != nil {
-		return fmt.Errorf("invalid bot user ID %q: %w", botUserID, err)
+	if strings.TrimSpace(serverName) == "" {
+		return errors.New("MATRIX_SERVER_NAME is required")
 	}
-	if serverName != "" && domain != serverName {
-		return fmt.Errorf("bot user ID %s is on %s, not configured server %s", botUserID, domain, serverName)
-	}
-	if reg.SenderLocalpart == "" {
+	if strings.TrimSpace(reg.SenderLocalpart) == "" {
 		return errors.New("registration sender_localpart is required")
 	}
-	if reg.SenderLocalpart != localpart {
-		return fmt.Errorf("registration sender_localpart %q does not match bot localpart %q", reg.SenderLocalpart, localpart)
+	botUserID := id.NewUserID(reg.SenderLocalpart, serverName)
+	if localpart, domain, err := botUserID.Parse(); err != nil {
+		return fmt.Errorf("invalid registration sender_localpart %q: %w", reg.SenderLocalpart, err)
+	} else if localpart != reg.SenderLocalpart || domain != serverName {
+		return fmt.Errorf("registration sender_localpart does not form a valid bot user ID for %s", serverName)
 	}
 
 	foundExclusive := false
@@ -173,11 +152,10 @@ func ValidateRegistration(reg *appservice.Registration, botUserID id.UserID, ser
 // registration file. Existing tokens are preserved when the file already
 // exists so regenerating after a localpart or URL change does not rotate keys.
 type GenerateOptions struct {
-	Path       string
-	ID         string
-	BotUserID  id.UserID
-	Listen     string
-	ServerName string
+	Path      string
+	ID        string
+	BotUserID id.UserID
+	URL       string
 	// Transactions enables transaction-pushed events and the encryption
 	// bookkeeping flags needed for a sync-less E2EE client.
 	Transactions bool
@@ -192,14 +170,11 @@ func GeneratedRegistration(opts GenerateOptions) (*appservice.Registration, erro
 	if strings.TrimSpace(opts.ID) == "" {
 		return nil, errors.New("appservice id is required")
 	}
-	localpart, domain, err := opts.BotUserID.Parse()
+	localpart, _, err := opts.BotUserID.Parse()
 	if err != nil {
 		return nil, fmt.Errorf("invalid bot user ID %q: %w", opts.BotUserID, err)
 	}
-	if opts.ServerName != "" && domain != opts.ServerName {
-		return nil, fmt.Errorf("bot user ID %s is on %s, not configured server %s", opts.BotUserID, domain, opts.ServerName)
-	}
-	spec, err := ParseListen(opts.Listen)
+	spec, err := ParseListen(opts.URL)
 	if err != nil {
 		return nil, err
 	}
@@ -253,19 +228,15 @@ func WriteRegistration(opts GenerateOptions) (*appservice.Registration, error) {
 			return nil, fmt.Errorf("create registration directory: %w", err)
 		}
 	}
-	if err := os.WriteFile(opts.Path, []byte(mustYAML(reg)), 0o600); err != nil {
+	yamlText, err := reg.YAML()
+	if err != nil {
+		return nil, fmt.Errorf("encode appservice registration: %w", err)
+	}
+	if err := os.WriteFile(opts.Path, []byte(yamlText), 0o600); err != nil {
 		return nil, fmt.Errorf("write registration %q: %w", opts.Path, err)
 	}
 	if err := os.Chmod(opts.Path, 0o600); err != nil {
 		return nil, fmt.Errorf("set registration permissions %q: %w", opts.Path, err)
 	}
 	return reg, nil
-}
-
-func mustYAML(reg *appservice.Registration) string {
-	data, err := reg.YAML()
-	if err != nil {
-		panic(fmt.Sprintf("encode appservice registration: %v", err))
-	}
-	return data
 }

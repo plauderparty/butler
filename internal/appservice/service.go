@@ -32,8 +32,6 @@ type Config struct {
 	RegistrationPath string
 	HomeserverURL    string
 	ServerName       string
-	BotUserID        id.UserID
-	Listen           string
 	SocketMode       os.FileMode
 	Transactions     bool
 	E2EE             bool
@@ -50,12 +48,13 @@ type Status struct {
 // Service owns the appservice registration, HSL<->AS HTTP endpoint and the
 // shared SQL state store used by appservice intents and cryptohelper.
 type Service struct {
-	cfg    Config
-	reg    *mautrixas.Registration
-	as     *mautrixas.AppService
-	state  *sqlstatestore.SQLStateStore
-	listen ListenSpec
-	log    zerolog.Logger
+	cfg       Config
+	reg       *mautrixas.Registration
+	botUserID id.UserID
+	as        *mautrixas.AppService
+	state     *sqlstatestore.SQLStateStore
+	listen    ListenSpec
+	log       zerolog.Logger
 
 	txnCache *mautrixas.TransactionIDCache
 
@@ -79,15 +78,16 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 		return nil, errors.New("appservice database handle is nil")
 	}
 	if cfg.SocketMode == 0 {
-		cfg.SocketMode = 0o660
+		cfg.SocketMode = DefaultSocketMode
 	}
-	reg, err := LoadRegistration(cfg.RegistrationPath, cfg.BotUserID, cfg.ServerName)
+	reg, err := LoadRegistration(cfg.RegistrationPath, cfg.ServerName)
 	if err != nil {
 		return nil, err
 	}
-	listen, err := ParseListen(cfg.Listen)
+	botUserID := id.NewUserID(reg.SenderLocalpart, cfg.ServerName)
+	listen, err := ParseListen(reg.URL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("registration url: %w", err)
 	}
 	if cfg.Transactions && cfg.E2EE {
 		if !reg.MSC3202 || !reg.EphemeralEvents {
@@ -105,7 +105,7 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 	as.StateStore = state
 	as.Live = true
 	as.Ready = false
-	as.QueryHandler = botQueryHandler{bot: cfg.BotUserID}
+	as.QueryHandler = botQueryHandler{bot: botUserID}
 	as.Host = mautrixas.HostConfig{}
 	if listen.Network == "unix" {
 		as.Host.Hostname = listen.UnixPath
@@ -127,13 +127,14 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 	as.Router = http.NewServeMux()
 
 	svc := &Service{
-		cfg:      cfg,
-		reg:      reg,
-		as:       as,
-		state:    state,
-		listen:   listen,
-		log:      logger,
-		txnCache: mautrixas.NewTransactionIDCache(256),
+		cfg:       cfg,
+		reg:       reg,
+		botUserID: botUserID,
+		as:        as,
+		state:     state,
+		listen:    listen,
+		log:       logger,
+		txnCache:  mautrixas.NewTransactionIDCache(256),
 	}
 	svc.registerRoutes()
 	return svc, nil
@@ -269,16 +270,6 @@ func (s *Service) Stop() {
 	}
 }
 
-// Address returns the bound listener address, useful for tests and diagnostics.
-func (s *Service) Address() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.listener != nil {
-		return s.listener.Addr().String()
-	}
-	return s.listen.Address
-}
-
 // Status returns a safe snapshot for health endpoints.
 func (s *Service) Status() Status {
 	s.mu.RLock()
@@ -303,10 +294,7 @@ func (s *Service) Registration() *mautrixas.Registration { return s.reg }
 func (s *Service) AppService() *mautrixas.AppService { return s.as }
 
 // BotUserID is the sender_localpart/bot MXID owned by this appservice.
-func (s *Service) BotUserID() id.UserID { return s.cfg.BotUserID }
-
-// RegistrationURL is the URL advertised to the homeserver.
-func (s *Service) RegistrationURL() string { return s.reg.URL }
+func (s *Service) BotUserID() id.UserID { return s.botUserID }
 
 // EnsureBotRegistered makes sure the appservice sender account exists. Tuwunel
 // creates sender_localpart immediately, while this also keeps other
@@ -325,10 +313,10 @@ func (s *Service) EnsureBotRegistered(ctx context.Context) error {
 // NewClient creates the bot client authenticated with the appservice token.
 // The caller owns the returned client and configures crypto/sync handlers.
 func (s *Service) NewClient(timeout time.Duration) *mautrix.Client {
-	cli := s.as.NewMautrixClient(s.cfg.BotUserID)
+	cli := s.as.NewMautrixClient(s.botUserID)
 	cli.Syncer = mautrix.NewDefaultSyncer()
 	cli.Store = mautrix.NewMemorySyncStore()
-	cli.Log = s.log.With().Str("as_user_id", string(s.cfg.BotUserID)).Logger()
+	cli.Log = s.log.With().Str("as_user_id", string(s.botUserID)).Logger()
 	cli.UserAgent = mautrix.DefaultUserAgent
 	cli.DefaultHTTPRetries = 4
 	if cli.Client != nil {
@@ -348,7 +336,7 @@ func (s *Service) AppserviceLoginRequest(deviceID id.DeviceID, displayName strin
 		Type: mautrix.AuthTypeAppservice,
 		Identifier: mautrix.UserIdentifier{
 			Type: mautrix.IdentifierTypeUser,
-			User: string(s.cfg.BotUserID),
+			User: string(s.botUserID),
 		},
 		DeviceID:                 deviceID,
 		InitialDeviceDisplayName: displayName,
@@ -369,8 +357,8 @@ func (s *Service) ReloginDevice(ctx context.Context, cli *mautrix.Client, device
 	if err != nil {
 		return fmt.Errorf("appservice device login: %w", err)
 	}
-	if cli.UserID != s.cfg.BotUserID {
-		return fmt.Errorf("appservice login returned user %s, expected %s", cli.UserID, s.cfg.BotUserID)
+	if cli.UserID != s.botUserID {
+		return fmt.Errorf("appservice login returned user %s, expected %s", cli.UserID, s.botUserID)
 	}
 	if cli.DeviceID != deviceID {
 		return fmt.Errorf("appservice login returned device %s, expected %s", cli.DeviceID, deviceID)
@@ -410,15 +398,15 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 		mautrix.MBadJSON.WithMessage("Invalid transaction JSON").Write(w)
 		return
 	}
-	if handler := s.transactionHandler(); handler != nil {
+	handler := s.transactionHandler()
+	if handler != nil {
 		s.mu.RLock()
 		ctx := s.ctx
 		s.mu.RUnlock()
 		if ctx == nil {
 			ctx = r.Context()
 		}
-		ctx = s.log.WithContext(ctx)
-		if err := handler(ctx, &txn); err != nil {
+		if err := handler(s.log.WithContext(ctx), &txn); err != nil {
 			s.log.Error().Err(err).Str("transaction_id", txnID).Msg("failed to process appservice transaction")
 			mautrix.MUnknown.WithMessage("Failed to process transaction").Write(w)
 			return
@@ -428,7 +416,7 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 	s.log.Debug().
 		Str("transaction_id", txnID).
 		Int("events", len(txn.Events)).
-		Bool("processed", s.transactionHandler() != nil).
+		Bool("processed", handler != nil).
 		Msg("acknowledged appservice transaction")
 	exhttp.WriteEmptyJSONResponse(w, http.StatusOK)
 }

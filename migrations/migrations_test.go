@@ -79,7 +79,7 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err != nil {
 		t.Errorf("crypto status singleton missing: %v", err)
 	}
-	if _, err := app.FindCollectionByNameOrId(pb.CollectionMatrixAuth); err == nil {
+	if _, err := app.FindCollectionByNameOrId("matrix_auth"); err == nil {
 		t.Error("legacy matrix_auth collection should be removed")
 	}
 }
@@ -131,9 +131,6 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		}
 		if err := upEnvSeed(app); err != nil {
 			t.Fatalf("upEnvSeed pass %d: %v", i+1, err)
-		}
-		if err := upMatrixAuth(app); err != nil {
-			t.Fatalf("upMatrixAuth pass %d: %v", i+1, err)
 		}
 		if err := upAppserviceSchema(app); err != nil {
 			t.Fatalf("upAppserviceSchema pass %d: %v", i+1, err)

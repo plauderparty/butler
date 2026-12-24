@@ -131,11 +131,11 @@ annotated list.
 | Variable | Purpose |
 |---|---|
 | `MATRIX_HOMESERVER_URL` | Homeserver URL (`http(s)://` or `unix:///absolute/path.sock`) |
-| `MATRIX_SERVER_NAME` | Homeserver server name used to form the default MXID |
-| `MATRIX_BOT_LOCALPART` | Bot localpart, default `butler` (`@butler:<server>`) |
-| `MATRIX_USER_ID` | Optional explicit MXID override (must match registration) |
-| `MATRIX_APPSERVICE_ID`, `MATRIX_APPSERVICE_REGISTRATION` | Appservice ID and shared YAML registration file |
-| `MATRIX_APPSERVICE_LISTEN`, `MATRIX_APPSERVICE_SOCKET_MODE` | Plain HTTP or Unix-socket listener and Unix mode |
+| `MATRIX_SERVER_NAME` | Homeserver server name used with the registration sender_localpart |
+| `MATRIX_BOT_LOCALPART` | Default localpart used when generating a registration (`butler`) |
+| `MATRIX_APPSERVICE_ID`, `MATRIX_APPSERVICE_REGISTRATION` | Appservice ID for generation and shared YAML registration file |
+| `MATRIX_APPSERVICE_URL` | Endpoint URL written when generating a registration (Unix socket or plain HTTP) |
+| `MATRIX_APPSERVICE_SOCKET_MODE` | Unix socket permission mode |
 | `MATRIX_APPSERVICE_EVENT_MODE` | `sync` (default) or `transactions` (pushed events + catch-up sync) |
 | `MATRIX_DEVICE_ID` | Stable device ID — never change after first start |
 | `MATRIX_DEVICE_NAME` | Display name of the device |

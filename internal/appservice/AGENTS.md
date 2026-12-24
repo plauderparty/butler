@@ -7,8 +7,10 @@ Unix-socket/plain-HTTP appservice endpoint and the bot client/auth helpers.
 
 - Butler never handles TLS for the appservice endpoint; accept only `unix://`
   or `http://` listeners and reject `https://` listen/registration URLs.
-- The registration `sender_localpart`, exclusive users namespace and configured
-  bot MXID must all describe the same identity; fail fast on mismatch.
+- The registration file is the single runtime source for bot identity
+  (`sender_localpart`), tokens, namespace and endpoint URL. The derived
+  `@<sender_localpart>:<MATRIX_SERVER_NAME>` must be in an exclusive namespace;
+  fail fast on mismatch.
 - The transaction endpoint authenticates with `hs_token` in constant time,
   validates JSON and acknowledges idempotently. Phase 1 does not dispatch
   transaction events because `/sync` is authoritative; never feed the same

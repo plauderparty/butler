@@ -25,7 +25,7 @@
     butler_bot_localpart: butler
     butler_appservice_id: butler
     butler_appservice_registration: /appservice/registration.yaml
-    butler_appservice_listen: unix:///appservice/butler.sock
+    butler_appservice_url: unix:///appservice/butler.sock
     butler_device_id: BUTLER
     butler_device_name: Butler
     butler_display_name: Butler

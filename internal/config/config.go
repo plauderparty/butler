@@ -95,12 +95,12 @@ type Retention struct {
 type Matrix struct {
 	HomeserverURL string
 	ServerName    string
-	UserID        string
-	BotLocalpart  string
-
+	// BotLocalpart and the appservice ID/URL are used only when generating a
+	// registration file; running instances read identity and endpoint from it.
+	BotLocalpart           string
 	AppserviceID           string
 	AppserviceRegistration string
-	AppserviceListen       string
+	AppserviceURL          string
 	AppserviceSocketMode   os.FileMode
 	AppserviceEventMode    string
 
@@ -180,8 +180,8 @@ func Defaults() *Config {
 		Matrix: Matrix{
 			BotLocalpart:         "butler",
 			AppserviceID:         "butler",
-			AppserviceListen:     "unix:///run/butler/appservice.sock",
-			AppserviceSocketMode: 0o660,
+			AppserviceURL:        "unix:///run/butler/appservice.sock",
+			AppserviceSocketMode: appservice.DefaultSocketMode,
 			AppserviceEventMode:  EventModeSync,
 			DeviceID:             "BUTLER",
 			DeviceName:           "Butler",
@@ -234,22 +234,10 @@ func Load() (*Config, error) {
 
 	cfg.Matrix.HomeserverURL = strings.TrimRight(envString("MATRIX_HOMESERVER_URL", cfg.Matrix.HomeserverURL), "/")
 	cfg.Matrix.ServerName = strings.TrimSpace(envString("MATRIX_SERVER_NAME", cfg.Matrix.ServerName))
-	userIDOverride := envString("MATRIX_USER_ID", "")
-	localpartOverride := strings.ToLower(envString("MATRIX_BOT_LOCALPART", ""))
-	if localpartOverride != "" {
-		cfg.Matrix.BotLocalpart = localpartOverride
-	}
-	if userIDOverride != "" {
-		cfg.Matrix.UserID = userIDOverride
-		if localpartOverride == "" {
-			if localpart, _, splitErr := splitMXID(userIDOverride); splitErr == nil {
-				cfg.Matrix.BotLocalpart = localpart
-			}
-		}
-	}
+	cfg.Matrix.BotLocalpart = strings.ToLower(envString("MATRIX_BOT_LOCALPART", cfg.Matrix.BotLocalpart))
 	cfg.Matrix.AppserviceID = envString("MATRIX_APPSERVICE_ID", cfg.Matrix.AppserviceID)
 	cfg.Matrix.AppserviceRegistration = envString("MATRIX_APPSERVICE_REGISTRATION", cfg.Matrix.AppserviceRegistration)
-	cfg.Matrix.AppserviceListen = envString("MATRIX_APPSERVICE_LISTEN", cfg.Matrix.AppserviceListen)
+	cfg.Matrix.AppserviceURL = envString("MATRIX_APPSERVICE_URL", cfg.Matrix.AppserviceURL)
 	cfg.Matrix.AppserviceEventMode = strings.ToLower(envString("MATRIX_APPSERVICE_EVENT_MODE", cfg.Matrix.AppserviceEventMode))
 	if raw := envString("MATRIX_APPSERVICE_SOCKET_MODE", ""); raw != "" {
 		mode, err := strconv.ParseUint(raw, 8, 32)
@@ -257,14 +245,6 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("MATRIX_APPSERVICE_SOCKET_MODE must be an octal permission mode between 0600 and 0777, got %q", raw)
 		}
 		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
-	}
-	if cfg.Matrix.UserID == "" && cfg.Matrix.ServerName != "" {
-		cfg.Matrix.UserID = "@" + cfg.Matrix.BotLocalpart + ":" + cfg.Matrix.ServerName
-	}
-	if cfg.Matrix.ServerName == "" && cfg.Matrix.UserID != "" {
-		if idx := strings.LastIndex(cfg.Matrix.UserID, ":"); idx > 0 && idx < len(cfg.Matrix.UserID)-1 {
-			cfg.Matrix.ServerName = cfg.Matrix.UserID[idx+1:]
-		}
 	}
 	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
@@ -352,24 +332,14 @@ func (m *Matrix) ValidateForServe() error {
 // ValidateForRegistration checks only the settings needed to generate an
 // appservice registration file. It does not require a Matrix device or key.
 func (m *Matrix) ValidateForRegistration() error {
-	if m.UserID == "" {
-		return errors.New("set MATRIX_SERVER_NAME (with the default localpart) or MATRIX_USER_ID")
-	}
-	if err := validateMXID(m.UserID); err != nil {
-		return fmt.Errorf("MATRIX_USER_ID: %w", err)
-	}
 	if m.ServerName == "" {
 		return errors.New("MATRIX_SERVER_NAME is required")
 	}
-	localpart, domain, err := splitMXID(m.UserID)
-	if err != nil {
-		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	if m.BotLocalpart == "" {
+		return errors.New("MATRIX_BOT_LOCALPART must not be empty")
 	}
-	if domain != m.ServerName {
-		return fmt.Errorf("MATRIX_USER_ID is on %s but MATRIX_SERVER_NAME is %s; they must match", domain, m.ServerName)
-	}
-	if m.BotLocalpart != "" && m.BotLocalpart != localpart {
-		return fmt.Errorf("MATRIX_USER_ID localpart %q does not match MATRIX_BOT_LOCALPART %q", localpart, m.BotLocalpart)
+	if err := validateMXID("@" + m.BotLocalpart + ":" + m.ServerName); err != nil {
+		return fmt.Errorf("default bot identity: %w", err)
 	}
 	if m.AppserviceID == "" {
 		return errors.New("MATRIX_APPSERVICE_ID must not be empty")
@@ -377,14 +347,15 @@ func (m *Matrix) ValidateForRegistration() error {
 	if m.AppserviceRegistration == "" {
 		return errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
 	}
-	if _, err := appservice.ParseListen(m.AppserviceListen); err != nil {
+	if _, err := appservice.ParseListen(m.AppserviceURL); err != nil {
 		return err
 	}
 	return nil
 }
 
-// validateIdentity is the single validation path for the homeserver, bot
-// identity, appservice endpoint and the key that protects E2EE state.
+// validateIdentity is the single validation path for the homeserver,
+// appservice registration and the key that protects E2EE state. The bot MXID
+// itself comes from the registration sender_localpart + server name.
 func (m *Matrix) validateIdentity() error {
 	if m.HomeserverURL == "" {
 		return errors.New("MATRIX_HOMESERVER_URL is required")
@@ -395,7 +366,7 @@ func (m *Matrix) validateIdentity() error {
 	}
 	switch u.Scheme {
 	case "unix":
-		if !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
+		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
 			return fmt.Errorf("MATRIX_HOMESERVER_URL unix URL must use unix:///absolute/path.sock, got %q", m.HomeserverURL)
 		}
 	case "http", "https":
@@ -408,27 +379,8 @@ func (m *Matrix) validateIdentity() error {
 	if m.ServerName == "" {
 		return errors.New("MATRIX_SERVER_NAME is required")
 	}
-	if m.UserID == "" {
-		return errors.New("MATRIX_USER_ID is required (set MATRIX_SERVER_NAME to derive @butler:<server>)")
-	}
-	if err := validateMXID(m.UserID); err != nil {
-		return fmt.Errorf("MATRIX_USER_ID: %w", err)
-	}
-	localpart, domain, err := splitMXID(m.UserID)
-	if err != nil {
-		return fmt.Errorf("MATRIX_USER_ID: %w", err)
-	}
-	if domain != m.ServerName {
-		return fmt.Errorf("MATRIX_USER_ID is on %s but MATRIX_SERVER_NAME is %s; they must match", domain, m.ServerName)
-	}
-	if m.BotLocalpart != "" && m.BotLocalpart != localpart {
-		return fmt.Errorf("MATRIX_USER_ID localpart %q does not match MATRIX_BOT_LOCALPART %q", localpart, m.BotLocalpart)
-	}
 	if m.AppserviceRegistration == "" {
 		return errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
-	}
-	if _, err := appservice.ParseListen(m.AppserviceListen); err != nil {
-		return err
 	}
 	if m.DeviceID == "" {
 		return errors.New("MATRIX_DEVICE_ID is required; it is the stable bot identity")

@@ -310,22 +310,8 @@ func (b *Bot) catchUpSync(ctx context.Context, cli *mautrix.Client) error {
 			}
 			continue
 		}
-		for attempt := 0; attempt < 3; attempt++ {
-			perr := cli.Syncer.ProcessResponse(ctx, resp, since)
-			if perr == nil {
-				perr = b.takeSyncErr()
-			}
-			if perr == nil {
-				break
-			}
-			if attempt == 2 {
-				return fmt.Errorf("process catch-up sync batch: %w", perr)
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(attempt+1) * 2 * time.Second):
-			}
+		if err := b.processSyncBatch(ctx, cli, resp, since); err != nil {
+			return fmt.Errorf("process catch-up sync batch: %w", err)
 		}
 		if err := cli.Store.SaveNextBatch(ctx, cli.UserID, resp.NextBatch); err != nil {
 			return fmt.Errorf("save catch-up sync token: %w", err)

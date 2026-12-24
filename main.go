@@ -123,18 +123,18 @@ func newAppserviceCommand(cfg *config.Config) *cobra.Command {
 			if err := m.ValidateForRegistration(); err != nil {
 				return fmt.Errorf("invalid appservice configuration: %w", err)
 			}
+			botUserID := id.NewUserID(m.BotLocalpart, m.ServerName)
 			reg, err := appservice.WriteRegistration(appservice.GenerateOptions{
 				Path:         m.AppserviceRegistration,
 				ID:           m.AppserviceID,
-				BotUserID:    id.UserID(m.UserID),
-				Listen:       m.AppserviceListen,
-				ServerName:   m.ServerName,
+				BotUserID:    botUserID,
+				URL:          m.AppserviceURL,
 				Transactions: m.UsesTransactions(),
 			})
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Wrote appservice registration %s for %s (url %s).\n", m.AppserviceRegistration, m.UserID, reg.URL)
+			fmt.Printf("Wrote appservice registration %s for %s (url %s).\n", m.AppserviceRegistration, botUserID, reg.URL)
 			fmt.Println("Make the same file available to your homeserver and have it load the registration before restarting Butler.")
 			return nil
 		},

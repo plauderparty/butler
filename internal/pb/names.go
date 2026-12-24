@@ -16,7 +16,6 @@ const (
 	CollectionInvites       = "matrix_invites"
 	CollectionInbox         = "matrix_inbox"
 	CollectionCryptoStatus  = "bot_crypto_status"
-	CollectionMatrixAuth    = "matrix_auth"
 	CollectionGroups        = "permission_groups"
 	CollectionGroupMembers  = "permission_group_members"
 	CollectionGrants        = "permission_grants"
@@ -37,7 +36,6 @@ const (
 const (
 	SettingsRecordID     = "bsettings000001"
 	CryptoStatusRecordID = "cryptostatus001"
-	MatrixAuthRecordID   = "matrixauth00001"
 )
 
 // Fixed record IDs for the system permission groups. Stable IDs keep seeds
@@ -366,10 +364,4 @@ const (
 	ResultDeny  = "deny"
 	ResultOK    = "ok"
 	ResultError = "error"
-)
-
-// matrix_auth fields. The payload contains the encrypted credential JSON.
-const (
-	FieldAuthPayload  = "payload"
-	FieldAuthRevision = "revision"
 )

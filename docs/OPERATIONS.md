@@ -2,14 +2,15 @@
 
 ## First deployment checklist
 
-1. Decide the bot identity. The default is `@butler:<MATRIX_SERVER_NAME>`;
-   change `MATRIX_BOT_LOCALPART` (or set an explicit matching `MATRIX_USER_ID`)
-   if you want another localpart. No normal Matrix account is needed: the
-   appservice creates and owns this user.
+1. Decide the bot identity. The default registration identity is
+   `@butler:<MATRIX_SERVER_NAME>`; change `MATRIX_BOT_LOCALPART` before
+   generating the registration if you want another localpart. No normal Matrix
+   account is needed: the appservice creates and owns this user. At runtime the
+   identity comes from the registration `sender_localpart` + `MATRIX_SERVER_NAME`.
 2. Copy `.env.example` to `.env` and set `MATRIX_HOMESERVER_URL`,
    `MATRIX_SERVER_NAME`, `MATRIX_BOT_LOCALPART`, `MATRIX_DEVICE_ID`,
-   `MATRIX_CRYPTO_PICKLE_KEY`, `OWNER_MXIDS`, the appservice registration/listen
-   paths and invite settings. Butler does not handle TLS for the appservice
+   `MATRIX_CRYPTO_PICKLE_KEY`, `OWNER_MXIDS`, the appservice registration/URL
+   settings and invite settings. Butler does not handle TLS for the appservice
    endpoint: use the shared Unix socket or a private plain-HTTP Docker network.
 3. Generate the registration YAML (tokens are generated once and preserved on
    later runs):
@@ -80,7 +81,8 @@ With `sender_localpart: butler`, Tuwunel creates the `@butler` account itself,
 so no password or normal registration exists. If you change
 `MATRIX_BOT_LOCALPART`, regenerate the registration and update Tuwunel; the
 old sender user is left in place by Tuwunel. Butler validates that
-`sender_localpart`, the exclusive namespace and `MATRIX_USER_ID` all match.
+`sender_localpart` and the exclusive namespace match the derived bot MXID;
+runtime identity comes only from the registration plus `MATRIX_SERVER_NAME`.
 
 Butler supports two event transports selected by
 `MATRIX_APPSERVICE_EVENT_MODE`:
@@ -166,9 +168,10 @@ messages stay unreadable. Never change them during normal operation.
   for homeserver connectivity checks.
 - If Tuwunel returns auth errors, regenerate/reload the registration and
   restart Butler only if the file changed; Butler reads it at startup.
-- `MATRIX_USER_ID` must equal `@<sender_localpart>:<server_name>`, and the
-  exclusive users namespace regex must match it. Startup validation fails fast
-  otherwise.
+- The derived MXID `@<sender_localpart>:<MATRIX_SERVER_NAME>` must be included
+  in an exclusive users namespace regex. Startup validation fails fast
+  otherwise; edit/regenerate the registration rather than duplicating the
+  identity in another variable.
 - No TLS is handled by Butler. Do not set an `https://` listen/registration
   URL; use `unix:///...` or `http://...` on a private network or external
   reverse proxy.

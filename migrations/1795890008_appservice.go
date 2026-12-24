@@ -11,6 +11,8 @@ import (
 	"github.com/plauderparty/butler/internal/pb"
 )
 
+const legacyMatrixAuthCollection = "matrix_auth"
+
 func init() {
 	m.Register(upAppserviceSchema, downAppserviceSchema, "1795890008_appservice.go")
 }
@@ -31,7 +33,7 @@ func upAppserviceSchema(app core.App) error {
 	if err := addSelectValue(app, pb.CollectionInbox, pb.FieldSource, "transaction"); err != nil {
 		return err
 	}
-	return dropCollection(app, pb.CollectionMatrixAuth)
+	return dropCollection(app, legacyMatrixAuthCollection)
 }
 
 func downAppserviceSchema(app core.App) error {
@@ -48,7 +50,7 @@ func downAppserviceSchema(app core.App) error {
 	if err := removeSelectValue(app, pb.CollectionInbox, pb.FieldSource, "transaction"); err != nil {
 		return err
 	}
-	return upMatrixAuth(app)
+	return nil
 }
 
 func addSelectValue(app core.App, collection, field, value string) error {

@@ -36,8 +36,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Matrix.AppserviceID != "butler" {
 		t.Errorf("appservice id default = %q", cfg.Matrix.AppserviceID)
 	}
-	if cfg.Matrix.AppserviceListen != "unix:///run/butler/appservice.sock" {
-		t.Errorf("appservice listen default = %q", cfg.Matrix.AppserviceListen)
+	if cfg.Matrix.AppserviceURL != "unix:///run/butler/appservice.sock" {
+		t.Errorf("appservice URL default = %q", cfg.Matrix.AppserviceURL)
 	}
 	if cfg.Matrix.AppserviceEventMode != EventModeSync {
 		t.Errorf("appservice event mode default = %q", cfg.Matrix.AppserviceEventMode)
@@ -159,10 +159,9 @@ func validMatrixConfig() Matrix {
 		HomeserverURL:          "https://matrix.example.org",
 		ServerName:             "example.org",
 		BotLocalpart:           "butler",
-		UserID:                 "@butler:example.org",
 		AppserviceID:           "butler",
 		AppserviceRegistration: "/appservice/registration.yaml",
-		AppserviceListen:       "unix:///run/butler/appservice.sock",
+		AppserviceURL:          "unix:///run/butler/appservice.sock",
 		DeviceID:               "BUTLER",
 		PickleKey:              make([]byte, 32),
 		E2EE:                   true,
@@ -176,9 +175,9 @@ func TestValidateForServe(t *testing.T) {
 	}
 
 	bad := valid
-	bad.UserID = "butler"
+	bad.ServerName = ""
 	if err := bad.ValidateForServe(); err == nil {
-		t.Error("expected invalid MXID to fail")
+		t.Error("expected missing server name to fail")
 	}
 
 	noKey := valid
@@ -196,10 +195,10 @@ func TestValidateForServe(t *testing.T) {
 	if err := unixHS.ValidateForServe(); err != nil {
 		t.Errorf("unix homeserver URL rejected: %v", err)
 	}
-	tlsListen := valid
-	tlsListen.AppserviceListen = "https://0.0.0.0:29318"
-	if err := tlsListen.ValidateForServe(); err == nil {
-		t.Error("https appservice listener must be rejected")
+	tlsURL := valid
+	tlsURL.AppserviceURL = "https://0.0.0.0:29318"
+	if err := tlsURL.ValidateForRegistration(); err == nil {
+		t.Error("https appservice URL must be rejected when generating a registration")
 	}
 }
 
@@ -213,14 +212,14 @@ func TestValidateForRegistration(t *testing.T) {
 	if err := noPath.ValidateForRegistration(); err == nil {
 		t.Error("expected missing registration path to fail")
 	}
-	mismatch := valid
-	mismatch.ServerName = "other.example.org"
-	if err := mismatch.ValidateForRegistration(); err == nil {
-		t.Error("expected server/MXID mismatch to fail")
+	noServer := valid
+	noServer.ServerName = ""
+	if err := noServer.ValidateForRegistration(); err == nil {
+		t.Error("expected missing registration server name to fail")
 	}
 }
 
-func TestDefaultBotLocalpartResolvesToButler(t *testing.T) {
+func TestDefaultBotLocalpartAndRegistrationIdentity(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("MATRIX_SERVER_NAME", "example.org")
 	t.Setenv("MATRIX_APPSERVICE_REGISTRATION", "/appservice/registration.yaml")
@@ -228,16 +227,19 @@ func TestDefaultBotLocalpartResolvesToButler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Matrix.UserID != "@butler:example.org" {
-		t.Errorf("derived user ID = %q", cfg.Matrix.UserID)
+	if cfg.Matrix.BotLocalpart != "butler" || cfg.Matrix.ServerName != "example.org" {
+		t.Fatalf("identity defaults = localpart:%q server:%q", cfg.Matrix.BotLocalpart, cfg.Matrix.ServerName)
+	}
+	if err := cfg.Matrix.ValidateForRegistration(); err != nil {
+		t.Fatalf("default registration identity rejected: %v", err)
 	}
 	t.Setenv("MATRIX_BOT_LOCALPART", "concierge")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatalf("Load custom localpart: %v", err)
 	}
-	if cfg.Matrix.UserID != "@concierge:example.org" {
-		t.Errorf("custom localpart user ID = %q", cfg.Matrix.UserID)
+	if cfg.Matrix.BotLocalpart != "concierge" {
+		t.Errorf("custom localpart = %q", cfg.Matrix.BotLocalpart)
 	}
 }
 
@@ -263,8 +265,8 @@ func TestEnvDuration(t *testing.T) {
 func clearEnv(t *testing.T) {
 	t.Helper()
 	vars := []string{
-		"MATRIX_HOMESERVER_URL", "MATRIX_SERVER_NAME", "MATRIX_USER_ID", "MATRIX_BOT_LOCALPART",
-		"MATRIX_APPSERVICE_ID", "MATRIX_APPSERVICE_REGISTRATION", "MATRIX_APPSERVICE_LISTEN",
+		"MATRIX_HOMESERVER_URL", "MATRIX_SERVER_NAME", "MATRIX_BOT_LOCALPART",
+		"MATRIX_APPSERVICE_ID", "MATRIX_APPSERVICE_REGISTRATION", "MATRIX_APPSERVICE_URL",
 		"MATRIX_APPSERVICE_SOCKET_MODE", "MATRIX_APPSERVICE_EVENT_MODE",
 		"MATRIX_DEVICE_ID", "MATRIX_DEVICE_NAME", "MATRIX_DISPLAY_NAME", "MATRIX_PRESENCE",
 		"MATRIX_PROFILE_SYNC_MODE", "MATRIX_E2EE_ENABLED", "MATRIX_E2EE_REQUIRED",

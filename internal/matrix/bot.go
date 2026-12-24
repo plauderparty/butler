@@ -113,16 +113,10 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		return nil, err
 	}
 	logger := log.With().Str("component", "matrix").Logger()
-	botUserID := id.UserID(cfg.Matrix.UserID)
-	if botUserID == "" && cfg.Matrix.ServerName != "" {
-		botUserID = id.NewUserID(cfg.Matrix.BotLocalpart, cfg.Matrix.ServerName)
-	}
 	svc, err := appservice.NewService(appservice.Config{
 		RegistrationPath: cfg.Matrix.AppserviceRegistration,
 		HomeserverURL:    cfg.Matrix.HomeserverURL,
 		ServerName:       cfg.Matrix.ServerName,
-		BotUserID:        botUserID,
-		Listen:           cfg.Matrix.AppserviceListen,
 		SocketMode:       cfg.Matrix.AppserviceSocketMode,
 		Transactions:     cfg.Matrix.UsesTransactions(),
 		E2EE:             cfg.Matrix.E2EE,
@@ -278,7 +272,7 @@ func (b *Bot) UserID() id.UserID {
 	if b.service != nil {
 		return b.service.BotUserID()
 	}
-	return id.UserID(b.cfg.Matrix.UserID)
+	return ""
 }
 
 // DeviceID returns the bot's device ID.
@@ -606,25 +600,11 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 		failures = 0
 		backoff = time.Second
 
-		processed := false
-		for attempt := 0; attempt < 3; attempt++ {
-			perr := cli.Syncer.ProcessResponse(ctx, resp, since)
-			if perr == nil {
-				perr = b.takeSyncErr()
+		if err := b.processSyncBatch(ctx, cli, resp, since); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if perr != nil {
-				b.log.Error().Err(perr).Int("attempt", attempt+1).Msg("sync processing failed; retrying batch")
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(time.Duration(attempt+1) * 2 * time.Second):
-				}
-				continue
-			}
-			processed = true
-			break
-		}
-		if !processed {
+			b.log.Error().Err(err).Msg("sync batch could not be processed after retries and was skipped")
 			b.Alert(ctx, "A sync batch could not be processed after retries and was skipped. Check the logs.")
 		}
 
@@ -640,6 +620,30 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 		since = resp.NextBatch
 		b.lastSyncAt.Store(time.Now().UnixMilli())
 	}
+}
+
+// processSyncBatch dispatches one /sync response with bounded retries.
+func (b *Bot) processSyncBatch(ctx context.Context, cli *mautrix.Client, resp *mautrix.RespSync, since string) error {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		lastErr = cli.Syncer.ProcessResponse(ctx, resp, since)
+		if lastErr == nil {
+			lastErr = b.takeSyncErr()
+		}
+		if lastErr == nil {
+			return nil
+		}
+		b.log.Error().Err(lastErr).Int("attempt", attempt).Msg("sync processing failed; retrying batch")
+		if attempt == 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 2 * time.Second):
+		}
+	}
+	return lastErr
 }
 
 func (b *Bot) takeSyncErr() error {

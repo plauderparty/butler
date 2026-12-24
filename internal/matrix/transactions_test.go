@@ -73,14 +73,14 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 		t.Fatalf("transaction bot did not catch up: connected=%v sync=%v err=%q", bot.Connected(), bot.LastSync(), bot.AuthError())
 	}
 
-	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "@butler:test", "test")
+	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reg.EphemeralEvents || !reg.MSC3202 {
 		t.Fatalf("transaction registration flags missing: %+v", reg)
 	}
-	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceListen, "unix://")
+	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceURL, "unix://")
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)

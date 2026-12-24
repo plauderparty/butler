@@ -23,7 +23,6 @@ services:
       PB_HTTP_ADDR: 0.0.0.0:8090
       TZ: ${TZ:-UTC}
       MATRIX_APPSERVICE_REGISTRATION: ${MATRIX_APPSERVICE_REGISTRATION:-/appservice/registration.yaml}
-      MATRIX_APPSERVICE_LISTEN: ${MATRIX_APPSERVICE_LISTEN:-unix:///appservice/butler.sock}
     volumes:
       - ./data:/pb_data
       - ./appservice:/appservice

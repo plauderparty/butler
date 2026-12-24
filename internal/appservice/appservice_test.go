@@ -49,11 +49,10 @@ func TestWriteRegistrationPreservesTokensAndValidatesIdentity(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registration.yaml")
 	opts := appservice.GenerateOptions{
-		Path:       path,
-		ID:         "butler",
-		BotUserID:  "@butler:example.org",
-		Listen:     "unix:///appservice/butler.sock",
-		ServerName: "example.org",
+		Path:      path,
+		ID:        "butler",
+		BotUserID: "@butler:example.org",
+		URL:       "unix:///appservice/butler.sock",
 	}
 	first, err := appservice.WriteRegistration(opts)
 	if err != nil {
@@ -79,14 +78,14 @@ func TestWriteRegistrationPreservesTokensAndValidatesIdentity(t *testing.T) {
 	if second.SenderLocalpart != "concierge" {
 		t.Fatalf("sender localpart = %q", second.SenderLocalpart)
 	}
-	loaded, err := appservice.LoadRegistration(path, "@concierge:example.org", "example.org")
+	loaded, err := appservice.LoadRegistration(path, "example.org")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Namespaces.UserIDs[0].Regex != `^@concierge:example\.org$` {
 		t.Fatalf("namespace regex = %q", loaded.Namespaces.UserIDs[0].Regex)
 	}
-	if _, err := appservice.LoadRegistration(path, "@butler:example.org", "example.org"); err == nil {
+	if _, err := appservice.LoadRegistration(path, "other.example.org"); err == nil {
 		t.Fatal("mismatched bot identity must be rejected")
 	}
 }
@@ -135,7 +134,7 @@ func TestServiceReloginDeviceUsesAppserviceToken(t *testing.T) {
 	path := filepath.Join(dir, "registration.yaml")
 	if _, err := appservice.WriteRegistration(appservice.GenerateOptions{
 		Path: path, ID: "butler", BotUserID: "@butler:test",
-		Listen: "unix://" + filepath.Join(dir, "as.sock"), ServerName: "test",
+		URL: "unix://" + filepath.Join(dir, "as.sock"),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +142,6 @@ func TestServiceReloginDeviceUsesAppserviceToken(t *testing.T) {
 		RegistrationPath: path,
 		HomeserverURL:    server.URL,
 		ServerName:       "test",
-		BotUserID:        "@butler:test",
-		Listen:           "unix://" + filepath.Join(dir, "as.sock"),
 		SocketMode:       0o600,
 	}, mdb.Database(), zerolog.Nop())
 	if err != nil {
