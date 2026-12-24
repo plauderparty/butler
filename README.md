@@ -99,8 +99,10 @@ example and socket permissions.
 
 The default room, space and call invite policy is `admin`: a verified room or
 space admin can invite the bot without an allowlist or plugin claim. Known
-non-admins are rejected; unknown authority goes to manual approval. DMs do not
-have room admins and remain governed by the DM allowlist policy (empty by
+non-admins are rejected. When stripped state does not expose the inviter's
+authority, Butler temporarily joins, verifies live membership and power levels,
+and leaves immediately on failure with an in-memory one-hour cooldown. DMs do
+not have room admins and remain governed by the DM allowlist policy (empty by
 default rejects DMs).
 
 The dashboard listens on `127.0.0.1:8090` by default. Create the PocketBase

@@ -202,11 +202,17 @@ messages stay unreadable. Never change them during normal operation.
 
 - The default room/space/call invite mode is `admin`: a verified room or space
   admin can invite the bot without an allowlist entry or plugin claim. Known
-  non-admin inviters are rejected; unknown stripped authority goes to manual
-  approval. Command permissions still check grants and roles in the target
-  room.
+  non-admin inviters are rejected. Unknown stripped authority uses a temporary,
+  quarantined join and live check; failure means immediate leave and an
+  in-memory one-hour `(room, inviter)` cooldown. Command permissions still
+  check grants and roles in the target room.
 - DMs have no room-admin role and remain governed by the DM mode/allowlist
   (the default empty allowlist rejects them).
+- A verified Space-admin invitation also activates Space enrollment by
+  default. Butler must be a Tuwunel server administrator for the narrow admin
+  join API to add local members; without that capability no forced joins run.
+  Room-only invitations never activate enrollment. See
+  [SPACE_ENROLLMENT.md](SPACE_ENROLLMENT.md).
 - Accepting a space invite joins public and restricted children.
 - Invite-only children are reported as `needs_invite` in `space_children`.
   Invite the bot to that room (or change its join rule) and run

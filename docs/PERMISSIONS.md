@@ -99,16 +99,22 @@ target. In particular:
 - `!directory hide|show` checks the target space/room.
 - A room admin in room A cannot affect room B even if the grant is global.
 
-Invite handling adds a second gate: the inviter must be a room/space admin
-(unless the owner did it). Under the default `admin` invite mode a verified
-room/space admin is sufficient and no plugin/core claim is required; known
-non-admins are rejected and unknown stripped power levels are manual, never
-trusted. In the other modes (`auto_accept`, `allowlist`, `manual`, `deny`) an
-enabled plugin or the core public directory must still claim the invite for
-auto-join. DMs have no room-admin role and remain governed by the DM policy.
-After any invite-driven join, the bot re-checks the inviter's real power level
-in the joined room and leaves (marking the invite blocked) if verification
+Invite handling adds a strict target-authority gate that ownership, policy,
+allowlists and manual approval cannot waive: the inviter must be a current
+room/Space administrator. Known non-administrators are rejected without
+joining. If stripped state does not expose authority, Butler joins
+temporarily, quarantines all room automation, verifies live membership and
+power levels, and leaves immediately on failure. Failed `(room, inviter)`
+pairs get an in-memory one-hour cooldown. DMs have no room-administrator role
+and remain governed by the DM policy. After any accepted invite-driven join,
+the bot re-checks live authority and membership and leaves if verification
 fails.
+
+Space enrollment uses Tuwunel's server-admin forced-join capability, but that
+capability never replaces target-room authority. Butler must be joined to a
+target room, and for invite-only rooms must hold invite permission. Enrollment
+is activated only by a verified invitation to a Space itself, never by a room
+invite or child-list entry.
 
 ## Resolution
 

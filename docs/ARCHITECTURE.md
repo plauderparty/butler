@@ -5,6 +5,7 @@
 | Decision | Reason |
 |---|---|
 | Appservice bot, no puppets | Replaces interactive account login with a homeserver-approved appservice registration and static tokens. The bot is an appservice-managed virtual user: no password, OAuth/SSO account, or refresh token. No double puppeting or ghost users. |
+| Optional server-admin join capability | Space enrollment uses the bot account's existing token with Tuwunel's narrow admin join API. Without server-admin status the rest of Butler works and enrollment does not force joins. |
 | Unix socket or plain HTTP endpoint | The homeserver pushes appservice transactions to Butler. Butler does not terminate TLS; use a shared Unix socket or a private container network. Requires homeserver admin access. |
 | One homeserver per installation | The bot has one identity and one set of policies. |
 | One PocketBase database | PocketBase's `VACUUM INTO` backup then covers configuration *and* E2EE state. |
@@ -167,11 +168,20 @@ the stripped state.
 
 | Mode | Behaviour |
 |---|---|
-| `auto_accept` | Join through the queue |
-| `allowlist` | Join if inviter/alias/room matches `auto_join_allowlist`, otherwise reject |
-| `admin` | Accept only if the inviter is a verified room/space admin; reject known non-admins; unknown stripped authority goes to manual approval. No plugin claim or allowlist entry is required. This is the default for room, space and call invites. |
+| `auto_accept` | Join through the queue after target authority is verified |
+| `allowlist` | Consider a join if inviter/alias/room matches `auto_join_allowlist`, otherwise reject |
+| `admin` | Accept only if the inviter is a verified room/space admin; reject known non-admins. Unknown stripped authority is temporarily joined and verified. No plugin claim or allowlist entry is required. This is the default for room, space and call invites. |
 | `manual` | Record `pending`, alert the admin room, wait for approval |
 | `deny` | Reject |
+
+Policy, Butler ownership, allowlists and manual approval never waive target
+authority for room and Space invites. The inviter must be a current
+administrator of the invited room or Space. An inviter whose authority is not
+present in stripped state triggers a temporary join; Butler checks live
+membership and power levels and immediately leaves on failure. Failed
+`(room, inviter)` pairs get an in-memory one-hour cooldown. Room events under
+temporary verification are quarantined and never executed. A DM has no room
+administrator and keeps its separate policy.
 
 The allow and deny lists accept exact values and glob patterns over the
 inviter MXID, `*:server`, room alias and room ID. The deny list always wins.
@@ -204,6 +214,16 @@ A direct room invite joins only that room. Rooms inside spaces the bot was
 never invited to are never joined. Invite-only children cannot be joined
 without an invite; the dashboard shows them as `needs_invite` and a later
 invite or join-rule change resolves them.
+
+A verified administrator invitation to a Space also activates Space enrollment
+by default. A room invitation never does, even when the room is a known child.
+The enrollment worker reconciles the subtree on events, after startup and
+hourly. It requires reciprocal `m.space.parent` links, Butler joined to the
+target, and Butler holding server-admin capability for Tuwunel's join API plus
+invite permission in private rooms. Eligible local members are joined to
+eligible rooms, including current members at activation and new members or
+rooms later. Bans, kicks and leaves are not overridden, and no user is removed
+when leaving a Space. See [SPACE_ENROLLMENT.md](SPACE_ENROLLMENT.md).
 
 ## Jobs
 
