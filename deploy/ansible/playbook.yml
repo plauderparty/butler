@@ -20,8 +20,12 @@
     butler_tz: UTC
 
     # Required secrets (provide via --extra-vars or vault).
-    butler_homeserver_url: https://matrix.example.org
-    butler_user_id: "@butler:example.org"
+    butler_homeserver_url: unix:///run/tuwunel/tuwunel.sock
+    butler_server_name: example.org
+    butler_bot_localpart: butler
+    butler_appservice_id: butler
+    butler_appservice_registration: /appservice/registration.yaml
+    butler_appservice_listen: unix:///appservice/butler.sock
     butler_device_id: BUTLER
     butler_device_name: Butler
     butler_display_name: Butler
@@ -71,6 +75,14 @@
     - name: Create data directory
       ansible.builtin.file:
         path: "{{ butler_dir }}/data"
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0750"
+
+    - name: Create appservice directory
+      ansible.builtin.file:
+        path: "{{ butler_dir }}/appservice"
         state: directory
         owner: "10001"
         group: "10001"

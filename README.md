@@ -1,24 +1,27 @@
 # butler
 
 A single-homeserver Matrix butler bot with a [PocketBase](https://pocketbase.io)
-backend. It is a normal Matrix client with end-to-end encryption — no
-appservice, no double puppeting, no public Matrix endpoint.
+backend. It runs as a Matrix application service with end-to-end encryption:
+no normal Matrix account, no interactive login, no double puppeting, and no
+puppet/ghost bridge.
 
 ```
-Matrix homeserver ◄── /sync, /send, /profile, /presence ──┐
-                                                          │
-                        ┌─────────────────────────────────┴──────────┐
-                        │ one Go binary                              │
-                        │                                            │
-                        │  PocketBase dashboard + API + cron         │
-                        │  Matrix client (mautrix-go, goolm E2EE)    │
-                        │  event bus, plugin host, public website     │
-                        │  permission resolver, tools, jobs, outbox  │
-                        │                                            │
-                        │  pb_data/data.db                           │
-                        │    PocketBase collections                  │
-                        │    mautrix state + E2EE key material       │
-                        └────────────────────────────────────────────┘
+Matrix homeserver ◄── appservice push (unix socket / http) ──┐
+                 ◄── /sync, /send, /profile, /presence ──────┤
+                                                             │
+                        ┌────────────────────────────────────┴─────┐
+                        │ one Go binary                            │
+                        │                                          │
+                        │  PocketBase dashboard + API + cron       │
+                        │  appservice endpoint + Matrix client     │
+                        │  (mautrix-go, goolm E2EE)                │
+                        │  event bus, plugin host, public website  │
+                        │  permission resolver, tools, jobs, outbox │
+                        │                                          │
+                        │  pb_data/data.db                         │
+                        │    PocketBase collections                │
+                        │    mautrix state + E2EE key material     │
+                        └──────────────────────────────────────────┘
 ```
 
 One database file means one backup covers both the configuration and the
@@ -27,13 +30,17 @@ reasoning and the event flow.
 
 ## Features
 
-- Matrix client login with a dedicated device, Olm/Megolm E2EE (`goolm`,
-  CGO-free builds).
+- Matrix appservice identity (default `@butler:<server>`, configurable) with
+  static tokens, Unix-socket or plain-HTTP endpoint, and no interactive user
+  login or refresh tokens.
+- Dedicated E2EE device using `m.login.application_service`, Olm/Megolm E2EE
+  (`goolm`, CGO-free builds).
 - Profile management: display name, device name, presence and status message,
   plus a synchronized avatar folder with configurable sync mode.
 - Durable outgoing queue with retries and rate-limit handling.
 - Invite policy per room kind (`space`, `room`, `dm`, `call`) with
-  auto-accept, allowlist, manual approval and deny.
+  admin-only, auto-accept, allowlist, manual approval and deny. The default
+  room/space/call policy accepts verified room admins only.
 - Space handling: joining a space joins its public/restricted rooms and
   sub-spaces and keeps joining new children. Invite-only children are
   recorded and retried.
@@ -56,7 +63,11 @@ The public site's visibility contract and cache behaviour are documented in
 
 ## Requirements
 
-- A Matrix account for the bot on your homeserver.
+- A homeserver where you can install an appservice registration (Tuwunel
+  2.1.1 with `appservice_dir`, inline config, or `!admin appservices register`;
+  Synapse/Conduit work similarly). No normal account is needed for the bot.
+- Shared Unix-socket directory (or private plain-HTTP network) between the
+  homeserver and Butler. Butler never terminates TLS for this endpoint.
 - Docker with Compose v2 (for deployment and for Go Make targets).
 - No local Go toolchain is needed; `make` runs Go in containers. The optional
   `make ui-css` target needs Node/npm once.
@@ -70,28 +81,27 @@ make            # prints the available targets
 
 cp .env.example .env
 chmod 600 .env
-# edit .env: homeserver, user, device, pickle key, owners
+# edit .env: homeserver URL, server name, device, pickle key, owners,
+# appservice registration/listen paths
 
-make login      # browser OIDC/SSO or username + password
-make up         # or: make dev for live reload and combined container logs
+make registration   # generate/update the appservice registration YAML
+make up             # or: make dev for live reload and combined logs
 ```
 
-`make login` discovers the homeserver's available methods. Browser sign-in
-uses native OIDC when advertised, with Matrix SSO as a fallback. The password
-method prompts without echo and is never stored. The verified session and its
-refresh token are encrypted and saved in the database, so there is no token
-to copy into `.env`.
+`make registration` writes `MATRIX_APPSERVICE_REGISTRATION` with generated
+`as_token`/`hs_token` (preserved on later runs), `sender_localpart` and an
+exclusive namespace for the default `@butler:<MATRIX_SERVER_NAME>` identity.
+Mount the same file/directory into Tuwunel and configure its `appservice_dir`
+(or paste the YAML with `!admin appservices register`). For Unix sockets, also
+set Tuwunel's `unix_socket_path` and Butler's `MATRIX_HOMESERVER_URL` to the
+shared socket. See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the Tuwunel
+example and socket permissions.
 
-The bot renews access tokens in the background and keeps the same device and
-E2EE state. `make login` can be run again while the bot is running to replace
-a revoked session without restarting it. For an SSH session where the browser
-cannot reach the local callback, paste the final redirect URL into the
-terminal. The callback listens on `127.0.0.1:8765` by default; override it
-with `make login BUTLER_LOGIN_PORT=...`.
-
-The default invite policy is `allowlist`. Add your MXID or server to
-`MATRIX_AUTO_JOIN_ALLOWLIST` before inviting the bot, otherwise the invite is
-rejected.
+The default room, space and call invite policy is `admin`: a verified room or
+space admin can invite the bot without an allowlist or plugin claim. Known
+non-admins are rejected; unknown authority goes to manual approval. DMs do not
+have room admins and remain governed by the DM allowlist policy (empty by
+default rejects DMs).
 
 The dashboard listens on `127.0.0.1:8090` by default. Create the PocketBase
 superuser immediately:
@@ -120,8 +130,13 @@ annotated list.
 
 | Variable | Purpose |
 |---|---|
-| `MATRIX_HOMESERVER_URL` | Base URL of the homeserver |
-| `MATRIX_USER_ID` | Bot MXID |
+| `MATRIX_HOMESERVER_URL` | Homeserver URL (`http(s)://` or `unix:///absolute/path.sock`) |
+| `MATRIX_SERVER_NAME` | Homeserver server name used to form the default MXID |
+| `MATRIX_BOT_LOCALPART` | Bot localpart, default `butler` (`@butler:<server>`) |
+| `MATRIX_USER_ID` | Optional explicit MXID override (must match registration) |
+| `MATRIX_APPSERVICE_ID`, `MATRIX_APPSERVICE_REGISTRATION` | Appservice ID and shared YAML registration file |
+| `MATRIX_APPSERVICE_LISTEN`, `MATRIX_APPSERVICE_SOCKET_MODE` | Plain HTTP or Unix-socket listener and Unix mode |
+| `MATRIX_APPSERVICE_EVENT_MODE` | `sync` (default) or `transactions` (pushed events + catch-up sync) |
 | `MATRIX_DEVICE_ID` | Stable device ID — never change after first start |
 | `MATRIX_DEVICE_NAME` | Display name of the device |
 | `MATRIX_DISPLAY_NAME` | Profile display name |
@@ -129,8 +144,8 @@ annotated list.
 | `MATRIX_PRESENCE`, `MATRIX_STATUS_MSG` | Presence |
 | `MATRIX_PROFILE_SYNC_MODE` | `env`, `once`, `off` |
 | `MATRIX_E2EE_ENABLED`, `MATRIX_E2EE_REQUIRED` | E2EE switches |
-| `MATRIX_CRYPTO_PICKLE_KEY` | 32-byte key protecting Olm state and the saved login |
-| `MATRIX_INVITE_*_MODE` | Invite policy defaults |
+| `MATRIX_CRYPTO_PICKLE_KEY` | 32-byte key protecting Olm state |
+| `MATRIX_INVITE_*_MODE` | Invite policy defaults (`admin`, `allowlist`, `auto_accept`, `manual`, `deny`) |
 | `MATRIX_AUTO_JOIN_ALLOWLIST`, `MATRIX_AUTO_JOIN_DENYLIST` | Glob patterns |
 | `MATRIX_ADMIN_ROOM_ID` | Alerts and manual approvals |
 | `MATRIX_REQUIRE_ADMIN_INVITES`, `MATRIX_ALLOW_REMOTE_INVITES` | Invite authority and federation |
@@ -198,7 +213,8 @@ The repository and image are private. On a server that pulls the image, run
 `GHCR_USER`/`GHCR_TOKEN` to your deployment tooling). Making the package
 public requires publishing the corresponding GPL source as well.
 
-Runbook details, including session renewal, re-authentication and lost-key recovery, are in
+Runbook details, including Tuwunel appservice registration, socket setup,
+device re-authentication and lost-key recovery, are in
 [docs/OPERATIONS.md](docs/OPERATIONS.md). A Docker/Ansible deployment example
 lives in [deploy/ansible](deploy/ansible).
 
@@ -211,7 +227,8 @@ make vuln        # govulncheck
 make deps-update # update modules in compatibility order, then verify
 ```
 
-Layout: `internal/matrix` (client, sync, invites, spaces, outbox),
+Layout: `internal/appservice` (registration, socket/HTTP endpoint, bot
+client), `internal/matrix` (sync, invites, spaces, outbox, E2EE),
 `internal/events` (bus), `internal/plugin` + `plugins/` (plugin host and
 modules), `internal/directory` (public directory), `internal/ui` (website),
 `internal/perms`, `internal/tools`, `internal/jobs`, `internal/app`, and

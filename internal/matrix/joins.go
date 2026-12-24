@@ -145,6 +145,10 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 		return
 	}
 
+	// In transaction mode there is no full-state /sync response for a newly
+	// joined room, so fetch its state explicitly before using the cache.
+	q.bot.hydrateRoomState(joinCtx, req.RoomID)
+
 	if req.Source == "invite" && req.Inviter != "" {
 		if reason, ok := q.bot.verifyJoinedInvite(ctx, req.RoomID, req.Inviter); !ok {
 			q.log.Warn().Str("room_id", string(req.RoomID)).Str("reason", reason).Msg("leaving room after post-join authority check")

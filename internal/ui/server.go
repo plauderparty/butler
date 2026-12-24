@@ -327,7 +327,7 @@ func (s *Server) statusFor(snap *directory.Snapshot) Status {
 	if !last.IsZero() {
 		age = time.Since(last)
 	}
-	online := s.bot.AuthError() == "" &&
+	online := s.bot.AuthError() == "" && s.bot.Connected() &&
 		((!last.IsZero() && age < 5*time.Minute) || (last.IsZero() && time.Since(s.bot.StartedAt()) < 2*time.Minute))
 	status := Status{
 		Version:          s.version,

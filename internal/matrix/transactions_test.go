@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package matrix
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"maunium.net/go/mautrix/event"
+
+	"github.com/plauderparty/butler/internal/appservice"
+	"github.com/plauderparty/butler/internal/config"
+)
+
+func TestTransactionModeProcessesPushedEvents(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON := func(payload any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(payload)
+		}
+		switch r.URL.Path {
+		case "/_matrix/client/v3/register":
+			writeJSON(map[string]any{"user_id": "@butler:test"})
+		case "/_matrix/client/v3/account/whoami":
+			writeJSON(map[string]any{"user_id": "@butler:test"})
+		case "/_matrix/client/v3/joined_rooms":
+			writeJSON(map[string]any{"joined_rooms": []string{}})
+		case "/_matrix/client/v3/user/@butler:test/filter":
+			writeJSON(map[string]any{"filter_id": "1"})
+		case "/_matrix/client/v3/sync":
+			writeJSON(map[string]any{
+				"next_batch": "s1",
+				"rooms": map[string]any{
+					"join": map[string]any{}, "invite": map[string]any{}, "leave": map[string]any{},
+				},
+				"to_device":    map[string]any{"events": []any{}},
+				"device_lists": map[string]any{"changed": []any{}, "left": []any{}},
+				"presence":     map[string]any{"events": []any{}},
+				"account_data": map[string]any{"events": []any{}},
+			})
+		default:
+			writeJSON(map[string]any{})
+		}
+	}))
+	defer server.Close()
+
+	cfg := newAppserviceTestConfigMode(t, server.URL, false, config.EventModeTransactions)
+	bot, _ := newMatrixAppserviceBot(t, cfg)
+	sink := &recordingSink{ch: make(chan *event.Event, 4)}
+	bot.SetSink(sink)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bot.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer bot.Stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if bot.Connected() && !bot.LastSync().IsZero() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !bot.Connected() || bot.LastSync().IsZero() {
+		t.Fatalf("transaction bot did not catch up: connected=%v sync=%v err=%q", bot.Connected(), bot.LastSync(), bot.AuthError())
+	}
+
+	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "@butler:test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reg.EphemeralEvents || !reg.MSC3202 {
+		t.Fatalf("transaction registration flags missing: %+v", reg)
+	}
+	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceListen, "unix://")
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+		},
+	}}
+	payload := `{"events":[{"type":"m.room.message","room_id":"!tx:test","sender":"@alice:test","event_id":"$live","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"hello"}}]}`
+	req, err := http.NewRequest(http.MethodPut, "http://appservice/_matrix/app/v1/transactions/live1", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+reg.ServerToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("transaction status = %d body=%s", resp.StatusCode, body)
+	}
+	select {
+	case evt := <-sink.ch:
+		if evt.ID != "$live" {
+			t.Fatalf("delivered event %s, want $live", evt.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("transaction event was not delivered to the bot handler")
+	}
+}

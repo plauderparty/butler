@@ -49,15 +49,18 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	// Never execute commands that arrived as part of the initial sync
-	// history. State has already been mirrored above.
-	if since, _ := ctx.Value(mautrix.SyncTokenContextKey).(string); since == "" {
-		return
+	// history. State has already been mirrored above. Live appservice
+	// transaction events carry their own explicit context marker.
+	if !hasLiveEventContext(ctx) {
+		if since, _ := ctx.Value(mautrix.SyncTokenContextKey).(string); since == "" {
+			return
+		}
 	}
 	if b.sink == nil {
 		return
 	}
 
-	rec, fresh, err := b.claimEvent(evt)
+	rec, fresh, err := b.claimEvent(ctx, evt)
 	if err != nil {
 		// Signal the sync loop so the batch is retried instead of silently
 		// advancing the token. Never panic from this handler: it also runs in
@@ -126,7 +129,11 @@ func (b *Bot) handleAccountData(ctx context.Context, evt *event.Event) {
 
 // claimEvent inserts the event into the inbox ledger. fresh is false when the
 // event was already processed, which makes homeserver retries idempotent.
-func (b *Bot) claimEvent(evt *event.Event) (rec *core.Record, fresh bool, err error) {
+func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
+	source := "sync"
+	if hasLiveEventContext(ctx) {
+		source = "transaction"
+	}
 	existing, err := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
 		"event_id = {:id}", map[string]any{"id": string(evt.ID)})
 	if err == nil {
@@ -152,7 +159,7 @@ func (b *Bot) claimEvent(evt *event.Event) (rec *core.Record, fresh bool, err er
 	rec.Set(pb.FieldEventType, evt.Type.Type)
 	rec.Set(pb.FieldSender, string(evt.Sender))
 	rec.Set(pb.FieldOriginServerTS, evt.Timestamp)
-	rec.Set(pb.FieldSource, "sync")
+	rec.Set(pb.FieldSource, source)
 	rec.Set(pb.FieldStatus, "processing")
 	rec.Set(pb.FieldAttempts, 1)
 

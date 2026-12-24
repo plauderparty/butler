@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/plauderparty/butler/internal/appservice"
 )
 
 // Presence values accepted by the Matrix client-server API.
@@ -31,6 +33,12 @@ const (
 	ProfileSyncOff  = "off"
 )
 
+// Appservice event transport modes.
+const (
+	EventModeSync         = "sync"
+	EventModeTransactions = "transactions"
+)
+
 const (
 	defaultDataDir            = "./pb_data"
 	defaultAvatarSyncInterval = 30 * time.Second
@@ -44,6 +52,7 @@ func defaultAvatarDir(dataDir string) string {
 const (
 	InviteAutoAccept = "auto_accept"
 	InviteAllowlist  = "allowlist"
+	InviteAdmin      = "admin"
 	InviteManual     = "manual"
 	InviteDeny       = "deny"
 )
@@ -52,7 +61,7 @@ const (
 // shared by env validation and PocketBase settings validation.
 func ValidInviteMode(mode string) bool {
 	switch mode {
-	case InviteAutoAccept, InviteAllowlist, InviteManual, InviteDeny:
+	case InviteAutoAccept, InviteAllowlist, InviteAdmin, InviteManual, InviteDeny:
 		return true
 	default:
 		return false
@@ -85,7 +94,15 @@ type Retention struct {
 // Matrix holds every Matrix-related setting.
 type Matrix struct {
 	HomeserverURL string
+	ServerName    string
 	UserID        string
+	BotLocalpart  string
+
+	AppserviceID           string
+	AppserviceRegistration string
+	AppserviceListen       string
+	AppserviceSocketMode   os.FileMode
+	AppserviceEventMode    string
 
 	DeviceID   string
 	DeviceName string
@@ -161,20 +178,25 @@ func Defaults() *Config {
 			AuditDays: 180,
 		},
 		Matrix: Matrix{
-			DeviceID:           "BUTLER",
-			DeviceName:         "Butler",
-			DisplayName:        "Butler",
-			AvatarDir:          defaultAvatarDir(defaultDataDir),
-			AvatarSyncInterval: defaultAvatarSyncInterval,
-			Presence:           PresenceOnline,
-			ProfileSyncMode:    ProfileSyncEnv,
-			E2EE:               true,
-			RequireE2EE:        true,
+			BotLocalpart:         "butler",
+			AppserviceID:         "butler",
+			AppserviceListen:     "unix:///run/butler/appservice.sock",
+			AppserviceSocketMode: 0o660,
+			AppserviceEventMode:  EventModeSync,
+			DeviceID:             "BUTLER",
+			DeviceName:           "Butler",
+			DisplayName:          "Butler",
+			AvatarDir:            defaultAvatarDir(defaultDataDir),
+			AvatarSyncInterval:   defaultAvatarSyncInterval,
+			Presence:             PresenceOnline,
+			ProfileSyncMode:      ProfileSyncEnv,
+			E2EE:                 true,
+			RequireE2EE:          true,
 			Invite: InvitePolicy{
-				Space: InviteManual,
-				Room:  InviteAllowlist,
+				Space: InviteAdmin,
+				Room:  InviteAdmin,
 				DM:    InviteAllowlist,
-				Call:  InviteAllowlist,
+				Call:  InviteAdmin,
 			},
 			AutoRejoin:        true,
 			FollowUpgrade:     true,
@@ -211,7 +233,39 @@ func Load() (*Config, error) {
 	cfg.Retention.AuditDays = envInt("RETENTION_AUDIT_DAYS", cfg.Retention.AuditDays)
 
 	cfg.Matrix.HomeserverURL = strings.TrimRight(envString("MATRIX_HOMESERVER_URL", cfg.Matrix.HomeserverURL), "/")
-	cfg.Matrix.UserID = envString("MATRIX_USER_ID", cfg.Matrix.UserID)
+	cfg.Matrix.ServerName = strings.TrimSpace(envString("MATRIX_SERVER_NAME", cfg.Matrix.ServerName))
+	userIDOverride := envString("MATRIX_USER_ID", "")
+	localpartOverride := strings.ToLower(envString("MATRIX_BOT_LOCALPART", ""))
+	if localpartOverride != "" {
+		cfg.Matrix.BotLocalpart = localpartOverride
+	}
+	if userIDOverride != "" {
+		cfg.Matrix.UserID = userIDOverride
+		if localpartOverride == "" {
+			if localpart, _, splitErr := splitMXID(userIDOverride); splitErr == nil {
+				cfg.Matrix.BotLocalpart = localpart
+			}
+		}
+	}
+	cfg.Matrix.AppserviceID = envString("MATRIX_APPSERVICE_ID", cfg.Matrix.AppserviceID)
+	cfg.Matrix.AppserviceRegistration = envString("MATRIX_APPSERVICE_REGISTRATION", cfg.Matrix.AppserviceRegistration)
+	cfg.Matrix.AppserviceListen = envString("MATRIX_APPSERVICE_LISTEN", cfg.Matrix.AppserviceListen)
+	cfg.Matrix.AppserviceEventMode = strings.ToLower(envString("MATRIX_APPSERVICE_EVENT_MODE", cfg.Matrix.AppserviceEventMode))
+	if raw := envString("MATRIX_APPSERVICE_SOCKET_MODE", ""); raw != "" {
+		mode, err := strconv.ParseUint(raw, 8, 32)
+		if err != nil || mode < 0o600 || mode > 0o777 {
+			return nil, fmt.Errorf("MATRIX_APPSERVICE_SOCKET_MODE must be an octal permission mode between 0600 and 0777, got %q", raw)
+		}
+		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
+	}
+	if cfg.Matrix.UserID == "" && cfg.Matrix.ServerName != "" {
+		cfg.Matrix.UserID = "@" + cfg.Matrix.BotLocalpart + ":" + cfg.Matrix.ServerName
+	}
+	if cfg.Matrix.ServerName == "" && cfg.Matrix.UserID != "" {
+		if idx := strings.LastIndex(cfg.Matrix.UserID, ":"); idx > 0 && idx < len(cfg.Matrix.UserID)-1 {
+			cfg.Matrix.ServerName = cfg.Matrix.UserID[idx+1:]
+		}
+	}
 	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
@@ -295,36 +349,92 @@ func (m *Matrix) ValidateForServe() error {
 	return nil
 }
 
-// ValidateForLogin uses the same identity and encryption requirements as the
-// running bot. The login command does not need the E2EE policy check.
-func (m *Matrix) ValidateForLogin() error {
-	return m.validateIdentity()
+// ValidateForRegistration checks only the settings needed to generate an
+// appservice registration file. It does not require a Matrix device or key.
+func (m *Matrix) ValidateForRegistration() error {
+	if m.UserID == "" {
+		return errors.New("set MATRIX_SERVER_NAME (with the default localpart) or MATRIX_USER_ID")
+	}
+	if err := validateMXID(m.UserID); err != nil {
+		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	}
+	if m.ServerName == "" {
+		return errors.New("MATRIX_SERVER_NAME is required")
+	}
+	localpart, domain, err := splitMXID(m.UserID)
+	if err != nil {
+		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	}
+	if domain != m.ServerName {
+		return fmt.Errorf("MATRIX_USER_ID is on %s but MATRIX_SERVER_NAME is %s; they must match", domain, m.ServerName)
+	}
+	if m.BotLocalpart != "" && m.BotLocalpart != localpart {
+		return fmt.Errorf("MATRIX_USER_ID localpart %q does not match MATRIX_BOT_LOCALPART %q", localpart, m.BotLocalpart)
+	}
+	if m.AppserviceID == "" {
+		return errors.New("MATRIX_APPSERVICE_ID must not be empty")
+	}
+	if m.AppserviceRegistration == "" {
+		return errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
+	}
+	if _, err := appservice.ParseListen(m.AppserviceListen); err != nil {
+		return err
+	}
+	return nil
 }
 
 // validateIdentity is the single validation path for the homeserver, bot
-// identity and the key that protects both E2EE state and the saved session.
+// identity, appservice endpoint and the key that protects E2EE state.
 func (m *Matrix) validateIdentity() error {
 	if m.HomeserverURL == "" {
 		return errors.New("MATRIX_HOMESERVER_URL is required")
 	}
 	u, err := url.Parse(m.HomeserverURL)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" && u.Scheme != "unix" {
 		return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("MATRIX_HOMESERVER_URL must use http or https, got %q", u.Scheme)
+	switch u.Scheme {
+	case "unix":
+		if !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
+			return fmt.Errorf("MATRIX_HOMESERVER_URL unix URL must use unix:///absolute/path.sock, got %q", m.HomeserverURL)
+		}
+	case "http", "https":
+		if u.Host == "" {
+			return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
+		}
+	default:
+		return fmt.Errorf("MATRIX_HOMESERVER_URL must use http, https or unix, got %q", u.Scheme)
+	}
+	if m.ServerName == "" {
+		return errors.New("MATRIX_SERVER_NAME is required")
 	}
 	if m.UserID == "" {
-		return errors.New("MATRIX_USER_ID is required")
+		return errors.New("MATRIX_USER_ID is required (set MATRIX_SERVER_NAME to derive @butler:<server>)")
 	}
 	if err := validateMXID(m.UserID); err != nil {
 		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	}
+	localpart, domain, err := splitMXID(m.UserID)
+	if err != nil {
+		return fmt.Errorf("MATRIX_USER_ID: %w", err)
+	}
+	if domain != m.ServerName {
+		return fmt.Errorf("MATRIX_USER_ID is on %s but MATRIX_SERVER_NAME is %s; they must match", domain, m.ServerName)
+	}
+	if m.BotLocalpart != "" && m.BotLocalpart != localpart {
+		return fmt.Errorf("MATRIX_USER_ID localpart %q does not match MATRIX_BOT_LOCALPART %q", localpart, m.BotLocalpart)
+	}
+	if m.AppserviceRegistration == "" {
+		return errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
+	}
+	if _, err := appservice.ParseListen(m.AppserviceListen); err != nil {
+		return err
 	}
 	if m.DeviceID == "" {
 		return errors.New("MATRIX_DEVICE_ID is required; it is the stable bot identity")
 	}
 	if len(m.PickleKey) == 0 {
-		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required (generate one with: openssl rand -base64 32); it protects E2EE state and the saved Matrix login")
+		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required (generate one with: openssl rand -base64 32); it protects E2EE state")
 	}
 	return nil
 }
@@ -388,6 +498,11 @@ func (d *Directory) validate() error {
 }
 
 func (m *Matrix) validateShape() error {
+	switch m.AppserviceEventMode {
+	case EventModeSync, EventModeTransactions:
+	default:
+		return fmt.Errorf("MATRIX_APPSERVICE_EVENT_MODE must be sync or transactions, got %q", m.AppserviceEventMode)
+	}
 	switch m.Presence {
 	case PresenceOnline, PresenceOffline, PresenceUnavailable:
 	default:
@@ -405,7 +520,7 @@ func (m *Matrix) validateShape() error {
 		"MATRIX_INVITE_CALL_MODE":  m.Invite.Call,
 	} {
 		if !ValidInviteMode(mode) {
-			return fmt.Errorf("%s must be one of auto_accept|allowlist|manual|deny, got %q", name, mode)
+			return fmt.Errorf("%s must be one of auto_accept|allowlist|admin|manual|deny, got %q", name, mode)
 		}
 	}
 	if m.SpaceMaxDepth < 1 || m.SpaceMaxDepth > 64 {
@@ -426,6 +541,12 @@ func (m *Matrix) validateShape() error {
 	return nil
 }
 
+// UsesTransactions reports whether live events are processed from appservice
+// transactions instead of the long-polling /sync loop.
+func (m *Matrix) UsesTransactions() bool {
+	return m.AppserviceEventMode == EventModeTransactions
+}
+
 // InviteModeFor returns the configured invite policy for a room kind.
 func (m *Matrix) InviteModeFor(kind string) string {
 	switch kind {
@@ -441,14 +562,19 @@ func (m *Matrix) InviteModeFor(kind string) string {
 }
 
 func validateMXID(mxid string) error {
+	_, _, err := splitMXID(mxid)
+	return err
+}
+
+func splitMXID(mxid string) (localpart, server string, err error) {
 	if !strings.HasPrefix(mxid, "@") {
-		return fmt.Errorf("must start with '@': %q", mxid)
+		return "", "", fmt.Errorf("must start with '@': %q", mxid)
 	}
-	idx := strings.Index(mxid, ":")
+	idx := strings.LastIndex(mxid, ":")
 	if idx < 2 || idx == len(mxid)-1 {
-		return fmt.Errorf("must look like @localpart:server: %q", mxid)
+		return "", "", fmt.Errorf("must look like @localpart:server: %q", mxid)
 	}
-	return nil
+	return mxid[1:idx], mxid[idx+1:], nil
 }
 
 // decodeKey accepts base64 (standard or raw) or hex and requires 32 bytes.

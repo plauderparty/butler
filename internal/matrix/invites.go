@@ -100,10 +100,31 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 		reason = "inviter has too many pending invites"
 	}
 
+	// The "admin" mode is the general-purpose bot policy: a verified room or
+	// space admin may always invite Butler, without a plugin claiming the room
+	// or an allowlist entry. Unknown authority still goes to manual approval.
+	if mode == config.InviteAdmin && mode != config.InviteDeny {
+		if details.Kind == pb.RoomTypeDM {
+			mode = config.InviteManual
+			reason = "direct-message invites require manual approval"
+		} else if !b.isOwner(evt.Sender) {
+			switch {
+			case authority.Known && authority.IsAdmin:
+				// accepted below
+			case authority.Known:
+				mode = config.InviteDeny
+				reason = "inviter is not a room or space admin"
+			default:
+				mode = config.InviteManual
+				reason = "inviter authority is unknown; manual approval required"
+			}
+		}
+	}
+
 	// A normal room or space admin must have sent the invite. Matrix sometimes
 	// omits power levels from stripped invite state, so an unknown authority is
 	// escalated to manual approval instead of being silently trusted.
-	if mode != config.InviteDeny && settings.RequireAdminInvites &&
+	if mode != config.InviteDeny && mode != config.InviteAdmin && settings.RequireAdminInvites &&
 		details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && rec != nil {
 		switch {
 		case authority.Known && !authority.IsAdmin:
@@ -117,10 +138,11 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 
 	// An invite is only actionable when an enabled plugin (or the core public
 	// directory) claims that kind of room. This prevents a room admin from
-	// silently pulling the bot into an unrelated feature.
+	// silently pulling the bot into an unrelated feature. Admin-policy invites
+	// are intentionally exempt because the bot is a general-purpose butler.
 	claimedBy := ""
 	claimed := false
-	if mode != config.InviteDeny && details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && b.inviteClaimer != nil {
+	if mode != config.InviteDeny && mode != config.InviteAdmin && details.Kind != pb.RoomTypeDM && !b.isOwner(evt.Sender) && b.inviteClaimer != nil {
 		claimedBy, claimed = b.inviteClaimer(evt.RoomID, details.Kind, details.JoinRule, evt.Sender)
 		if !claimed {
 			mode = config.InviteManual
@@ -135,6 +157,17 @@ func (b *Bot) handleInvite(ctx context.Context, evt *event.Event, snap RoomInfo)
 	}
 
 	switch mode {
+	case config.InviteAdmin:
+		if b.isOwner(evt.Sender) || authority.Known && authority.IsAdmin {
+			b.acceptInvite(ctx, rec, evt.RoomID, inviteActor(details, evt.Sender), "policy:admin_invite")
+		} else if authority.Known {
+			b.rejectInvite(ctx, rec, evt.RoomID, "inviter is not a room or space admin")
+		} else {
+			b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", "inviter authority is unknown; manual approval required")
+			if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
+				b.notifyInvite(ctx, evt, details, rec)
+			}
+		}
 	case config.InviteAutoAccept:
 		b.acceptInvite(ctx, rec, evt.RoomID, inviteActor(details, evt.Sender), "policy:auto_accept")
 	case config.InviteAllowlist:

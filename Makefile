@@ -34,7 +34,7 @@ DOCKER_GO := $(DOCKER) run --rm \
 	$(GO_IMAGE)
 
 .PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update ui-css \
-	env login dev up down restart logs ps pull shell backup restore version-bump release-check clean
+	env registration dev up down restart logs ps pull shell backup restore version-bump release-check clean
 
 help: ## Show this help (default)
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
@@ -124,17 +124,13 @@ deps-update: ## Update dependencies in compatibility order, then verify
 # Runtime
 # ---------------------------------------------------------------------------
 
-env: ## Create .env and a writable data directory
+env: ## Create .env and writable data/appservice directories
 	@test -f .env || { cp .env.example .env; chmod 600 .env; echo "created .env from .env.example - fill in the secrets"; }
-	@mkdir -p data
-	@$(DOCKER) run --rm -v "$(CURDIR)/data:/data" $(ALPINE_IMAGE) chown -R 10001:10001 /data
+	@mkdir -p data appservice
+	@$(DOCKER) run --rm -v "$(CURDIR)/data:/data" -v "$(CURDIR)/appservice:/appservice" $(ALPINE_IMAGE) chown -R 10001:10001 /data /appservice
 
-BUTLER_LOGIN_PORT ?= 8765
-
-login: env ## Sign in and save an automatically renewable Matrix session
-	$(COMPOSE) run --rm --build \
-		-p 127.0.0.1:$(BUTLER_LOGIN_PORT):$(BUTLER_LOGIN_PORT) \
-		butler login --listen 0.0.0.0:$(BUTLER_LOGIN_PORT)
+registration: env ## Generate or update the appservice registration YAML
+	$(COMPOSE) run --rm --build butler appservice registration
 
 dev: env ## Run the stack with live code reload and unified container logs
 	@bash scripts/dev.sh

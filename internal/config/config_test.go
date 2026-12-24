@@ -24,11 +24,23 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.Matrix.E2EE || !cfg.Matrix.RequireE2EE {
 		t.Errorf("E2EE defaults should be enabled")
 	}
-	if cfg.Matrix.Invite.Space != InviteManual {
+	if cfg.Matrix.Invite.Space != InviteAdmin {
 		t.Errorf("space invite default = %q", cfg.Matrix.Invite.Space)
 	}
-	if cfg.Matrix.Invite.Room != InviteAllowlist {
+	if cfg.Matrix.Invite.Room != InviteAdmin {
 		t.Errorf("room invite default = %q", cfg.Matrix.Invite.Room)
+	}
+	if cfg.Matrix.BotLocalpart != "butler" {
+		t.Errorf("bot localpart default = %q", cfg.Matrix.BotLocalpart)
+	}
+	if cfg.Matrix.AppserviceID != "butler" {
+		t.Errorf("appservice id default = %q", cfg.Matrix.AppserviceID)
+	}
+	if cfg.Matrix.AppserviceListen != "unix:///run/butler/appservice.sock" {
+		t.Errorf("appservice listen default = %q", cfg.Matrix.AppserviceListen)
+	}
+	if cfg.Matrix.AppserviceEventMode != EventModeSync {
+		t.Errorf("appservice event mode default = %q", cfg.Matrix.AppserviceEventMode)
 	}
 	if cfg.Matrix.SpaceMaxDepth != 12 {
 		t.Errorf("SpaceMaxDepth = %d", cfg.Matrix.SpaceMaxDepth)
@@ -83,6 +95,14 @@ func TestLoadRejectsTooFrequentAvatarSync(t *testing.T) {
 	}
 }
 
+func TestLoadInvalidAppserviceEventMode(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_APPSERVICE_EVENT_MODE", "pushes")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for invalid appservice event mode")
+	}
+}
+
 func TestLoadInvalidInviteMode(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("MATRIX_INVITE_ROOM_MODE", "sometimes")
@@ -134,14 +154,23 @@ func TestInviteModeFor(t *testing.T) {
 	}
 }
 
-func TestValidateForServe(t *testing.T) {
-	valid := Matrix{
-		HomeserverURL: "https://matrix.example.org",
-		UserID:        "@butler:example.org",
-		DeviceID:      "BUTLER",
-		PickleKey:     make([]byte, 32),
-		E2EE:          true,
+func validMatrixConfig() Matrix {
+	return Matrix{
+		HomeserverURL:          "https://matrix.example.org",
+		ServerName:             "example.org",
+		BotLocalpart:           "butler",
+		UserID:                 "@butler:example.org",
+		AppserviceID:           "butler",
+		AppserviceRegistration: "/appservice/registration.yaml",
+		AppserviceListen:       "unix:///run/butler/appservice.sock",
+		DeviceID:               "BUTLER",
+		PickleKey:              make([]byte, 32),
+		E2EE:                   true,
 	}
+}
+
+func TestValidateForServe(t *testing.T) {
+	valid := validMatrixConfig()
 	if err := valid.ValidateForServe(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -161,27 +190,54 @@ func TestValidateForServe(t *testing.T) {
 	if err := noKey.ValidateForServe(); err == nil {
 		t.Error("expected missing pickle key to fail even without E2EE")
 	}
+
+	unixHS := valid
+	unixHS.HomeserverURL = "unix:///run/tuwunel/tuwunel.sock"
+	if err := unixHS.ValidateForServe(); err != nil {
+		t.Errorf("unix homeserver URL rejected: %v", err)
+	}
+	tlsListen := valid
+	tlsListen.AppserviceListen = "https://0.0.0.0:29318"
+	if err := tlsListen.ValidateForServe(); err == nil {
+		t.Error("https appservice listener must be rejected")
+	}
 }
 
-func TestValidateForLogin(t *testing.T) {
-	valid := Matrix{
-		HomeserverURL: "https://matrix.example.org",
-		UserID:        "@butler:example.org",
-		DeviceID:      "BUTLER",
-		PickleKey:     make([]byte, 32),
+func TestValidateForRegistration(t *testing.T) {
+	valid := validMatrixConfig()
+	if err := valid.ValidateForRegistration(); err != nil {
+		t.Fatalf("valid registration config rejected: %v", err)
 	}
-	if err := valid.ValidateForLogin(); err != nil {
-		t.Fatalf("valid login config rejected: %v", err)
+	noPath := valid
+	noPath.AppserviceRegistration = ""
+	if err := noPath.ValidateForRegistration(); err == nil {
+		t.Error("expected missing registration path to fail")
 	}
-	noKey := valid
-	noKey.PickleKey = nil
-	if err := noKey.ValidateForLogin(); err == nil {
-		t.Error("expected missing login encryption key to fail")
+	mismatch := valid
+	mismatch.ServerName = "other.example.org"
+	if err := mismatch.ValidateForRegistration(); err == nil {
+		t.Error("expected server/MXID mismatch to fail")
 	}
-	noDevice := valid
-	noDevice.DeviceID = ""
-	if err := noDevice.ValidateForLogin(); err == nil {
-		t.Error("expected missing device ID to fail")
+}
+
+func TestDefaultBotLocalpartResolvesToButler(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("MATRIX_SERVER_NAME", "example.org")
+	t.Setenv("MATRIX_APPSERVICE_REGISTRATION", "/appservice/registration.yaml")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Matrix.UserID != "@butler:example.org" {
+		t.Errorf("derived user ID = %q", cfg.Matrix.UserID)
+	}
+	t.Setenv("MATRIX_BOT_LOCALPART", "concierge")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load custom localpart: %v", err)
+	}
+	if cfg.Matrix.UserID != "@concierge:example.org" {
+		t.Errorf("custom localpart user ID = %q", cfg.Matrix.UserID)
 	}
 }
 
@@ -207,7 +263,9 @@ func TestEnvDuration(t *testing.T) {
 func clearEnv(t *testing.T) {
 	t.Helper()
 	vars := []string{
-		"MATRIX_HOMESERVER_URL", "MATRIX_USER_ID",
+		"MATRIX_HOMESERVER_URL", "MATRIX_SERVER_NAME", "MATRIX_USER_ID", "MATRIX_BOT_LOCALPART",
+		"MATRIX_APPSERVICE_ID", "MATRIX_APPSERVICE_REGISTRATION", "MATRIX_APPSERVICE_LISTEN",
+		"MATRIX_APPSERVICE_SOCKET_MODE", "MATRIX_APPSERVICE_EVENT_MODE",
 		"MATRIX_DEVICE_ID", "MATRIX_DEVICE_NAME", "MATRIX_DISPLAY_NAME", "MATRIX_PRESENCE",
 		"MATRIX_PROFILE_SYNC_MODE", "MATRIX_E2EE_ENABLED", "MATRIX_E2EE_REQUIRED",
 		"MATRIX_CRYPTO_PICKLE_KEY", "MATRIX_INVITE_SPACE_MODE", "MATRIX_INVITE_ROOM_MODE",

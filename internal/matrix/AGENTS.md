@@ -11,14 +11,16 @@ outbox. Read `docs/ARCHITECTURE.md` before changing sync or state.
 - State is updated before events are published.
 - Tool/plugin code never calls `/send` directly; use the outbox.
 - Invite authority is evaluated from stripped state; unknown authority is
-  manual, not trusted. Only room/space admins and a claiming plugin/core
-  feature may auto-join.
+  manual, not trusted. The `admin` mode accepts only verified room/space
+  admins without a plugin claim; other modes retain allowlist/plugin rules.
 - `IsEncrypted` must fail closed.
-- Matrix traffic uses `matrixauth.Manager` through the HTTP transport. Never
-  add password login or token refresh logic to the sync/outbox loops.
+- Matrix traffic uses the appservice bot client with `as_token`; E2EE uses an
+  appservice device login (`m.login.application_service`). Never add password
+  login, refresh-token logic, or double-puppet/ghost paths to sync/outbox.
 
 ## Extending
 
 Add state handling in `state.go`, publish a stable `events.Kind` in
-`events.go`, and add a regression test against the fake sync server. Do not
-add appservice or double-puppeting paths.
+`events.go`, and add a regression test against the fake sync server. Appservice
+registration/listener/client construction lives in `internal/appservice`; keep
+puppet/ghost bridge logic out of Butler.

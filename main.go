@@ -4,13 +4,10 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/signal"
-	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -18,10 +15,11 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/plugins/migratecmd"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/app"
+	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/matrixauth"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -49,7 +47,7 @@ func main() {
 		Automigrate:  false,
 	})
 	a.PB.RootCmd.AddCommand(newVersionCommand())
-	a.PB.RootCmd.AddCommand(newLoginCommand(a.PB, cfg))
+	a.PB.RootCmd.AddCommand(newAppserviceCommand(cfg))
 	serveCmd := newServeCommand(a.PB, cfg)
 	a.PB.RootCmd.AddCommand(serveCmd)
 	// Running the binary without a subcommand serves, matching PocketBase.
@@ -107,63 +105,41 @@ func newVersionCommand() *cobra.Command {
 	}
 }
 
-func newLoginCommand(pbApp *pocketbase.PocketBase, cfg *config.Config) *cobra.Command {
-	var listen, redirect, method string
+func newAppserviceCommand(cfg *config.Config) *cobra.Command {
 	command := &cobra.Command{
-		Use:          "login",
-		Short:        "Sign in and save an automatically renewable Matrix session",
+		Use:   "appservice",
+		Short: "Manage the Matrix appservice registration",
+	}
+	var output string
+	registration := &cobra.Command{
+		Use:          "registration",
+		Short:        "Generate or update the appservice registration YAML",
 		SilenceUsage: true,
 		RunE: func(command *cobra.Command, args []string) error {
-			if err := cfg.Matrix.ValidateForLogin(); err != nil {
-				return fmt.Errorf("invalid matrix configuration: %w", err)
+			m := cfg.Matrix
+			if output != "" {
+				m.AppserviceRegistration = output
 			}
-			if !pbApp.IsBootstrapped() {
-				if err := pbApp.Bootstrap(); err != nil {
-					return fmt.Errorf("open data directory: %w", err)
-				}
+			if err := m.ValidateForRegistration(); err != nil {
+				return fmt.Errorf("invalid appservice configuration: %w", err)
 			}
-			if err := pbApp.RunAllMigrations(); err != nil {
-				return fmt.Errorf("prepare database: %w", err)
-			}
-			store, err := matrixauth.NewPocketBaseStore(pbApp, cfg.Matrix.PickleKey)
+			reg, err := appservice.WriteRegistration(appservice.GenerateOptions{
+				Path:         m.AppserviceRegistration,
+				ID:           m.AppserviceID,
+				BotUserID:    id.UserID(m.UserID),
+				Listen:       m.AppserviceListen,
+				ServerName:   m.ServerName,
+				Transactions: m.UsesTransactions(),
+			})
 			if err != nil {
 				return err
 			}
-			api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 0)
-			if err != nil {
-				return err
-			}
-			prompt := matrixauth.NewTerminalPrompter()
-			service, err := matrixauth.NewLoginService(matrixauth.LoginConfig{
-				HomeserverURL: cfg.Matrix.HomeserverURL,
-				UserID:        cfg.Matrix.UserID,
-				DeviceID:      cfg.Matrix.DeviceID,
-				DeviceName:    cfg.Matrix.DeviceName,
-				CallbackBind:  listen,
-				RedirectURL:   redirect,
-				Method:        method,
-			}, api, store, prompt)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-			defer cancel()
-			ctx, cancelTimeout := context.WithTimeout(ctx, 15*time.Minute)
-			defer cancelTimeout()
-
-			cred, err := service.Run(ctx)
-			if err != nil {
-				return err
-			}
-			prompt.Printf("\nSigned in as %s on device %s.\n", cred.UserID, cred.DeviceID)
-			if cred.Refreshable() {
-				prompt.Printf("The session refreshes automatically. Re-run `make login` only if the server revokes it.\n")
-			}
+			fmt.Printf("Wrote appservice registration %s for %s (url %s).\n", m.AppserviceRegistration, m.UserID, reg.URL)
+			fmt.Println("Make the same file available to your homeserver and have it load the registration before restarting Butler.")
 			return nil
 		},
 	}
-	command.Flags().StringVar(&listen, "listen", matrixauth.DefaultLoginCallbackBind, "loopback callback listen address")
-	command.Flags().StringVar(&redirect, "redirect-url", "", "browser redirect URL (default derived from --listen)")
-	command.Flags().StringVar(&method, "method", "auto", "login method: auto, oauth, sso or password")
+	registration.Flags().StringVarP(&output, "output", "o", "", "registration file path (defaults to MATRIX_APPSERVICE_REGISTRATION)")
+	command.AddCommand(registration)
 	return command
 }

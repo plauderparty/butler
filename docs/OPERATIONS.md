@@ -2,21 +2,49 @@
 
 ## First deployment checklist
 
-1. Create the Matrix user (for example `@butler:example.org`). Do not use a
-   personal account.
-2. Copy `.env.example` to `.env`, set `MATRIX_HOMESERVER_URL`,
-   `MATRIX_USER_ID`, `MATRIX_DEVICE_ID`, `MATRIX_CRYPTO_PICKLE_KEY`,
-   `OWNER_MXIDS` and `MATRIX_AUTO_JOIN_ALLOWLIST` (your MXID or server).
-   With the default allowlist policies an empty list rejects every invite.
-3. `make login` and sign in. Butler detects OIDC, Matrix SSO or password
-   support and saves the verified session in the database.
-4. `make up`.
-5. Create the dashboard superuser and enable MFA:
+1. Decide the bot identity. The default is `@butler:<MATRIX_SERVER_NAME>`;
+   change `MATRIX_BOT_LOCALPART` (or set an explicit matching `MATRIX_USER_ID`)
+   if you want another localpart. No normal Matrix account is needed: the
+   appservice creates and owns this user.
+2. Copy `.env.example` to `.env` and set `MATRIX_HOMESERVER_URL`,
+   `MATRIX_SERVER_NAME`, `MATRIX_BOT_LOCALPART`, `MATRIX_DEVICE_ID`,
+   `MATRIX_CRYPTO_PICKLE_KEY`, `OWNER_MXIDS`, the appservice registration/listen
+   paths and invite settings. Butler does not handle TLS for the appservice
+   endpoint: use the shared Unix socket or a private plain-HTTP Docker network.
+3. Generate the registration YAML (tokens are generated once and preserved on
+   later runs):
+
+   ```bash
+   make registration
+   # or: docker compose run --rm --build butler appservice registration
+   # or: butler appservice registration --output /path/registration.yaml
+   ```
+
+   Mount the same file into the homeserver. The generated file has mode `0600`
+   because it contains `as_token` and `hs_token`.
+4. Register it with Tuwunel 2.1.1 using one of:
+   - `appservice_dir = "/appservice"` in `tuwunel.toml` (mount the directory
+     containing `registration.yaml` at the same path in both containers), then
+     restart/reload Tuwunel; or
+   - paste the YAML into the admin room with
+     `!admin appservices register` (no restart needed).
+
+   The registration's `url` must point at Butler's listener as seen by
+   Tuwunel. For the shared Unix socket setup, also set Tuwunel's
+   `unix_socket_path = "/run/tuwunel/tuwunel.sock"` and set Butler's
+   `MATRIX_HOMESERVER_URL=unix:///run/tuwunel/tuwunel.sock`, mounting the
+   socket directory into both containers. Both services need permission on
+   each other's socket (`MATRIX_APPSERVICE_SOCKET_MODE`, shared group/user).
+5. Start Tuwunel and Butler (`make up`). Verify the appservice endpoints and
+   that the bot appears as `@butler:<server>`; Tuwunel creates the sender user
+   from `sender_localpart`. If it should be findable via user search, enable
+   `show_appservice_users_in_user_directory = true` in Tuwunel.
+6. Create the dashboard superuser and enable MFA:
    `docker compose exec butler /app/butler superuser upsert you@example.org 'password'`.
-6. Keep `PB_HTTP_ADDR`/`BUTLER_BIND_ADDR` on `127.0.0.1` or put the TLS
+7. Keep `PB_HTTP_ADDR`/`BUTLER_BIND_ADDR` on `127.0.0.1` or put the TLS
    profile in front of it.
-7. Invite the bot to the admin room and set `MATRIX_ADMIN_ROOM_ID`.
-8. Adjust `admin_power_level`/`moderator_power_level` and grants in the
+8. Invite the bot to the admin room and set `MATRIX_ADMIN_ROOM_ID`.
+9. Adjust `admin_power_level`/`moderator_power_level` and grants in the
    dashboard.
 
 ## Invariants
@@ -24,9 +52,54 @@
 | Value | Rule |
 |---|---|
 | `MATRIX_DEVICE_ID` | Never change after the first start. It is part of the E2EE identity. |
-| `MATRIX_CRYPTO_PICKLE_KEY` | Never change. It decrypts the stored Olm account, sessions and Matrix login. |
-| `data.db` | Contains the Olm account, sessions and all configuration. Losing it loses encrypted history. |
+| `MATRIX_CRYPTO_PICKLE_KEY` | Never change. It decrypts the stored Olm account and sessions. |
+| `MATRIX_APPSERVICE_REGISTRATION` | Contains the appservice shared secrets and must match what the homeserver loaded. Keep it private and stable. |
+| `data.db` | Contains the Olm account, sessions, state and all configuration. Losing it loses encrypted history. |
 | One replica | SQLite is single-writer; never run two containers against the same `./data`. |
+
+## Tuwunel appservice registration
+
+Tuwunel 2.1.1 supports appservice YAML files (`appservice_dir`), inline
+`[global.appservice.<id>]`, and the live admin-room command. A generated file
+for the default identity looks like:
+
+```yaml
+id: butler
+url: unix:///appservice/butler.sock
+as_token: <generated>
+hs_token: <generated>
+sender_localpart: butler
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '^@butler:example\.org$'
+```
+
+With `sender_localpart: butler`, Tuwunel creates the `@butler` account itself,
+so no password or normal registration exists. If you change
+`MATRIX_BOT_LOCALPART`, regenerate the registration and update Tuwunel; the
+old sender user is left in place by Tuwunel. Butler validates that
+`sender_localpart`, the exclusive namespace and `MATRIX_USER_ID` all match.
+
+Butler supports two event transports selected by
+`MATRIX_APPSERVICE_EVENT_MODE`:
+
+- `sync` (default): `/sync` is the authoritative event source. The appservice
+  HTTP endpoint authenticates homeserver pushes with `hs_token`, validates and
+  acknowledges transactions without dispatching them, and answers user queries
+  for the bot MXID. This keeps the existing sync-token idempotency and works
+  without experimental homeserver flags.
+- `transactions`: live room and to-device events are processed synchronously
+  from authenticated appservice transactions before acknowledgement, using the
+  same inbox ledger, state cache and E2EE crypto machine. On connect Butler
+  performs one catch-up `/sync` pass to hydrate state and replay missed events;
+  there is no long-polling sync loop. With E2EE this mode requires
+  `receive_ephemeral: true` and `org.matrix.msc3202: true` in the registration
+  and a homeserver with MSC3202/MSC4203 support (Tuwunel 2.1.1 advertises
+  transaction extensions; verify end-to-end E2EE key delivery in your
+  deployment). Regenerate the registration after changing the mode so the
+  flags are updated; existing tokens are preserved.
 
 ## Backups
 
@@ -38,9 +111,10 @@ Two supported methods:
    Uses `VACUUM INTO` and includes the mautrix tables in `data.db`. A restore
    replaces `pb_data`, restarts the process and reopens the database.
 
-Backups contain E2EE private keys and the encrypted Matrix session. The
-pickle key is not in the backup. Encrypt backups at rest (S3 SSE, encrypted
-volume, `age`/`gpg`), restrict access and keep the key separately.
+Backups contain E2EE private keys and the appservice E2EE device keys. The
+pickle key and registration tokens are not in the backup. Encrypt backups at
+rest (S3 SSE, encrypted volume, `age`/`gpg`), restrict access and keep secrets
+separately.
 
 Recommended: keep the PocketBase backup cron enabled (daily) and ship the
 archives off-host, plus a weekly `make backup`.
@@ -59,42 +133,45 @@ The bot stops its workers before a dashboard restore swaps the file. A failed
 restore triggers a process restart automatically; if that also fails, restart
 the container.
 
-## Session renewal and re-authentication
+## Appservice device authentication
 
-The bot refreshes access tokens shortly before expiry and retries a rejected
-request once. Refresh tokens are rotated atomically in `data.db`, and every
-Matrix request uses the same refresh path. No periodic restart or re-login is
-required.
+Butler authenticates every request with the registration's static `as_token`.
+When E2EE is enabled, `cryptohelper` performs an automatic
+`m.login.application_service` login for the configured device, so the bot has
+a normal device-scoped access token and key material without any interactive
+account login. Device identity is bound to `MATRIX_DEVICE_ID` and the crypto
+store; a mismatch is refused.
 
-When the server rejects the refresh token (for example after an administrator
-revoked the session, or an identity provider reached its absolute session
-limit):
+If the homeserver rejects the device-scoped token, Butler re-runs the
+appservice device login with the same device ID using `as_token` and retries
+without operator action. If the `as_token` or registration itself is wrong,
+the connection retries with exponential backoff and
+`/api/butler/health` reports `appservice.listener_ready`, `connected` and
+`auth_error`. Check that the registration loaded by Tuwunel is byte-for-byte
+the same file/tokens as `MATRIX_APPSERVICE_REGISTRATION`.
 
-1. Run `make login` again. Use the same `MATRIX_DEVICE_ID`.
-2. Sign in through the browser or password prompt. The session is saved
-   automatically and an already-running bot adopts it without a restart.
-3. Check the superuser-only `/api/butler/health` `auth` object: `state`
-   becomes `ready` and `last_error` clears.
+If the E2EE device was logged out or deleted on the homeserver, encrypted
+history cannot be recovered with the old device. Changing `MATRIX_DEVICE_ID`
+and `MATRIX_CRYPTO_PICKLE_KEY` starts a new identity but old encrypted
+messages stay unreadable. Never change them during normal operation.
 
-The device and crypto store stay the same throughout. An identity provider can
-still impose an absolute or inactivity-based login lifetime; Butler cannot
-extend a session the server is no longer willing to refresh.
+## Appservice troubleshooting
 
-## Login troubleshooting
-
-- Both browser methods redirect to a loopback URL. In Docker, `make login`
-  publishes that port on `127.0.0.1` only. Override it with
-  `make login BUTLER_LOGIN_PORT=9000`.
-- If the browser and Butler are on different machines, copy the final redirect
-  URL from the browser's address bar after sign-in and paste it into the
-  terminal.
-- A homeserver must offer native OAuth/OIDC metadata, `m.login.sso`, or
-  password login. Butler cannot exchange an unrelated identity provider token
-  for a Matrix token by itself.
-- A server may decline to issue a refresh token. Login succeeds with a warning,
-  but that session cannot renew itself. Prefer OIDC or SSO when available.
-- A device-ID mismatch is refused before saving. Never delete or change the
-  bot device to work around it; that destroys access to encrypted history.
+- Verify role and permissions understood each other: Butler must be able to
+  create/connect to its Unix socket and Tuwunel must be able to connect to it.
+  Both containers need the socket directory mounted at the same path (or a
+  reachable plain-HTTP network address) and matching group access.
+- `GET /_matrix/mau/live` and `/_matrix/mau/ready` on the appservice listener
+  report listener liveness/readiness. `POST /_matrix/app/v1/ping` is available
+  for homeserver connectivity checks.
+- If Tuwunel returns auth errors, regenerate/reload the registration and
+  restart Butler only if the file changed; Butler reads it at startup.
+- `MATRIX_USER_ID` must equal `@<sender_localpart>:<server_name>`, and the
+  exclusive users namespace regex must match it. Startup validation fails fast
+  otherwise.
+- No TLS is handled by Butler. Do not set an `https://` listen/registration
+  URL; use `unix:///...` or `http://...` on a private network or external
+  reverse proxy.
 
 ## E2EE notes
 
@@ -118,8 +195,15 @@ extend a session the server is no longer willing to refresh.
 - A tombstone (room upgrade) moves jobs, room scopes, grants and space links to
   the replacement room and joins it when `MATRIX_FOLLOW_UPGRADES=true`.
 
-## Space joining
+## Space and room invitations
 
+- The default room/space/call invite mode is `admin`: a verified room or space
+  admin can invite the bot without an allowlist entry or plugin claim. Known
+  non-admin inviters are rejected; unknown stripped authority goes to manual
+  approval. Command permissions still check grants and roles in the target
+  room.
+- DMs have no room-admin role and remain governed by the DM mode/allowlist
+  (the default empty allowlist rejects them).
 - Accepting a space invite joins public and restricted children.
 - Invite-only children are reported as `needs_invite` in `space_children`.
   Invite the bot to that room (or change its join rule) and run
@@ -132,9 +216,6 @@ extend a session the server is no longer willing to refresh.
   rooms that have no other joined parent space.
 - Dashboard invite decisions are applied within 15 seconds; `!invite accept`
   is immediate.
-- Only room/space admins can invite the bot for non-DM rooms. Unknown inviter
-  authority goes to manual approval. Private rooms need an enabled plugin;
-  public rooms are claimed by the core directory.
 - A hidden space hides its children on the public website. Visibility changes
   are polled from the homeserver directory; join-rule changes trigger an
   immediate refresh. If the directory is stale or unreachable, the website
@@ -144,14 +225,15 @@ extend a session the server is no longer willing to refresh.
 
 - `GET /healthz`: minimal liveness for Docker and uptime checks.
 - `GET /api/butler/health` (superuser): detailed health, sync age, crypto,
-  rooms and outbox.
+  rooms, outbox and `appservice` status (`registration_loaded`,
+  `listener_ready`, `connected`, `last_error`).
 - `GET /api/butler/status` (superuser): adds crypto, permissions, plugin and
   directory status.
 - The Docker/Compose healthcheck probes `/healthz`, never the detailed payload.
 - Public website: `GET /` (status + communities), `/c/{slug}` and
   `/r/{slug}`. No auth; it must never contain private data.
-- Operational alerts go to `MATRIX_ADMIN_ROOM_ID`: token loss, permanent
-  delivery failures, dead jobs, manually pending invites.
+- Operational alerts go to `MATRIX_ADMIN_ROOM_ID`: authentication/connection
+  loss, permanent delivery failures, dead jobs, manually pending invites.
 
 ## Upgrades
 
@@ -162,7 +244,9 @@ make logs
 ```
 
 Database migrations run automatically on start. Downgrades are not supported;
-restore a backup instead.
+restore a backup instead. If the registration identity or listen URL changes,
+regenerate the YAML and reload the homeserver registration before restarting
+Butler.
 
 ## Troubleshooting
 
@@ -170,10 +254,15 @@ restore a backup instead.
 |---|---|
 | Bot online but ignores commands | Room encrypted and crypto not ready (`!status`), permission denied (`!audit`), wrong prefix, or the tool is disabled. |
 | Commands work in a DM but not a room | `tools.room_allowed`, grants, or `dm_policy`. |
+| Bot not connecting | `/api/butler/health`: `appservice.registration_loaded`, `listener_ready`, `connected`, `auth_error`; Tuwunel appservice logs and socket permissions. |
+| Transaction mode retries pushes | Check logs for processing errors; events are acknowledged only after synchronous processing. A transaction returns 5xx when the bot is still catching up, so Tuwunel retries it. |
+| Transactions mode has no /sync long poll | Expected: Butler runs one catch-up `/sync` on connect and then processes live pushes from `/_matrix/app/v1/transactions`. |
+| Health says listener not ready | Socket path/parent volume, permissions (`MATRIX_APPSERVICE_SOCKET_MODE`), another process using the socket, or `http://` bind/port conflict. |
 | Element users cannot decrypt bot messages | Device verification policy, or the bot sent before the room's encryption state was known (`!status`, logs). |
+| Non-admin invite rejected | Expected with `admin` mode. Use a room/space admin or the dashboard manual decision path where applicable. |
 | Space join stuck | `space_children.join_status`, `last_error`, rate limits, invite-only children. |
 | Dashboard unreachable | `PB_HTTP_ADDR`, `BUTLER_BIND_ADDR`, firewall, reverse proxy. |
 | Public site empty | `!directory status`, `DIRECTORY_ENABLED`, `/publicRooms`, stale/failed refresh in logs. |
 | Plugin page 404 | Plugin disabled in `plugins` or no matching `plugin_scopes`. |
 | 502 from Caddy | Container unhealthy; `make logs`, `/healthz`, detailed health as superuser. |
-| Outbox grows | Homeserver down, token invalid, bot kicked from the target room. Check `bot_outbox.last_error`. |
+| Outbox grows | Homeserver down, appservice token rejected, bot kicked from the target room. Check `bot_outbox.last_error`. |

@@ -261,7 +261,7 @@ func (s Settings) Validate() error {
 		"invite_call_mode":  s.InviteCallMode,
 	} {
 		if !config.ValidInviteMode(mode) {
-			return fmt.Errorf("%s must be auto_accept|allowlist|manual|deny", name)
+			return fmt.Errorf("%s must be auto_accept|allowlist|admin|manual|deny", name)
 		}
 	}
 	if s.DMPolicy != "allow" && s.DMPolicy != "deny" {

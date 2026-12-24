@@ -33,6 +33,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf("create crypto helper: %w", err))
 	}
+	helper.LoginAs = b.service.AppserviceLoginRequest(id.DeviceID(b.cfg.Matrix.DeviceID), b.cfg.Matrix.DeviceName)
 	helper.DecryptErrorCallback = func(evt *event.Event, err error) {
 		b.log.Warn().
 			Err(err).
@@ -43,8 +44,24 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	}
 	if err := helper.Init(ctx); err != nil {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
-			"initialise crypto: %w (hint: if this device was logged out or deleted on the homeserver, "+
+			"initialise crypto as appservice device: %w (hint: if this device was logged out or deleted on the homeserver, "+
 				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
+	}
+	if cli.DeviceID != id.DeviceID(b.cfg.Matrix.DeviceID) {
+		return b.cryptoFailure(ctx, cli, fmt.Errorf(
+			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
+			cli.DeviceID, b.cfg.Matrix.DeviceID))
+	}
+	if b.cfg.Matrix.UsesTransactions() {
+		helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
+			b.processor.Dispatch(ctx, evt)
+		}
+		b.processor.Reset()
+		mach := helper.Machine()
+		mach.AddAppserviceListener(b.processor)
+		b.processor.On(event.StateMember, mach.HandleMemberEvent)
+		b.processor.On(event.StateHistoryVisibility, mach.HandleHistoryVisibility)
+		b.processor.On(event.EventEncrypted, helper.HandleEncrypted)
 	}
 	b.crypto = helper
 	cli.Crypto = helper
@@ -83,8 +100,8 @@ func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoH
 		rec = core.NewRecord(collection)
 		rec.Id = pb.CryptoStatusRecordID
 	}
-	rec.Set(pb.FieldUserID, string(b.cfg.Matrix.UserID))
-	rec.Set(pb.FieldDeviceID, string(b.cfg.Matrix.DeviceID))
+	rec.Set(pb.FieldUserID, string(b.UserID()))
+	rec.Set(pb.FieldDeviceID, string(b.DeviceID()))
 	rec.Set(pb.FieldE2EEEnabled, helper != nil)
 	rec.Set(pb.FieldLastError, lastErr)
 	if helper != nil {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package matrix implements the single Matrix client the butler runs as:
-// login, E2EE, sync processing, state mirroring, invites, spaces and a
-// durable outbox. It deliberately uses no appservice and no double puppeting.
+// Package matrix implements the single Matrix appservice bot the butler runs
+// as: E2EE, sync processing, state mirroring, invites, spaces and a durable
+// outbox. It uses mautrix's appservice authentication without a puppet bridge.
 package matrix
 
 import (
@@ -21,10 +21,10 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 )
@@ -48,10 +48,14 @@ type Bot struct {
 	log zerolog.Logger
 	mdb *pbutil.DB
 
-	auth     *matrixauth.Manager
-	clientMu sync.RWMutex
-	cli      *mautrix.Client
-	crypto   *cryptohelper.CryptoHelper
+	service           *appservice.Service
+	clientMu          sync.RWMutex
+	cli               *mautrix.Client
+	crypto            *cryptohelper.CryptoHelper
+	processor         *appserviceProcessor
+	workers           sync.Once
+	authMu            sync.Mutex
+	transactionsReady atomic.Bool
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
@@ -109,23 +113,27 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		return nil, err
 	}
 	logger := log.With().Str("component", "matrix").Logger()
-	api, err := matrixauth.NewAPI(cfg.Matrix.HomeserverURL, 0)
-	if err != nil {
-		return nil, fmt.Errorf("matrix auth API: %w", err)
+	botUserID := id.UserID(cfg.Matrix.UserID)
+	if botUserID == "" && cfg.Matrix.ServerName != "" {
+		botUserID = id.NewUserID(cfg.Matrix.BotLocalpart, cfg.Matrix.ServerName)
 	}
-	store, err := matrixauth.NewPocketBaseStore(app, cfg.Matrix.PickleKey)
+	svc, err := appservice.NewService(appservice.Config{
+		RegistrationPath: cfg.Matrix.AppserviceRegistration,
+		HomeserverURL:    cfg.Matrix.HomeserverURL,
+		ServerName:       cfg.Matrix.ServerName,
+		BotUserID:        botUserID,
+		Listen:           cfg.Matrix.AppserviceListen,
+		SocketMode:       cfg.Matrix.AppserviceSocketMode,
+		Transactions:     cfg.Matrix.UsesTransactions(),
+		E2EE:             cfg.Matrix.E2EE,
+	}, mdb.Database(), logger)
 	if err != nil {
-		return nil, fmt.Errorf("matrix credential store: %w", err)
+		return nil, fmt.Errorf("matrix appservice: %w", err)
 	}
-	auth := matrixauth.NewManager(store, api, matrixauth.Identity{
-		Homeserver: cfg.Matrix.HomeserverURL,
-		UserID:     cfg.Matrix.UserID,
-		DeviceID:   cfg.Matrix.DeviceID,
-	}, logger)
 
 	b := &Bot{
 		cfg:            cfg,
-		auth:           auth,
+		service:        svc,
 		app:            app,
 		log:            logger,
 		mdb:            mdb,
@@ -145,6 +153,10 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		avatarNotice:   &avatarNotifier{log: logger},
 	}
 	b.syncErr.Store("")
+	b.processor = newAppserviceProcessor(b)
+	if cfg.Matrix.UsesTransactions() {
+		b.service.SetTransactionHandler(b.processTransaction)
+	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
 	b.avatar = b.newAvatarReconciler()
@@ -207,8 +219,19 @@ func (b *Bot) Client() *mautrix.Client {
 	return b.cli
 }
 
-// Auth exposes session status and refresh management to diagnostics.
-func (b *Bot) Auth() *matrixauth.Manager { return b.auth }
+// Appservice exposes the appservice service for diagnostics and tests.
+func (b *Bot) Appservice() *appservice.Service { return b.service }
+
+// AppserviceStatus returns a safe snapshot of appservice listener and
+// connection state.
+func (b *Bot) AppserviceStatus() appservice.Status { return b.service.Status() }
+
+// Connected reports whether the appservice Matrix client is connected.
+func (b *Bot) Connected() bool { return b.service.Status().Connected }
+
+// UsesTransactions reports whether live events come from appservice
+// transactions instead of the long-polling /sync loop.
+func (b *Bot) UsesTransactions() bool { return b.cfg.Matrix.UsesTransactions() }
 
 func (b *Bot) setClient(cli *mautrix.Client) {
 	b.clientMu.Lock()
@@ -247,22 +270,23 @@ func (b *Bot) ReloadSettings() error {
 	return nil
 }
 
-// UserID returns the bot's MXID.
+// UserID returns the bot's MXID, even before the client connects.
 func (b *Bot) UserID() id.UserID {
-	cli := b.Client()
-	if cli == nil {
-		return ""
+	if cli := b.Client(); cli != nil && cli.UserID != "" {
+		return cli.UserID
 	}
-	return cli.UserID
+	if b.service != nil {
+		return b.service.BotUserID()
+	}
+	return id.UserID(b.cfg.Matrix.UserID)
 }
 
 // DeviceID returns the bot's device ID.
 func (b *Bot) DeviceID() id.DeviceID {
-	cli := b.Client()
-	if cli == nil {
-		return ""
+	if cli := b.Client(); cli != nil && cli.DeviceID != "" {
+		return cli.DeviceID
 	}
-	return cli.DeviceID
+	return id.DeviceID(b.cfg.Matrix.DeviceID)
 }
 
 // StartedAt reports when Start succeeded.
@@ -280,23 +304,16 @@ func (b *Bot) LastSync() time.Time {
 // CryptoReady reports whether the Olm machine initialised.
 func (b *Bot) CryptoReady() bool { return b.cryptoReady.Load() }
 
-// AuthError derives the current authentication/connection problem from the
-// session manager and the last connection attempt. There is no second copy of
-// auth state in the bot.
+// AuthError derives the current appservice/connection problem from the
+// listener status and the last connection attempt.
 func (b *Bot) AuthError() string {
-	st := b.auth.Status()
-	switch st.State {
-	case matrixauth.StateSignedOut:
-		return "Matrix sign-in required: run `make login`"
-	case matrixauth.StateReauthRequired, matrixauth.StateError:
-		if st.LastError != "" {
-			return st.LastError
-		}
-	}
 	if v, _ := b.connErr.Load().(string); v != "" {
 		return v
 	}
-	return st.LastError
+	if st := b.service.Status(); st.LastError != "" {
+		return st.LastError
+	}
+	return ""
 }
 
 // RoomCount returns the number of mirrored rooms.
@@ -306,9 +323,9 @@ func (b *Bot) RoomCount() int {
 	return len(b.rooms)
 }
 
-// Start starts the session supervisor. The HTTP service can run while no
-// Matrix session exists yet; a saved or newly written login is adopted without
-// restarting the process.
+// Start starts the appservice listener and the connection supervisor. The
+// bot identity is an appservice virtual user, so there is no interactive
+// login to wait for.
 func (b *Bot) Start(parent context.Context) error {
 	if b.closed.Load() {
 		return errors.New("bot has already been stopped")
@@ -318,11 +335,11 @@ func (b *Bot) Start(parent context.Context) error {
 	b.cancel = cancel
 	b.startedAt = time.Now()
 
-	b.wg.Add(2)
-	go func() {
-		defer b.wg.Done()
-		b.auth.Run(ctx)
-	}()
+	if err := b.service.Start(ctx); err != nil {
+		cancel()
+		return err
+	}
+	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
 		b.connectionLoop(ctx)
@@ -341,57 +358,27 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
+			b.service.SetConnected(false)
 			return
 		}
-		if b.Client() != nil {
-			return
-		}
-		changed := b.auth.Changed()
-		if _, err := b.auth.Reload(ctx); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
-				if !b.waitForSession(ctx) {
-					return
-				}
-				continue
-			}
-		}
-		if !b.auth.SignedIn() {
-			if !b.waitForSession(ctx) {
-				return
-			}
-			backoff = time.Second
-			continue
-		}
-
 		b.connErr.Store("")
 		err := b.connect(ctx)
-		if err == nil {
-			b.connErr.Store("")
-			return
-		}
+		b.transactionsReady.Store(false)
+		b.service.SetConnected(false)
+		b.setClient(nil)
 		if ctx.Err() != nil {
 			return
 		}
-		b.log.Warn().Err(err).Msg("matrix connection failed")
-		if matrixauth.AuthRequired(err) || errors.Is(err, matrixauth.ErrIdentityMismatch) {
-			if !b.waitForSession(ctx) {
-				return
-			}
-			backoff = time.Second
-			continue
+		if err == nil {
+			err = errors.New("matrix sync stopped unexpectedly")
 		}
+		b.log.Warn().Err(err).Msg("matrix connection failed")
 		b.connErr.Store(err.Error())
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-changed:
-			timer.Stop()
-			_, _ = b.auth.Reload(ctx)
 		case <-timer.C:
 		}
 		if backoff < time.Minute {
@@ -400,45 +387,17 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 	}
 }
 
-// waitForSession waits until the session manager can serve credentials again.
-// It reloads before and after sleeping so a login written just before the
-// change notification is not missed.
-func (b *Bot) waitForSession(ctx context.Context) bool {
-	changed := b.auth.Changed()
-	if _, err := b.auth.Reload(ctx); err == nil && b.auth.SignedIn() {
-		return true
-	}
-	select {
-	case <-ctx.Done():
-		return false
-	case <-changed:
-	}
-	if ctx.Err() != nil {
-		return false
-	}
-	_, err := b.auth.Reload(ctx)
-	return err == nil && b.auth.SignedIn()
-}
-
 func (b *Bot) connect(ctx context.Context) error {
-	token, err := b.auth.AccessToken(ctx)
-	if err != nil {
+	b.transactionsReady.Store(false)
+	if err := b.service.EnsureBotRegistered(ctx); err != nil {
 		return err
 	}
-	cli, err := mautrix.NewClient(b.cfg.Matrix.HomeserverURL, id.UserID(b.cfg.Matrix.UserID), token)
-	if err != nil {
-		return fmt.Errorf("create matrix client: %w", err)
-	}
-	cli.Client = matrixauth.NewHTTPClient(cli.Client, b.auth)
-	cli.Log = b.log
+	cli := b.service.NewClient(b.cfg.Matrix.SyncTimeout)
 	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
-	if b.cfg.Matrix.SyncTimeout > 0 {
-		cli.Client.Timeout = b.cfg.Matrix.SyncTimeout
+	if err := b.initCrypto(ctx, cli); err != nil {
+		return err
 	}
 	if err := b.authenticate(ctx, cli); err != nil {
-		return err
-	}
-	if err := b.initCrypto(ctx, cli); err != nil {
 		return err
 	}
 
@@ -455,6 +414,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	// Invite room state arrives as separate state events; move it onto the
 	// invite event so the policy can see the create/join-rules/name events.
 	syncer.OnSync(cli.MoveInviteState)
+	syncer.OnEvent(cli.StateStoreSyncHandler)
 	syncer.OnEvent(b.handleEvent)
 	syncer.OnSync(func(ctx context.Context, resp *mautrix.RespSync, since string) bool {
 		b.lastSyncAt.Store(time.Now().UnixMilli())
@@ -462,6 +422,8 @@ func (b *Bot) connect(ctx context.Context) error {
 	})
 
 	b.setClient(cli)
+	b.service.SetConnected(true)
+	b.connErr.Store("")
 	if err := b.applyProfile(ctx); err != nil {
 		b.log.Warn().Err(err).Msg("failed to apply profile at startup")
 	}
@@ -478,32 +440,37 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.loadRoomCache(ctx)
 	b.reconcileJoinedRooms(ctx)
 
-	b.wg.Add(3)
-	go func() {
-		defer b.wg.Done()
-		b.outbox.Run(ctx)
-	}()
-	go func() {
-		defer b.wg.Done()
-		b.joins.Run(ctx)
-	}()
-	go func() {
-		defer b.wg.Done()
-		b.flushMembers(ctx)
-	}()
-	b.resumePendingJoins(ctx)
-
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		b.runSync(ctx, cli)
-	}()
+	b.workers.Do(func() {
+		b.wg.Add(3)
+		go func() {
+			defer b.wg.Done()
+			b.outbox.Run(ctx)
+		}()
+		go func() {
+			defer b.wg.Done()
+			b.joins.Run(ctx)
+		}()
+		go func() {
+			defer b.wg.Done()
+			b.flushMembers(ctx)
+		}()
+		b.resumePendingJoins(ctx)
+	})
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).
 		Str("device_id", string(cli.DeviceID)).
 		Bool("e2ee", b.crypto != nil).
+		Str("event_mode", b.cfg.Matrix.AppserviceEventMode).
 		Msg("matrix client started")
-	return nil
+	if b.cfg.Matrix.UsesTransactions() {
+		if err := b.catchUpSync(ctx, cli); err != nil {
+			return err
+		}
+		b.transactionsReady.Store(true)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return b.runSync(ctx, cli)
 }
 
 // Stop shuts the bot down gracefully: presence offline first so the homeserver
@@ -521,6 +488,11 @@ func (b *Bot) Stop() {
 		b.cancel()
 	}
 	b.wg.Wait()
+	// Stop accepting/processing transaction pushes before closing the shared
+	// database handle that transaction handlers may still be using.
+	if b.service != nil {
+		b.service.Stop()
+	}
 	if b.crypto != nil {
 		if err := b.crypto.Close(); err != nil {
 			b.log.Warn().Err(err).Msg("closing crypto helper")
@@ -535,68 +507,61 @@ func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
 		return fmt.Errorf("whoami failed: %w", err)
 	}
 	if who.UserID != cli.UserID {
-		return fmt.Errorf("token belongs to %s but MATRIX_USER_ID is %s", who.UserID, cli.UserID)
+		return fmt.Errorf("appservice token belongs to %s but configured bot is %s", who.UserID, cli.UserID)
 	}
-	if who.DeviceID == "" {
-		return errors.New("homeserver returned an empty device ID; a dedicated device is required for E2EE")
+	if b.cfg.Matrix.E2EE {
+		if who.DeviceID == "" {
+			return errors.New("homeserver returned an empty device ID; a dedicated device is required for E2EE")
+		}
+		expected := id.DeviceID(b.cfg.Matrix.DeviceID)
+		if who.DeviceID != expected {
+			return fmt.Errorf("appservice device login returned device %q instead of configured MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, expected)
+		}
+		cli.DeviceID = who.DeviceID
 	}
-	if cli.DeviceID != "" && who.DeviceID != cli.DeviceID {
-		return fmt.Errorf("token device ID %q does not match MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, cli.DeviceID)
-	}
-	cli.DeviceID = who.DeviceID
 	return nil
 }
 
-func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
+// recoverAuth re-establishes the bot's device-scoped appservice session when
+// the homeserver rejects its token. It uses the static as_token and the same
+// device ID, so E2EE state is preserved without operator action.
+func (b *Bot) recoverAuth(ctx context.Context, cli *mautrix.Client) error {
+	b.authMu.Lock()
+	defer b.authMu.Unlock()
+	if !b.cfg.Matrix.E2EE {
+		return errors.New("appservice as_token was rejected; update the registration and restart")
+	}
+	if err := b.service.ReloginDevice(ctx, cli, id.DeviceID(b.cfg.Matrix.DeviceID), b.cfg.Matrix.DeviceName); err != nil {
+		return err
+	}
+	return b.authenticate(ctx, cli)
+}
+
+func isAuthError(err error) bool {
+	return errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken)
+}
+
+func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 	// This is a deliberate replacement for mautrix's SyncWithContext, which
 	// saves the next_batch token *before* dispatching events. Saving after a
 	// successful pass makes the inbox ledger at-least-once: a crash replays the
 	// batch and event_id de-duplication prevents double execution.
-	var (
-		filterID string
-		err      error
-	)
-	for {
-		filterID, err = cli.Store.LoadFilterID(ctx, cli.UserID)
-		if err == nil && filterID == "" {
-			var resFilter *mautrix.RespCreateFilter
-			resFilter, err = cli.CreateFilter(ctx, cli.Syncer.GetFilterJSON(cli.UserID))
-			if err == nil {
-				filterID = resFilter.FilterID
-				err = cli.Store.SaveFilterID(ctx, cli.UserID, filterID)
-			}
-		}
-		if err == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		b.log.Warn().Err(err).Msg("cannot prepare sync filter; retrying")
-		if matrixauth.AuthRequired(err) {
-			if !b.waitForSession(ctx) {
-				return
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
+	filterID, err := b.prepareSyncFilter(ctx, cli)
+	if err != nil {
+		return err
 	}
 
 	since, err := cli.Store.LoadNextBatch(ctx, cli.UserID)
 	if err != nil {
 		b.log.Error().Err(err).Msg("cannot load sync token")
-		return
+		return err
 	}
 
 	backoff := time.Second
 	failures := 0
 	for {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		timeout := 30000
 		if since == "" || failures > 0 {
@@ -604,14 +569,14 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 		}
 		resp, err := cli.SyncRequest(ctx, timeout, since, filterID, false, cli.SyncPresence)
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		if err != nil {
 			failures++
-			if matrixauth.AuthRequired(err) {
-				b.log.Error().Err(err).Msg("Matrix sign-in is required; waiting for a new login")
-				if !b.waitForSession(ctx) {
-					return
+			if isAuthError(err) {
+				b.log.Warn().Err(err).Msg("appservice authentication rejected; re-authenticating device")
+				if rerr := b.recoverAuth(ctx, cli); rerr != nil {
+					return fmt.Errorf("sync authentication: %w", rerr)
 				}
 				b.syncErr.Store("")
 				failures = 0
@@ -621,7 +586,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 			wait, fatal := b.failedSyncWait(cli, resp, err)
 			if fatal != nil {
 				b.log.Error().Err(fatal).Msg("fatal sync error")
-				return
+				return fatal
 			}
 			if wait <= 0 {
 				wait = backoff
@@ -630,7 +595,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 			b.log.Warn().Err(err).Dur("retry_in", wait+jitter).Msg("sync failed")
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			case <-time.After(wait + jitter):
 			}
 			if backoff < 2*time.Minute {
@@ -651,7 +616,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 				b.log.Error().Err(perr).Int("attempt", attempt+1).Msg("sync processing failed; retrying batch")
 				select {
 				case <-ctx.Done():
-					return
+					return ctx.Err()
 				case <-time.After(time.Duration(attempt+1) * 2 * time.Second):
 				}
 				continue
@@ -667,7 +632,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) {
 			b.log.Error().Err(err).Msg("cannot persist sync token; will retry the same batch")
 			select {
 			case <-ctx.Done():
-				return
+				return ctx.Err()
 			case <-time.After(2 * time.Second):
 			}
 			continue

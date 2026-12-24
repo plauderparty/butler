@@ -36,16 +36,22 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		t.Fatalf("client: %v", err)
 	}
 	b := &Bot{
-		cfg:      config.Defaults(),
-		app:      app,
-		log:      zerolog.Nop(),
-		cli:      cli,
-		settings: pb.DefaultSettings(config.Defaults()),
-		rooms:    map[id.RoomID]*RoomInfo{},
-		members:  map[id.RoomID]map[id.UserID]MemberState{},
-		spaces:   map[id.RoomID][]id.RoomID{},
-		roomIDs:  map[id.RoomID]string{},
-		memberCh: make(chan MemberUpdate, 8),
+		cfg:            config.Defaults(),
+		app:            app,
+		log:            zerolog.Nop(),
+		cli:            cli,
+		settings:       pb.DefaultSettings(config.Defaults()),
+		rooms:          map[id.RoomID]*RoomInfo{},
+		members:        map[id.RoomID]map[id.UserID]MemberState{},
+		spaces:         map[id.RoomID][]id.RoomID{},
+		roomIDs:        map[id.RoomID]string{},
+		counted:        map[id.RoomID]struct{}{},
+		lastCountWrite: map[id.RoomID]time.Time{},
+		rejoinAt:       map[id.RoomID]time.Time{},
+		intentionalAt:  map[id.RoomID]time.Time{},
+		walking:        map[id.RoomID]struct{}{},
+		userSeen:       map[string]string{},
+		memberCh:       make(chan MemberUpdate, 8),
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
@@ -180,13 +186,13 @@ func TestInboxLedgerIsIdempotent(t *testing.T) {
 	}
 	evt.Type.Class = event.MessageEventType
 
-	_, fresh, err := b.claimEvent(evt)
+	_, fresh, err := b.claimEvent(context.Background(), evt)
 	if err != nil || !fresh {
 		t.Fatalf("first claim: fresh=%v err=%v", fresh, err)
 	}
 	b.finishEvent(mustRecord(t, b, evt), "done", "")
 
-	_, fresh, err = b.claimEvent(evt)
+	_, fresh, err = b.claimEvent(context.Background(), evt)
 	if err != nil {
 		t.Fatalf("second claim: %v", err)
 	}

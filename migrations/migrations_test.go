@@ -27,7 +27,6 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 		pb.CollectionInvites,
 		pb.CollectionInbox,
 		pb.CollectionCryptoStatus,
-		pb.CollectionMatrixAuth,
 		pb.CollectionGroups,
 		pb.CollectionGroupMembers,
 		pb.CollectionGrants,
@@ -51,11 +50,14 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settings singleton missing: %v", err)
 	}
-	if settings.GetString(pb.FieldInviteSpaceMode) != "manual" {
+	if settings.GetString(pb.FieldInviteSpaceMode) != "admin" {
 		t.Errorf("seeded space mode = %q", settings.GetString(pb.FieldInviteSpaceMode))
 	}
-	if settings.GetString(pb.FieldInviteRoomMode) != "allowlist" {
+	if settings.GetString(pb.FieldInviteRoomMode) != "admin" {
 		t.Errorf("seeded room mode = %q", settings.GetString(pb.FieldInviteRoomMode))
+	}
+	if settings.GetString(pb.FieldInviteDMMode) != "allowlist" {
+		t.Errorf("seeded DM mode = %q", settings.GetString(pb.FieldInviteDMMode))
 	}
 
 	groups, err := app.FindAllRecords(pb.CollectionGroups)
@@ -76,6 +78,9 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 
 	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err != nil {
 		t.Errorf("crypto status singleton missing: %v", err)
+	}
+	if _, err := app.FindCollectionByNameOrId(pb.CollectionMatrixAuth); err == nil {
+		t.Error("legacy matrix_auth collection should be removed")
 	}
 }
 
@@ -129,6 +134,9 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		}
 		if err := upMatrixAuth(app); err != nil {
 			t.Fatalf("upMatrixAuth pass %d: %v", i+1, err)
+		}
+		if err := upAppserviceSchema(app); err != nil {
+			t.Fatalf("upAppserviceSchema pass %d: %v", i+1, err)
 		}
 	}
 

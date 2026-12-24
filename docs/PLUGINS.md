@@ -98,8 +98,10 @@ permission checks.
 
 ## Invite claims
 
-An invite is auto-joinable only when a plugin or the core public directory
-claims it. `ClaimInvite` checks enabled plugins in order:
+In the non-`admin` invite modes, an invite is auto-joinable only when a plugin
+or the core public directory claims it. (`admin` mode accepts verified room
+admins directly and does not require a claim.) `ClaimInvite` checks enabled
+plugins in order:
 
 - `InviteKinds` contains the room kind.
 - `InvitePublicOnly` is satisfied.

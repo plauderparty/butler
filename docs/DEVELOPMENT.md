@@ -20,7 +20,7 @@ in the gitignored `.cache/`.
 | `make deps-check` | Read-only update report |
 | `make deps-update` | Ordered update and verification |
 | `make dev` | Production-like stack with live reload and unified logs |
-| `make login`, `make up`, `make logs`, `make shell` | Runtime (`login` publishes a loopback callback) |
+| `make registration`, `make up`, `make logs`, `make shell` | Runtime (`registration` generates/updates appservice YAML) |
 | `make backup`, `make restore` | Data |
 | `make ui-css` | Rebuild the minified public website CSS |
 | `make version-bump`, `make release-check` | Release |
@@ -63,12 +63,12 @@ lines are shown before following (default 100).
 ## Layout
 
 ```
-main.go                     CLI wiring (serve, login, version, migrate, superuser)
+main.go                     CLI wiring (serve, appservice registration, version, migrate, superuser)
 cmd/devserve                Development build/watch supervisor (not in production)
 internal/app                PocketBase + bot + tools + jobs lifecycle
 internal/config             environment parsing and validation
 internal/matrix             client, E2EE, sync, state, invites, spaces, outbox
-internal/matrixauth         encrypted login storage, OIDC/SSO flows, token refresh
+internal/appservice          appservice registration, socket/HTTP endpoint, bot client
 internal/events             bounded internal event bus
 internal/plugin             plugin contract, host and registry
 internal/plugins            compile-time plugin list
@@ -152,9 +152,9 @@ Rules:
   cron calculation.
 - Migration tests bootstrap PocketBase with `pb_data` in a temp directory and
   run `RunAllMigrations`.
-- Matrix behaviour is best tested against a real homeserver (Synapse) because
-  E2EE and `/sync` semantics are hard to fake. Use a dedicated account and
-  device; never reuse production keys.
+- Matrix behaviour is best tested against a real homeserver (Tuwunel/Synapse)
+  because E2EE and `/sync`/appservice semantics are hard to fake. Use a
+  dedicated appservice registration and device; never reuse production keys.
 
 ## Dependency updates
 

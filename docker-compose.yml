@@ -22,8 +22,11 @@ services:
       PB_DATA_DIR: /pb_data
       PB_HTTP_ADDR: 0.0.0.0:8090
       TZ: ${TZ:-UTC}
+      MATRIX_APPSERVICE_REGISTRATION: ${MATRIX_APPSERVICE_REGISTRATION:-/appservice/registration.yaml}
+      MATRIX_APPSERVICE_LISTEN: ${MATRIX_APPSERVICE_LISTEN:-unix:///appservice/butler.sock}
     volumes:
       - ./data:/pb_data
+      - ./appservice:/appservice
     ports:
       - "${BUTLER_BIND_ADDR:-127.0.0.1}:${BUTLER_PORT:-8090}:8090"
     read_only: true

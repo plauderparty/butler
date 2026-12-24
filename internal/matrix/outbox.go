@@ -18,7 +18,6 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 )
 
@@ -180,14 +179,21 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 }
 
 func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
-	if matrixauth.Deferred(err) {
-		// Re-authentication can take as long as the operator needs. Do not consume
-		// delivery attempts or dead-letter messages while the session is parked.
+	if isAuthError(err) {
+		// Appservice re-authentication is automatic. Do not consume delivery
+		// attempts or dead-letter messages while the token is being replaced.
+		if cli := o.bot.Client(); cli != nil && o.bot.cfg.Matrix.E2EE {
+			go func() {
+				if rerr := o.bot.recoverAuth(context.Background(), cli); rerr != nil {
+					o.log.Warn().Err(rerr).Msg("appservice re-authentication failed")
+				}
+			}()
+		}
 		rec.Set(pb.FieldStatus, pb.OutboxFailed)
-		rec.Set(pb.FieldLastError, "Matrix sign-in required: "+err.Error())
+		rec.Set(pb.FieldLastError, "Matrix appservice authentication rejected: "+err.Error())
 		rec.Set(pb.FieldNextAttemptAt, time.Now().UTC().Add(5*time.Second))
 		if serr := o.bot.app.Save(rec); serr != nil {
-			o.log.Warn().Err(serr).Msg("failed to park outbox row during re-authentication")
+			o.log.Warn().Err(serr).Msg("failed to park outbox row during appservice re-authentication")
 		}
 		return
 	}

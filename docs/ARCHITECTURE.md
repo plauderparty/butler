@@ -4,8 +4,8 @@
 
 | Decision | Reason |
 |---|---|
-| Normal Matrix client (`/sync`) | No homeserver admin access is required, no public endpoint, no appservice registration. |
-| No double puppeting | Not needed for a butler; removing it removes per-user token storage and per-puppet crypto. |
+| Appservice bot, no puppets | Replaces interactive account login with a homeserver-approved appservice registration and static tokens. The bot is an appservice-managed virtual user: no password, OAuth/SSO account, or refresh token. No double puppeting or ghost users. |
+| Unix socket or plain HTTP endpoint | The homeserver pushes appservice transactions to Butler. Butler does not terminate TLS; use a shared Unix socket or a private container network. Requires homeserver admin access. |
 | One homeserver per installation | The bot has one identity and one set of policies. |
 | One PocketBase database | PocketBase's `VACUUM INTO` backup then covers configuration *and* E2EE state. |
 | `goolm` + `modernc.org/sqlite` | Pure-Go crypto and SQLite; `CGO_ENABLED=0` and trivial multi-arch builds. |
@@ -13,21 +13,47 @@
 
 ## Authentication
 
-`make login` uses the homeserver's native OAuth/OIDC metadata, Matrix SSO or
-password flow. The verified access and refresh tokens are sealed and stored
-with the rest of the bot state in `data.db`; passwords are never stored. A
-single `internal/matrixauth.Manager` serves every Matrix request, refreshes
-tokens before expiry, retries a rejected request once and serializes rotating
-refresh-token writes with a revision compare-and-swap. The HTTP service can
-start without a session and adopts a login written by the CLI without a
-restart. The stored homeserver, MXID and device ID are immutable so renewals
-and re-authentication never detach the E2EE device.
+Butler runs as a Matrix application service using `mautrix/appservice`, not a
+puppeting bridge. The homeserver loads an appservice registration YAML that
+declares an ID, `as_token`, `hs_token`, `sender_localpart` and an exclusive user
+namespace. The bot MXID defaults to `@<MATRIX_BOT_LOCALPART>:<MATRIX_SERVER_NAME>`
+(`@butler:<server>` by default) and can be overridden with `MATRIX_USER_ID`
+only when it matches the registration.
+
+`internal/appservice` loads and validates the registration, listens on
+`MATRIX_APPSERVICE_LISTEN` (a Unix socket or plain HTTP; never TLS inside
+Butler), and authenticates homeserver pushes with `hs_token`. Tuwunel creates
+the `sender_localpart` account itself; Butler also verifies registration with
+`m.login.application_service` and tolerates an existing account. There is no
+interactive login, password, OAuth/SSO flow, refresh token or credential store.
+`butler appservice registration` generates/updates the YAML with owner-only
+permissions while preserving tokens.
+
+Two event transports are supported (`MATRIX_APPSERVICE_EVENT_MODE`):
+
+- `sync` (default) keeps `/sync` as the authoritative event source. The
+  transaction endpoint validates and acknowledges homeserver pushes without
+  dispatching them a second time.
+- `transactions` processes live room and to-device events synchronously from
+  authenticated appservice transactions (no long-poll loop). A single catch-up
+  `/sync` on connect hydrates state and replays missed events; the shared
+  inbox ledger preserves idempotency and newly joined rooms fetch their state
+  explicitly. E2EE transaction mode requires MSC3202/MSC4203 registration flags
+  (`receive_ephemeral`, `org.matrix.msc3202`) and homeserver support.
+
+State, sync tokens and E2EE keys live in the shared `data.db`.
+When E2EE is enabled, Butler logs in as its appservice device with
+`m.login.application_service` using the immutable `MATRIX_DEVICE_ID`; a
+rejected device token is replaced automatically with the static `as_token`.
+Encrypted rooms are never sent plaintext.
 
 ## Process layout
 
 Everything runs in one process:
 
 - PocketBase serves the dashboard, REST API, cron and backup endpoints.
+- The appservice HTTP server (Unix socket or plain HTTP) receives homeserver
+  transactions and health probes.
 - The compiled-in plugin host and the public website run in the same process.
 - A second `*sql.DB` connection opens the **same** `pb_data/data.db` for
   mautrix. It uses the same `modernc.org/sqlite` driver and pragmas
@@ -45,6 +71,9 @@ the binary builds without CGO and never uses the mattn driver.
 ## Event flow
 
 ```
+homeserver appservice push ──► HTTP endpoint (hs_token auth)
+   ├─ sync mode: ACK only; /sync remains authoritative
+   └─ transactions mode: crypto bookkeeping + bot handler before ACK
 /sync ──► DefaultSyncer ──► cryptohelper (to-device, device lists, OTK)
                 │                     │
                 │                     └── decrypts m.room.encrypted and
@@ -140,12 +169,15 @@ the stripped state.
 |---|---|
 | `auto_accept` | Join through the queue |
 | `allowlist` | Join if inviter/alias/room matches `auto_join_allowlist`, otherwise reject |
+| `admin` | Accept only if the inviter is a verified room/space admin; reject known non-admins; unknown stripped authority goes to manual approval. No plugin claim or allowlist entry is required. This is the default for room, space and call invites. |
 | `manual` | Record `pending`, alert the admin room, wait for approval |
 | `deny` | Reject |
 
 The allow and deny lists accept exact values and glob patterns over the
 inviter MXID, `*:server`, room alias and room ID. The deny list always wins.
-DM policy `deny` overrides the DM mode.
+DM policy `deny` overrides the DM mode; DMs have no room-admin role, so the
+default DM mode remains `allowlist` and is never auto-accepted by the `admin`
+policy.
 
 Approval happens in three equivalent ways: `!invite accept|deny`, the
 dashboard (change `status` to `accepted`, `denied` or `blocked`), or
@@ -196,14 +228,14 @@ tables because they live in `data.db`.
 - `make backup` is an offline alternative: stop the container, tar `./data`,
   start it again. Both are consistent; the offline one is easier to verify.
 
-The backup contains the Olm account, Megolm sessions and the encrypted Matrix login. Treat it as a secret.
+The backup contains the Olm account, Megolm sessions and the appservice E2EE device keys. Treat it as a secret. The registration file with `as_token`/`hs_token` is separate; protect it like a root credential.
 
 ## Failure handling
 
 | Failure | Behaviour |
 |---|---|
 | Network / homeserver down | `/sync` retries with exponential backoff and jitter; outbox keeps rows. |
-| Access token rejected | The shared auth manager refreshes once and persists any rotated refresh token before retrying. A rejected refresh grant marks sign-in required, keeps the bot process alive and waits for a new `make login`. |
+| Appservice token rejected | The static `as_token` is loaded from the registration. If the device-scoped access token is rejected, Butler automatically re-runs `m.login.application_service` for the same device; if `as_token`/registration is wrong, the connection retries with backoff and health reports the error. |
 | Crash mid-batch | The sync token is saved after a successful batch, so events are re-delivered; the inbox ledger makes them idempotent. |
 | Rate limiting | Join queue spaces out joins; 429s reschedule using the server's delay. |
 | Room upgraded | Tombstone triggers a join of the replacement room when enabled. |

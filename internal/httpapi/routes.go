@@ -12,9 +12,9 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/directory"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/matrixauth"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/perms"
 	"github.com/plauderparty/butler/internal/plugin"
@@ -43,7 +43,7 @@ type healthResponse struct {
 	Rooms         int               `json:"rooms"`
 	OutboxPending int64             `json:"outbox_pending"`
 	AuthError     string            `json:"auth_error,omitempty"`
-	Auth          matrixauth.Status `json:"auth"`
+	Appservice    appservice.Status `json:"appservice"`
 }
 
 // Register adds the routes to the PocketBase router.
@@ -180,15 +180,16 @@ func buildHealth(deps Deps) healthResponse {
 		age = int64(time.Since(last).Seconds())
 	}
 	stalled := false
-	if last.IsZero() {
-		stalled = time.Since(deps.Bot.StartedAt()) > 2*time.Minute
-	} else {
-		stalled = time.Since(last) > 5*time.Minute
+	if !deps.Bot.UsesTransactions() {
+		if last.IsZero() {
+			stalled = time.Since(deps.Bot.StartedAt()) > 2*time.Minute
+		} else {
+			stalled = time.Since(last) > 5*time.Minute
+		}
 	}
-	authStatus := deps.Bot.Auth().Status()
+	asStatus := deps.Bot.AppserviceStatus()
 	authErr := deps.Bot.AuthError()
-	authOK := authStatus.State == matrixauth.StateReady || authStatus.State == matrixauth.StateRefreshing
-	ok := authStatus.SignedIn && authOK && authErr == "" && !stalled
+	ok := asStatus.RegistrationLoaded && asStatus.ListenerReady && asStatus.Connected && authErr == "" && !stalled
 	return healthResponse{
 		OK:            ok,
 		Version:       deps.Version,
@@ -201,7 +202,7 @@ func buildHealth(deps Deps) healthResponse {
 		Rooms:         deps.Bot.RoomCount(),
 		OutboxPending: deps.Bot.OutboxPending(),
 		AuthError:     authErr,
-		Auth:          authStatus,
+		Appservice:    asStatus,
 	}
 }
 

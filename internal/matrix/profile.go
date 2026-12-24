@@ -32,8 +32,10 @@ func (b *Bot) applyProfile(ctx context.Context) error {
 		}
 	}
 
-	if err := b.cli.SetDeviceInfo(ctx, b.cli.DeviceID, &mautrix.ReqDeviceInfo{DisplayName: b.cfg.Matrix.DeviceName}); err != nil {
-		b.log.Warn().Err(err).Msg("failed to set device display name")
+	if b.cli.DeviceID != "" {
+		if err := b.cli.SetDeviceInfo(ctx, b.cli.DeviceID, &mautrix.ReqDeviceInfo{DisplayName: b.cfg.Matrix.DeviceName}); err != nil {
+			b.log.Warn().Err(err).Msg("failed to set device display name")
+		}
 	}
 
 	if name := b.cfg.Matrix.DisplayName; name != "" {

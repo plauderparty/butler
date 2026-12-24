@@ -100,8 +100,12 @@ target. In particular:
 - A room admin in room A cannot affect room B even if the grant is global.
 
 Invite handling adds a second gate: the inviter must be a room/space admin
-(unless the owner did it), and an enabled plugin or the core public directory
-must claim the invite. Unknown stripped power levels are manual, not trusted.
+(unless the owner did it). Under the default `admin` invite mode a verified
+room/space admin is sufficient and no plugin/core claim is required; known
+non-admins are rejected and unknown stripped power levels are manual, never
+trusted. In the other modes (`auto_accept`, `allowlist`, `manual`, `deny`) an
+enabled plugin or the core public directory must still claim the invite for
+auto-join. DMs have no room-admin role and remain governed by the DM policy.
 After any invite-driven join, the bot re-checks the inviter's real power level
 in the joined room and leaves (marking the invite blocked) if verification
 fails.

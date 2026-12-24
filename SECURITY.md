@@ -10,16 +10,21 @@ vulnerability.
 
 The bot holds:
 
-- Access and refresh tokens for its own Matrix device, encrypted at rest.
-- The Olm/Megolm private keys for that device.
+- The appservice registration shared secrets (`as_token`, `hs_token`). The
+  `as_token` can impersonate the bot MXID in its namespace; the `hs_token`
+  authenticates homeserver pushes to Butler.
+- A device-scoped Matrix access token derived through
+  `m.login.application_service` and the Olm/Megolm private keys for that
+  device. E2EE key material is stored in `data.db`.
 - PocketBase superuser-adjacent configuration (groups, grants, tools).
 
-The Matrix session payload is sealed with a key derived from
-`MATRIX_CRYPTO_PICKLE_KEY`. Anyone with both the database/backup and that key
-can read encrypted history the bot has seen and impersonate the bot until the
-device is logged out. Treat `data.db`, `MATRIX_CRYPTO_PICKLE_KEY` and backups
-as top-tier secrets, and keep the key separate from backups. The interactive
-password is never stored.
+Anyone with the registration file and access to the homeserver can impersonate
+the bot; treat the registration as a root-level secret. The E2EE store is
+protected by a key derived from `MATRIX_CRYPTO_PICKLE_KEY`; anyone with both
+`data.db` and that key can read encrypted history the bot has seen. Treat
+`data.db`, `MATRIX_CRYPTO_PICKLE_KEY`, the registration file and backups as
+top-tier secrets, and keep the key separate from backups. No interactive
+password or refresh token is stored.
 
 ## Hardening checklist
 
@@ -31,8 +36,12 @@ password is never stored.
 - Store `.env` with mode `0600`, owned by the deploy user.
 - Encrypt backups at rest and restrict access.
 - Run one replica against one data volume.
-- Revoke the session and run `make login` if credentials may have leaked. Do not
-  delete or replace the device; that loses access to encrypted history.
+- Rotate the registration tokens (`butler appservice registration` preserves
+  them, so edit/regenerate both tokens and update the homeserver) if the
+  registration may have leaked. Protect the Unix socket/plain-HTTP endpoint
+  with filesystem permissions or a private network; do not expose it publicly
+  without a TLS-terminating proxy. Do not delete or replace the device; that
+  loses access to encrypted history.
 
 ## E2EE
 
@@ -70,8 +79,10 @@ adding an out-of-process sandbox.
 - Admin commands additionally verify live Matrix power levels before acting.
 - Target-changing commands verify power in the target room/space, not just the
   invocation room.
-- Invites require an admin inviter and a plugin/core claim; unknown authority is
-  manual. Remote invites are disabled by default.
+- Room/space/call invites default to `admin` mode: verified room admins are
+  accepted, known non-admins rejected and unknown authority is manual. Other
+  modes retain allowlist/plugin-claim checks. DMs are never auto-accepted by
+  the admin policy. Remote invites are disabled by default.
 - The public website is fail-closed and never lists unverified rooms.
 
 ## Dependencies
