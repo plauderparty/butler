@@ -206,7 +206,7 @@ type spaceTool struct{ baseTool }
 
 func newSpaceTool() *spaceTool {
 	return &spaceTool{baseTool{meta: newMeta("space", "Spaces", "List, synchronise or inspect spaces.", "admin",
-		Command{Name: "space", Usage: "!space list | !space sync <space> | !space children <space>", Description: "Manage space membership"})}}
+		Command{Name: "space", Usage: "!space list | !space sync <space> | !space children <space> | !space autojoin on|off|status <space>", Description: "Manage space membership and enrollment"})}}
 }
 
 func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, error) {
@@ -243,6 +243,48 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 	}
 
 	action := strings.ToLower(inv.Args[0])
+	if action == "autojoin" {
+		if len(inv.Args) < 3 {
+			return nil, UsageError("usage: !space autojoin on|off|status|scan <space-id>")
+		}
+		spaceID := id.RoomID(inv.Args[2])
+		if !strings.HasPrefix(string(spaceID), "!") {
+			return nil, UsageError("space must be a room ID starting with '!'")
+		}
+		info, err := targetSpaceAdmin(inv, spaceID)
+		if err != nil {
+			return nil, err
+		}
+		// Enrollment is a target-space membership action. Butler's global
+		// owner role does not replace administrator power in this Space.
+		if info.ActorPowerLevel(inv.Actor) < inv.Bot.Settings().AdminPowerLevel {
+			return nil, UsageError("you need space admin power in %s for this action", spaceID)
+		}
+		switch strings.ToLower(inv.Args[1]) {
+		case "on":
+			if err := inv.Bot.EnableSpaceEnrollment(ctx, spaceID, true, inv.Actor); err != nil {
+				return nil, err
+			}
+			return &Result{Text: fmt.Sprintf("Space enrollment enabled for %s. Existing members and rooms will be reconciled.", spaceID)}, nil
+		case "off":
+			if err := inv.Bot.EnableSpaceEnrollment(ctx, spaceID, false, inv.Actor); err != nil {
+				return nil, err
+			}
+			return &Result{Text: fmt.Sprintf("Space enrollment disabled for %s. Existing room memberships are unchanged.", spaceID)}, nil
+		case "scan":
+			inv.Bot.WakeSpaceEnrollment()
+			return &Result{Text: fmt.Sprintf("Space enrollment reconciliation queued for %s.", spaceID)}, nil
+		case "status":
+			status := inv.Bot.SpaceEnrollmentStatus(spaceID)
+			return &Result{Text: fmt.Sprintf(
+				"Space enrollment for %s\nActive: %v\nChanged by: %v\nChanged at: %v\nLast scan: %v\nAdmin join API: %v (%v)\nTargets: %v\nJoins: %v",
+				spaceID, status.Active, status.ChangedBy, status.ChangedAt, status.LastScanAt,
+				status.AdminCapable, status.AdminError, status.Targets, status.Joins,
+			)}, nil
+		default:
+			return nil, UsageError("unknown autojoin action %q", inv.Args[1])
+		}
+	}
 	if len(inv.Args) < 2 {
 		return nil, UsageError("usage: !space %s <space-id>", action)
 	}
@@ -261,6 +303,7 @@ func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, erro
 			return nil, UsageError("the bot is not joined to %s", spaceID)
 		}
 		inv.Bot.StartSpaceWalk(spaceID)
+		inv.Bot.WakeSpaceEnrollment()
 		return &Result{Text: fmt.Sprintf("Space %s synchronisation started. Children are joined through the queue; progress is persisted.", spaceID)}, nil
 	case "children":
 		records, err := inv.Bot.App().FindRecordsByFilter(pb.CollectionSpaceChildren,

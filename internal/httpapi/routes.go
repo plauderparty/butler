@@ -133,6 +133,22 @@ func Register(e *core.ServeEvent, deps Deps) {
 		return re.JSON(http.StatusOK, decision)
 	}).Bind(apis.RequireSuperuserAuth())
 
+	router.GET("/api/butler/spaces/enrollment", func(re *core.RequestEvent) error {
+		spaceID := id.RoomID(re.Request.URL.Query().Get("space_id"))
+		if spaceID != "" {
+			return re.JSON(http.StatusOK, deps.Bot.SpaceEnrollmentStatus(spaceID))
+		}
+		records, err := re.App.FindRecordsByFilter(pb.CollectionEnrollments, "", "space_id", 200, 0)
+		if err != nil {
+			return apis.NewBadRequestError("failed to load space enrollments", err)
+		}
+		out := make([]matrix.EnrollmentStatus, 0, len(records))
+		for _, rec := range records {
+			out = append(out, deps.Bot.SpaceEnrollmentStatus(id.RoomID(rec.GetString(pb.FieldSpaceID))))
+		}
+		return re.JSON(http.StatusOK, map[string]any{"enrollments": out})
+	}).Bind(apis.RequireSuperuserAuth())
+
 	router.GET("/api/butler/invites", func(re *core.RequestEvent) error {
 		records, err := re.App.FindRecordsByFilter(pb.CollectionInvites,
 			"", "-created", 100, 0)
