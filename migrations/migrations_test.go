@@ -82,9 +82,6 @@ func TestMigrationsCreateSchemaAndSeeds(t *testing.T) {
 	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err != nil {
 		t.Errorf("crypto status singleton missing: %v", err)
 	}
-	if _, err := app.FindCollectionByNameOrId("matrix_auth"); err == nil {
-		t.Error("legacy matrix_auth collection should be removed")
-	}
 }
 
 func TestMigrationsAreSuperuserOnly(t *testing.T) {

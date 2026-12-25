@@ -15,7 +15,6 @@ func init() {
 
 func upInviteSecurity(app core.App) error {
 	settingsFields := []core.Field{
-		boolean(pb.FieldRequireAdminInvites),
 		boolean(pb.FieldAllowRemoteInvites),
 		integer(pb.FieldMaxPendingInvites),
 		integer(pb.FieldCommandUserPerMinute),
@@ -52,7 +51,6 @@ func upInviteSecurity(app core.App) error {
 	// migration has ever run.
 	if rec, err := app.FindRecordById(pb.CollectionSettings, pb.SettingsRecordID); err == nil {
 		if rec.GetInt(pb.FieldMaxPendingInvites) == 0 {
-			rec.Set(pb.FieldRequireAdminInvites, true)
 			rec.Set(pb.FieldAllowRemoteInvites, false)
 			rec.Set(pb.FieldMaxPendingInvites, 25)
 			rec.Set(pb.FieldCommandUserPerMinute, 30)
@@ -74,7 +72,6 @@ func upInviteSecurity(app core.App) error {
 
 func downInviteSecurity(app core.App) error {
 	for _, field := range []string{
-		pb.FieldRequireAdminInvites,
 		pb.FieldAllowRemoteInvites,
 		pb.FieldMaxPendingInvites,
 		pb.FieldCommandUserPerMinute,

@@ -79,7 +79,6 @@ const (
 	FieldModeratorPowerLevel = "moderator_power_level"
 	FieldAuditRedactArgs     = "audit_redact_args"
 
-	FieldRequireAdminInvites  = "require_admin_invites"
 	FieldAllowRemoteInvites   = "allow_remote_invites"
 	FieldMaxPendingInvites    = "max_pending_invites"
 	FieldCommandUserPerMinute = "command_user_per_minute"
@@ -178,9 +177,6 @@ const (
 	FieldChangedAt  = "changed_at"
 	FieldLastScanAt = "last_scan_at"
 )
-
-// space_enrollment_targets fields.
-const ()
 
 // directory_overrides fields.
 const (

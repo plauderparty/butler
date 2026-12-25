@@ -11,14 +11,12 @@ import (
 	"github.com/plauderparty/butler/internal/pb"
 )
 
-const legacyMatrixAuthCollection = "matrix_auth"
-
 func init() {
 	m.Register(upAppserviceSchema, downAppserviceSchema, "1795890008_appservice.go")
 }
 
-// upAppserviceSchema adds the room-admin invite mode to existing databases and
-// removes the legacy interactive login credential collection.
+// upAppserviceSchema adds the room-admin invite modes and transaction inbox
+// source to existing databases.
 func upAppserviceSchema(app core.App) error {
 	for _, field := range []string{
 		pb.FieldInviteSpaceMode,
@@ -30,10 +28,7 @@ func upAppserviceSchema(app core.App) error {
 			return err
 		}
 	}
-	if err := addSelectValue(app, pb.CollectionInbox, pb.FieldSource, "transaction"); err != nil {
-		return err
-	}
-	return dropCollection(app, legacyMatrixAuthCollection)
+	return addSelectValue(app, pb.CollectionInbox, pb.FieldSource, "transaction")
 }
 
 func downAppserviceSchema(app core.App) error {

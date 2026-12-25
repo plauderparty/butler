@@ -35,7 +35,6 @@ func upEnvSeed(app core.App) error {
 		seedCfg = loaded
 	}
 	defaults := pb.DefaultSettings(seedCfg)
-	rec.Set(pb.FieldRequireAdminInvites, defaults.RequireAdminInvites)
 	rec.Set(pb.FieldAllowRemoteInvites, defaults.AllowRemoteInvites)
 	rec.Set(pb.FieldMaxPendingInvites, defaults.MaxPendingInvites)
 	rec.Set(pb.FieldCommandUserPerMinute, defaults.CommandUserPerMinute)

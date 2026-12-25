@@ -6,6 +6,8 @@ package httpapi
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -138,10 +140,13 @@ func Register(e *core.ServeEvent, deps Deps) {
 		if spaceID != "" {
 			return re.JSON(http.StatusOK, deps.Bot.SpaceEnrollmentStatus(spaceID))
 		}
-		records, err := re.App.FindRecordsByFilter(pb.CollectionEnrollments, "", "space_id", 200, 0)
+		records, err := re.App.FindAllRecords(pb.CollectionEnrollments)
 		if err != nil {
 			return apis.NewBadRequestError("failed to load space enrollments", err)
 		}
+		slices.SortFunc(records, func(a, b *core.Record) int {
+			return strings.Compare(a.GetString(pb.FieldSpaceID), b.GetString(pb.FieldSpaceID))
+		})
 		out := make([]matrix.EnrollmentStatus, 0, len(records))
 		for _, rec := range records {
 			out = append(out, deps.Bot.SpaceEnrollmentStatus(id.RoomID(rec.GetString(pb.FieldSpaceID))))

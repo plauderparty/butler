@@ -206,7 +206,7 @@ type spaceTool struct{ baseTool }
 
 func newSpaceTool() *spaceTool {
 	return &spaceTool{baseTool{meta: newMeta("space", "Spaces", "List, synchronise or inspect spaces.", "admin",
-		Command{Name: "space", Usage: "!space list | !space sync <space> | !space children <space> | !space autojoin on|off|status <space>", Description: "Manage space membership and enrollment"})}}
+		Command{Name: "space", Usage: "!space list | !space sync <space> | !space children <space> | !space leave <space> | !space autojoin on|off|status|scan <space>", Description: "Manage space membership and enrollment"})}}
 }
 
 func (t *spaceTool) Execute(ctx context.Context, inv *Invocation) (*Result, error) {

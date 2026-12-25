@@ -136,7 +136,6 @@ type Matrix struct {
 type Bot struct {
 	CommandPrefixes      []string
 	OwnerMXIDs           []string
-	RequireAdminInvites  bool
 	AllowRemoteInvites   bool
 	MaxPendingInvites    int
 	CommandUserPerMinute int
@@ -206,7 +205,6 @@ func Defaults() *Config {
 		},
 		Bot: Bot{
 			CommandPrefixes:      []string{"!", "/"},
-			RequireAdminInvites:  true,
 			MaxPendingInvites:    25,
 			CommandUserPerMinute: 30,
 			CommandRoomPerMinute: 60,
@@ -277,7 +275,6 @@ func Load() (*Config, error) {
 		cfg.Bot.CommandPrefixes = prefixes
 	}
 	cfg.Bot.OwnerMXIDs = envList("OWNER_MXIDS")
-	cfg.Bot.RequireAdminInvites = envBool("MATRIX_REQUIRE_ADMIN_INVITES", cfg.Bot.RequireAdminInvites)
 	cfg.Bot.AllowRemoteInvites = envBool("MATRIX_ALLOW_REMOTE_INVITES", cfg.Bot.AllowRemoteInvites)
 	cfg.Bot.MaxPendingInvites = envInt("MATRIX_MAX_PENDING_INVITES", cfg.Bot.MaxPendingInvites)
 	cfg.Bot.CommandUserPerMinute = envInt("BOT_COMMAND_USER_PER_MINUTE", cfg.Bot.CommandUserPerMinute)

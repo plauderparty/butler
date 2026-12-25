@@ -32,10 +32,7 @@ func upSpaceEnrollment(app core.App) error {
 	targets.Fields.Add(
 		text(pb.FieldSpaceID, true),
 		text(pb.FieldRoomID, true),
-		selectOne(pb.FieldStatus,
-			pb.EnrollTargetEligible, pb.EnrollTargetPendingJoin,
-			pb.EnrollTargetNeedsInvite, pb.EnrollTargetNoParent,
-			pb.EnrollTargetNoPerm, pb.EnrollTargetLeft),
+		selectOne(pb.FieldStatus, pb.EnrollTargetStatuses...),
 		text(pb.FieldLastError, false),
 	)
 	targets.AddIndex("idx_enroll_targets_unique", true, "space_id,room_id", "")
@@ -49,9 +46,7 @@ func upSpaceEnrollment(app core.App) error {
 		text(pb.FieldSpaceID, true),
 		text(pb.FieldRoomID, true),
 		text(pb.FieldUserID, true),
-		selectOne(pb.FieldStatus,
-			pb.EnrollJoinPending, pb.EnrollJoinJoined, pb.EnrollJoinSkipped,
-			pb.EnrollJoinFailed, pb.EnrollJoinDead),
+		selectOne(pb.FieldStatus, pb.EnrollJoinStatuses...),
 		integer(pb.FieldAttempts),
 		date(pb.FieldNextAttemptAt),
 		text(pb.FieldLastError, false),

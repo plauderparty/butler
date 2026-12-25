@@ -37,7 +37,6 @@ type Settings struct {
 	ModeratorPowerLevel int      `json:"moderator_power_level"`
 	AuditRedactArgs     bool     `json:"audit_redact_args"`
 
-	RequireAdminInvites  bool `json:"require_admin_invites"`
 	AllowRemoteInvites   bool `json:"allow_remote_invites"`
 	MaxPendingInvites    int  `json:"max_pending_invites"`
 	CommandUserPerMinute int  `json:"command_user_per_minute"`
@@ -80,7 +79,6 @@ func DefaultSettings(cfg *config.Config) Settings {
 		ModeratorPowerLevel: 50,
 		AuditRedactArgs:     true,
 
-		RequireAdminInvites:  cfg.Bot.RequireAdminInvites,
 		AllowRemoteInvites:   cfg.Bot.AllowRemoteInvites,
 		MaxPendingInvites:    cfg.Bot.MaxPendingInvites,
 		CommandUserPerMinute: cfg.Bot.CommandUserPerMinute,
@@ -191,7 +189,6 @@ func applySettings(rec *core.Record, s Settings) {
 	rec.Set(FieldAdminPowerLevel, s.AdminPowerLevel)
 	rec.Set(FieldModeratorPowerLevel, s.ModeratorPowerLevel)
 	rec.Set(FieldAuditRedactArgs, s.AuditRedactArgs)
-	rec.Set(FieldRequireAdminInvites, s.RequireAdminInvites)
 	rec.Set(FieldAllowRemoteInvites, s.AllowRemoteInvites)
 	rec.Set(FieldMaxPendingInvites, s.MaxPendingInvites)
 	rec.Set(FieldCommandUserPerMinute, s.CommandUserPerMinute)
@@ -224,7 +221,6 @@ func readSettings(rec *core.Record, s *Settings) {
 	s.AdminPowerLevel = rec.GetInt(FieldAdminPowerLevel)
 	s.ModeratorPowerLevel = rec.GetInt(FieldModeratorPowerLevel)
 	s.AuditRedactArgs = rec.GetBool(FieldAuditRedactArgs)
-	s.RequireAdminInvites = rec.GetBool(FieldRequireAdminInvites)
 	s.AllowRemoteInvites = rec.GetBool(FieldAllowRemoteInvites)
 	s.MaxPendingInvites = rec.GetInt(FieldMaxPendingInvites)
 	s.CommandUserPerMinute = rec.GetInt(FieldCommandUserPerMinute)

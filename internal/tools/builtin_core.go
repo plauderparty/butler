@@ -382,12 +382,6 @@ func applySetting(s *pb.Settings, key, value string) error {
 		s.AdminRoomID = value
 	case "command_prefixes":
 		s.CommandPrefixes = strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
-	case "require_admin_invites":
-		v, err := boolValue()
-		if err != nil {
-			return err
-		}
-		s.RequireAdminInvites = v
 	case "allow_remote_invites":
 		v, err := boolValue()
 		if err != nil {
