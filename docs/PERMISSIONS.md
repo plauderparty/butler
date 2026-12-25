@@ -112,7 +112,7 @@ fails.
 
 Space enrollment uses Tuwunel's server-admin forced-join capability, but that
 capability never replaces target-room authority. Butler must be joined to a
-target room, and for invite-only rooms must hold invite permission. Enrollment
+target room, and for non-public rooms must hold invite permission. Enrollment
 is activated only by a verified invitation to a Space itself, never by a room
 invite or child-list entry.
 

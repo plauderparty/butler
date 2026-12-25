@@ -48,7 +48,7 @@ type Invocation struct {
 | `!invite list\|accept\|deny\|info <room>` | Manual invite approvals |
 | `!join <room-or-alias>` | Rate-limited join |
 | `!leave [room]` | Leave a room; a space also leaves children when configured |
-| `!space list\|sync\|children\|leave <space>` | Space management |
+| `!space list\|sync\|children\|leave <space>`, `!space autojoin on\|off\|status\|scan <space>` | Space management and enrollment |
 | `!schedule add <min> <hour> <dom> <mon> <dow>\|@macro <text>`, `!schedule list\|pause\|resume\|del` | Cron announcements |
 | `!audit [n]` | Recent audit entries |
 | `!profile show\|apply` | Show or push profile and presence |

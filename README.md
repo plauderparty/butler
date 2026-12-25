@@ -150,7 +150,7 @@ annotated list.
 | `MATRIX_INVITE_*_MODE` | Invite policy defaults (`admin`, `allowlist`, `auto_accept`, `manual`, `deny`) |
 | `MATRIX_AUTO_JOIN_ALLOWLIST`, `MATRIX_AUTO_JOIN_DENYLIST` | Glob patterns |
 | `MATRIX_ADMIN_ROOM_ID` | Alerts and manual approvals |
-| `MATRIX_REQUIRE_ADMIN_INVITES`, `MATRIX_ALLOW_REMOTE_INVITES` | Invite authority and federation |
+| `MATRIX_ALLOW_REMOTE_INVITES` | Invite federation |
 | `MATRIX_MAX_PENDING_INVITES` | Per-inviter pending cap |
 | `MATRIX_SPACE_MAX_DEPTH`, `MATRIX_JOIN_RATE_PER_SECOND` | Space walking |
 | `OWNER_MXIDS` | Implicit owner role |

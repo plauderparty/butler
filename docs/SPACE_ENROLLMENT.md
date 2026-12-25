@@ -23,9 +23,11 @@ enrolled Space.
   Without that capability enrollment discovery is recorded, but no forced
   joins are attempted. No message is sent to the Space or rooms. Removing admin
   status takes effect on the next probe or join request.
-- Butler must be joined to a target room. For invite-only rooms it must also
-  have invite permission there. A Space administrator cannot use this feature
-  to bypass the target room's administrators.
+- Butler must be joined to a target room. For every non-public room (invite,
+  knock, restricted, private or unknown join rule) it must also have invite
+  permission there; restricted-room allowlists are not bypassed by server-admin
+  force joins. A Space administrator cannot use this feature to bypass the
+  target room's administrators.
 - Only local users are eligible. A remote user's homeserver owns their
   membership and nothing is sent to them.
 
@@ -38,12 +40,16 @@ that subtree.
 
 The worker reconciles enabled enrollments:
 
-- immediately after relevant membership, child and bot-join events (debounced);
+- immediately after relevant membership, child, join-rule, power-level, parent
+  and bot-join events (debounced);
 - at startup; and
 - hourly as a reconciliation pass.
 
 A target room must be reachable through `m.space.child` and have a reciprocal
-`m.space.parent` with a non-empty `via`. Sub-Spaces are walked only when joined.
+`m.space.parent` with a non-empty `via`. When a room is linked from multiple
+parents, any valid reciprocal parent is sufficient. Sub-Spaces are walked only
+when joined. Incomplete discovery sweeps (depth/room caps or pagination
+truncation) never mark existing targets as left.
 Public and restricted children are joined through the normal queue; invite-only
 children remain `needs_invite` until an administrator invites Butler.
 Joined sub-Spaces are targets too, so members of the enrolled Space are added
@@ -56,8 +62,9 @@ queued. Later Space members and newly eligible rooms queue the same work.
 Work is unique per `(enrollment, room, user)` and survives restarts. Retries
 use exponential backoff; rate-limit responses are honoured.
 
-Forced joins skip users already joined or normally invited, and permanently skip
-users currently banned, kicked, knocked or recorded as having left the room.
+Forced joins skip users already joined, users with a pending invite, and
+permanently skip users currently banned, kicked, knocked or recorded as having
+left the room.
 Tuwunel may internally emit an invitation before joining an invite-only room;
 Butler never waits for it to be accepted. Forced joins never remove a user from
 a room, including when a user leaves the Space.

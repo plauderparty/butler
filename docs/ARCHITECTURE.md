@@ -220,7 +220,7 @@ by default. A room invitation never does, even when the room is a known child.
 The enrollment worker reconciles the subtree on events, after startup and
 hourly. It requires reciprocal `m.space.parent` links, Butler joined to the
 target, and Butler holding server-admin capability for Tuwunel's join API plus
-invite permission in private rooms. Eligible local members are joined to
+invite permission in non-public rooms. Eligible local members are joined to
 eligible rooms, including current members at activation and new members or
 rooms later. Bans, kicks and leaves are not overridden, and no user is removed
 when leaving a Space. See [SPACE_ENROLLMENT.md](SPACE_ENROLLMENT.md).
