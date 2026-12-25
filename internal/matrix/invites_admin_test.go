@@ -92,7 +92,7 @@ func TestAdminInviteModeAcceptsOnlyVerifiedRoomAdmins(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown authority goes to manual", func(t *testing.T) {
+	t.Run("unknown authority queues verification", func(t *testing.T) {
 		b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
 		b.SetEventBus(nil)
 		roomID := id.RoomID("!room:example.org")

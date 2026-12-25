@@ -29,14 +29,27 @@ type JoinRequest struct {
 	Inviter id.UserID
 }
 
+// pendingJoin tracks one queued room, including upgrades that arrive while
+// the room is waiting or being processed. Invite verification requirements are
+// merged into the pending request instead of being dropped as duplicates.
+type pendingJoin struct {
+	req        JoinRequest
+	version    uint64
+	queued     bool
+	processing bool
+}
+
 // JoinQueue serialises joins so a large space cannot flood the homeserver.
+// The pending map and order slice are the single source of truth for queued
+// work; wake only signals that the queue is non-empty.
 type JoinQueue struct {
-	bot *Bot
-	log zerolog.Logger
-	ch  chan JoinRequest
+	bot  *Bot
+	log  zerolog.Logger
+	wake chan struct{}
 
 	mu      sync.Mutex
-	pending map[id.RoomID]struct{}
+	pending map[id.RoomID]*pendingJoin
+	order   []id.RoomID
 	wg      sync.WaitGroup
 }
 
@@ -45,33 +58,78 @@ func NewJoinQueue(b *Bot) *JoinQueue {
 	return &JoinQueue{
 		bot:     b,
 		log:     b.log.With().Str("component", "joins").Logger(),
-		ch:      make(chan JoinRequest, 512),
-		pending: make(map[id.RoomID]struct{}),
+		wake:    make(chan struct{}, 1),
+		pending: make(map[id.RoomID]*pendingJoin),
 	}
 }
 
 // Enqueue adds a join request, de-duplicating rooms that are already queued.
+// A stricter invite-verification request upgrades an existing queued or
+// in-flight request for the same room instead of being discarded.
 func (q *JoinQueue) Enqueue(req JoinRequest) bool {
 	if req.RoomID == "" {
 		return false
 	}
+
 	q.mu.Lock()
-	if _, exists := q.pending[req.RoomID]; exists {
-		q.mu.Unlock()
-		return false
+	notify := false
+	if existing, ok := q.pending[req.RoomID]; ok {
+		if mergeJoinRequest(&existing.req, req) {
+			existing.version++
+			if !existing.processing && !existing.queued {
+				existing.queued = true
+				q.order = append(q.order, req.RoomID)
+				notify = true
+			}
+		}
+	} else {
+		q.pending[req.RoomID] = &pendingJoin{req: req, queued: true}
+		q.order = append(q.order, req.RoomID)
+		notify = true
 	}
-	q.pending[req.RoomID] = struct{}{}
 	q.mu.Unlock()
 
+	if notify {
+		q.wakeWorker()
+	}
+	return true
+}
+
+// mergeJoinRequest folds a duplicate request into the pending one. An invite
+// verification request is never downgraded to a plain join, and a non-invite
+// request cannot clear a pending verifier.
+func mergeJoinRequest(dst *JoinRequest, incoming JoinRequest) bool {
+	changed := false
+	if incoming.Source == "invite" && incoming.Inviter != "" {
+		if dst.Source != "invite" || dst.Inviter != incoming.Inviter {
+			dst.Source = "invite"
+			dst.Inviter = incoming.Inviter
+			changed = true
+		}
+		if incoming.Reason != "" && dst.Reason != incoming.Reason {
+			dst.Reason = incoming.Reason
+			changed = true
+		}
+	}
+	if dst.ParentSpace == "" && incoming.ParentSpace != "" {
+		dst.ParentSpace = incoming.ParentSpace
+		changed = true
+	}
+	if len(dst.Via) == 0 && len(incoming.Via) > 0 {
+		dst.Via = append([]string(nil), incoming.Via...)
+		changed = true
+	}
+	if dst.Reason == "" && incoming.Reason != "" {
+		dst.Reason = incoming.Reason
+		changed = true
+	}
+	return changed
+}
+
+func (q *JoinQueue) wakeWorker() {
 	select {
-	case q.ch <- req:
-		return true
+	case q.wake <- struct{}{}:
 	default:
-		q.mu.Lock()
-		delete(q.pending, req.RoomID)
-		q.mu.Unlock()
-		q.log.Warn().Str("room_id", string(req.RoomID)).Msg("join queue full, dropping request")
-		return false
 	}
 }
 
@@ -91,12 +149,46 @@ func (q *JoinQueue) Start(ctx context.Context) {
 }
 
 func (q *JoinQueue) run(ctx context.Context) {
+	for q.processNext(ctx) {
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// processNext waits for and processes one queued join. Tests use it to drive
+// the same path as Run.
+func (q *JoinQueue) processNext(ctx context.Context) bool {
+	req, version, ok := q.pop(ctx)
+	if !ok {
+		return false
+	}
+	q.processTracked(ctx, req, version)
+	return true
+}
+
+func (q *JoinQueue) pop(ctx context.Context) (JoinRequest, uint64, bool) {
 	for {
+		q.mu.Lock()
+		for len(q.order) > 0 {
+			roomID := q.order[0]
+			q.order = q.order[1:]
+			p := q.pending[roomID]
+			if p == nil || !p.queued || p.processing {
+				continue
+			}
+			p.queued = false
+			p.processing = true
+			req, version := p.req, p.version
+			q.mu.Unlock()
+			return req, version, true
+		}
+		q.mu.Unlock()
+
 		select {
 		case <-ctx.Done():
-			return
-		case req := <-q.ch:
-			q.process(ctx, req)
+			return JoinRequest{}, 0, false
+		case <-q.wake:
 		}
 	}
 }
@@ -105,13 +197,32 @@ func (q *JoinQueue) run(ctx context.Context) {
 // closing the database while a join is still being persisted.
 func (q *JoinQueue) Wait() { q.wg.Wait() }
 
-func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
-	defer func() {
-		q.mu.Lock()
-		delete(q.pending, req.RoomID)
-		q.mu.Unlock()
-	}()
+func (q *JoinQueue) processTracked(ctx context.Context, req JoinRequest, version uint64) {
+	defer q.finishProcess(req.RoomID, version)
+	q.processJoin(ctx, req)
+}
 
+func (q *JoinQueue) finishProcess(roomID id.RoomID, version uint64) {
+	q.mu.Lock()
+	requeue := false
+	p := q.pending[roomID]
+	if p == nil || p.version == version {
+		delete(q.pending, roomID)
+	} else {
+		p.processing = false
+		if !p.queued {
+			p.queued = true
+			q.order = append(q.order, roomID)
+			requeue = true
+		}
+	}
+	q.mu.Unlock()
+	if requeue {
+		q.wakeWorker()
+	}
+}
+
+func (q *JoinQueue) processJoin(ctx context.Context, req JoinRequest) {
 	settings := q.bot.Settings()
 	interval := time.Duration(float64(time.Second) / settings.JoinRate)
 	if interval < 100*time.Millisecond {
@@ -174,7 +285,15 @@ func (q *JoinQueue) process(ctx context.Context, req JoinRequest) {
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	_, err := q.bot.cli.JoinRoom(joinCtx, string(req.RoomID), &mautrix.ReqJoinRoom{
+	cli := q.bot.Client()
+	if cli == nil {
+		if verifyInvite {
+			guard.endProbation(req.RoomID)
+		}
+		q.handleJoinError(ctx, req, errors.New("matrix client is not connected"))
+		return
+	}
+	_, err := cli.JoinRoom(joinCtx, string(req.RoomID), &mautrix.ReqJoinRoom{
 		Via:    req.Via,
 		Reason: req.Reason,
 	})
@@ -312,39 +431,45 @@ func (q *JoinQueue) markChild(req JoinRequest, status, lastErr string) {
 	}
 }
 
+func (b *Bot) liveRoomType(ctx context.Context, roomID id.RoomID) (event.RoomType, bool) {
+	cli := b.Client()
+	if cli == nil {
+		return "", false
+	}
+	var create event.CreateEventContent
+	if err := cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err != nil {
+		return "", false
+	}
+	return create.Type, true
+}
+
 // isVerifiedSpaceRoom checks the live create event. Unlike isSpaceRoom it does
 // not trust a cached type derived from stripped invite state.
 func (b *Bot) isVerifiedSpaceRoom(ctx context.Context, roomID id.RoomID) bool {
-	if b.cli == nil {
+	if b.Client() == nil {
 		info, ok := b.roomInfo(roomID)
-		return ok && info.Type == "space"
+		return ok && info.Type == pb.RoomTypeSpace
 	}
-	var create event.CreateEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err != nil {
-		return false
-	}
-	return string(create.Type) == string(event.RoomTypeSpace)
+	roomType, ok := b.liveRoomType(ctx, roomID)
+	return ok && roomType == event.RoomTypeSpace
 }
 
 // isSpaceRoom fetches the create event to determine the room type. The state
 // cache may not have caught up yet right after a join.
 func (b *Bot) isSpaceRoom(ctx context.Context, roomID id.RoomID) bool {
-	if info, ok := b.roomInfo(roomID); ok && info.Type == "space" {
+	if info, ok := b.roomInfo(roomID); ok && info.Type == pb.RoomTypeSpace {
 		return true
 	}
-	var create event.CreateEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err != nil {
-		return false
-	}
-	return string(create.Type) == string(event.RoomTypeSpace)
+	roomType, ok := b.liveRoomType(ctx, roomID)
+	return ok && roomType == event.RoomTypeSpace
 }
 
 // resumePendingJoins requeues space children that were not joined before a
 // restart. Manual invite approvals are never resumed automatically.
 func (b *Bot) resumePendingJoins(ctx context.Context) {
-	records, err := b.app.FindRecordsByFilter(pb.CollectionSpaceChildren,
+	records, err := findAllByFilter(b.app, pb.CollectionSpaceChildren,
 		"join_status = {:pending} || join_status = {:failed}",
-		"", 200, 0,
+		"child_id",
 		map[string]any{"pending": pb.JoinStatusPending, "failed": pb.JoinStatusFailed})
 	if err != nil {
 		return

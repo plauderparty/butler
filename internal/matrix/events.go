@@ -34,15 +34,21 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	// A temporary verification join must never execute commands or trigger
-	// automation. The room stays quarantined until authority is verified or
-	// the bot has left.
-	if b.inviteGuard != nil && b.inviteGuard.blocked(evt.RoomID) {
-		b.log.Debug().Str("room_id", string(evt.RoomID)).Str("event_id", string(evt.ID)).Msg("ignoring event in quarantined room")
-		return
+	// automation. State is still folded into the cache so the room does not
+	// lose state events while verification is in progress, but state events
+	// are not published and messages are ignored until the room is cleared.
+	quarantined := b.inviteGuard != nil && b.inviteGuard.blocked(evt.RoomID)
+	if quarantined {
+		b.log.Debug().Str("room_id", string(evt.RoomID)).Str("event_id", string(evt.ID)).Msg("quarantined room event; mirroring state without automation")
 	}
 	if evt.Type.Class == event.StateEventType {
-		b.applyState(ctx, evt)
-		b.publishStateEvent(ctx, evt)
+		b.applyStateGuarded(ctx, evt, quarantined)
+		if !quarantined {
+			b.publishStateEvent(ctx, evt)
+		}
+	}
+	if quarantined {
+		return
 	}
 	if evt.Type == event.StateMember && evt.StateKey != nil &&
 		*evt.StateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {

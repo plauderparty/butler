@@ -28,6 +28,12 @@ type MemberUpdate struct {
 // applyState folds one state event into the in-memory cache and mirrors the
 // durable parts into PocketBase.
 func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
+	b.applyStateGuarded(ctx, evt, false)
+}
+
+// applyStateGuarded is applyState with automation side effects suppressed for
+// rooms that are still awaiting invite-authority verification.
+func (b *Bot) applyStateGuarded(ctx context.Context, evt *event.Event, quarantined bool) {
 	if evt.StateKey == nil {
 		return
 	}
@@ -49,6 +55,10 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 					info.Type = "room"
 				}
 			}
+			info.CreateKnown = true
+			info.Creator = content.Creator
+			info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
+			info.CreatorPower = content.SupportsCreatorPower()
 			if content.Predecessor != nil {
 				info.TombstoneOf = content.Predecessor.RoomID
 			}
@@ -138,17 +148,19 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 						info.IsDirect = true
 						info.Type = "dm"
 					}
-					if info.Type == "space" {
-						b.StartSpaceWalk(evt.RoomID)
-						b.WakeSpaceEnrollment()
-					} else {
+					if !quarantined {
+						if info.Type == "space" {
+							b.StartSpaceWalk(evt.RoomID)
+						}
 						b.WakeSpaceEnrollment()
 					}
 				case event.MembershipLeave:
-					if info.Type == "space" && b.Settings().SpaceLeaveChildren {
-						go b.LeaveSpaceChildren(context.Background(), evt.RoomID)
+					if !quarantined {
+						if info.Type == "space" && b.Settings().SpaceLeaveChildren {
+							go b.LeaveSpaceChildren(context.Background(), evt.RoomID)
+						}
+						b.maybeRejoin(*info, "membership changed to leave")
 					}
-					b.maybeRejoin(*info, "membership changed to leave")
 				case event.MembershipBan:
 					info.BlockedReason = "banned from room"
 				}
@@ -162,12 +174,14 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 
 	if evt.Type == event.StateMember {
 		b.enqueueMember(snap, evt, stateKey)
-		// Invitations for the bot need policy handling.
-		if stateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
-			b.handleInvite(ctx, evt, snap)
-		} else if stateKey != string(b.UserID()) && snap.Kind() == pb.RoomTypeSpace &&
-			evt.Content.AsMember().Membership == event.MembershipJoin {
-			b.WakeSpaceEnrollment()
+		if !quarantined {
+			// Invitations for the bot need policy handling.
+			if stateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
+				b.handleInvite(ctx, evt, snap)
+			} else if stateKey != string(b.UserID()) && snap.Kind() == pb.RoomTypeSpace &&
+				evt.Content.AsMember().Membership == event.MembershipJoin {
+				b.WakeSpaceEnrollment()
+			}
 		}
 	}
 
@@ -175,12 +189,22 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 		b.persistRoom(snap)
 	}
 	if evt.Type == event.StateCreate && snap.Kind() == pb.RoomTypeSpace && snap.Membership == event.MembershipJoin {
-		b.maybeActivateEnrollmentFromVerifiedInvite(evt.RoomID)
-		b.StartSpaceWalk(evt.RoomID)
+		if !quarantined {
+			b.maybeActivateEnrollmentFromVerifiedInvite(evt.RoomID)
+			b.StartSpaceWalk(evt.RoomID)
+		}
+	}
+	if !quarantined {
+		switch evt.Type {
+		case event.StateCreate, event.StateJoinRules, event.StatePowerLevels:
+			b.WakeSpaceEnrollment()
+		}
 	}
 
 	if evt.Type == event.StateSpaceChild {
-		b.handleSpaceChild(ctx, evt, snap)
+		if !quarantined {
+			b.handleSpaceChild(ctx, evt, snap)
+		}
 	}
 	if evt.Type == event.StateSpaceParent {
 		content := evt.Content.AsSpaceParent()
@@ -190,11 +214,14 @@ func (b *Bot) applyState(ctx context.Context, evt *event.Event) {
 		}
 		if b.enrollment != nil {
 			b.enrollment.InvalidateSpaceParent(evt.RoomID, parentID)
+			if !quarantined {
+				b.WakeSpaceEnrollment()
+			}
 		}
 	}
 	if evt.Type == event.StateTombstone {
 		replacement := evt.Content.AsTombstone().ReplacementRoom
-		if replacement != "" {
+		if replacement != "" && !quarantined {
 			b.log.Info().
 				Str("room_id", string(evt.RoomID)).
 				Str("replacement", string(replacement)).

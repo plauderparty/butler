@@ -23,9 +23,15 @@ type RoomInfo struct {
 	JoinRule    event.JoinRule
 	Membership  event.Membership
 	PowerLevels *event.PowerLevelsEventContent
-	MemberCount int
-	ParentSpace id.RoomID
-	LastEventAt time.Time
+	// Creator state is kept for privileged room versions where creators hold
+	// admin power even without an explicit power_levels entry.
+	CreateKnown        bool
+	Creator            id.UserID
+	AdditionalCreators []id.UserID
+	CreatorPower       bool
+	MemberCount        int
+	ParentSpace        id.RoomID
+	LastEventAt        time.Time
 
 	// Tombstone/upgrade tracking.
 	TombstoneOf id.RoomID

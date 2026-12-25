@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -23,8 +24,8 @@ import (
 func (s *SpaceEnrollment) queueTargetMembers(ctx context.Context, enrollment *core.Record, target id.RoomID) {
 	spaceID := id.RoomID(enrollment.GetString(pb.FieldSpaceID))
 	existing := make(map[id.UserID]struct{})
-	if records, err := s.bot.app.FindRecordsByFilter(pb.CollectionEnrollJoins,
-		"space_id = {:space} && room_id = {:room}", "", 20000, 0,
+	if records, err := findAllByFilter(s.bot.app, pb.CollectionEnrollJoins,
+		"space_id = {:space} && room_id = {:room}", "user_id",
 		map[string]any{"space": string(spaceID), "room": string(target)}); err == nil {
 		for _, rec := range records {
 			existing[id.UserID(rec.GetString(pb.FieldUserID))] = struct{}{}
@@ -93,37 +94,58 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 			userID := id.UserID(work.GetString(pb.FieldUserID))
 			enrollment, err := s.enrollmentBySpace(spaceID)
 			if err != nil || !enrollment.GetBool(pb.FieldEnabled) {
-				s.deferJoin(work, time.Hour)
+				if !s.deferJoin(work, time.Hour) {
+					return joined, skipped, failed
+				}
 				continue
 			}
 			rootInfo, rootOK := s.bot.roomInfo(spaceID)
 			if !rootOK || rootInfo.Membership != event.MembershipJoin {
-				s.deferJoin(work, time.Hour)
+				if !s.deferJoin(work, time.Hour) {
+					return joined, skipped, failed
+				}
 				continue
 			}
 			target, err := s.findTarget(spaceID, roomID)
 			if err != nil || target.GetString(pb.FieldStatus) != pb.EnrollTargetEligible {
-				s.deferJoin(work, time.Hour)
+				if !s.deferJoin(work, time.Hour) {
+					return joined, skipped, failed
+				}
 				continue
 			}
 			targetInfo, targetOK := s.bot.roomInfo(roomID)
 			if !targetOK || targetInfo.Membership != event.MembershipJoin {
-				s.deferJoin(work, time.Hour)
+				if !s.deferJoin(work, time.Hour) {
+					return joined, skipped, failed
+				}
 				continue
 			}
 			if !s.bot.canForceJoin(targetInfo) {
-				s.deferJoin(work, time.Hour)
+				if !s.deferJoin(work, time.Hour) {
+					return joined, skipped, failed
+				}
 				continue
 			}
 			if membership, known := s.bot.enrollmentMembership(roomID, userID); known {
 				switch membership {
 				case event.MembershipJoin:
-					s.markJoin(work, pb.EnrollJoinJoined, "")
+					if !s.markJoin(work, pb.EnrollJoinJoined, "") {
+						return joined, skipped, failed
+					}
 					s.log.Debug().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("user_id", string(userID)).Msg("user already joined enrolled room")
 					joined++
 					continue
+				case event.MembershipInvite:
+					if !s.markJoin(work, pb.EnrollJoinSkipped, "user is already invited to the room") {
+						return joined, skipped, failed
+					}
+					s.log.Debug().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("user_id", string(userID)).Msg("enrollment join skipped because the user already has an invite")
+					skipped++
+					continue
 				case event.MembershipBan, event.MembershipLeave, event.MembershipKnock:
-					s.markJoin(work, pb.EnrollJoinSkipped, "user is not eligible to be added: "+string(membership))
+					if !s.markJoin(work, pb.EnrollJoinSkipped, "user is not eligible to be added: "+string(membership)) {
+						return joined, skipped, failed
+					}
 					s.log.Debug().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("user_id", string(userID)).Str("membership", string(membership)).Msg("enrollment join skipped")
 					skipped++
 					continue
@@ -133,7 +155,10 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 				// The user left the authorising space before work ran. Removing
 				// the row lets a future rejoin create fresh work without
 				// re-adding someone who already left a target room.
-				_ = s.bot.app.Delete(work)
+				if err := s.bot.app.Delete(work); err != nil {
+					s.log.Warn().Err(err).Str("space_id", string(spaceID)).Str("user_id", string(userID)).Msg("failed to remove enrollment work after user left space")
+					return joined, skipped, failed
+				}
 				s.log.Debug().Str("space_id", string(spaceID)).Str("user_id", string(userID)).Msg("enrollment work removed after user left space")
 				skipped++
 				continue
@@ -142,7 +167,9 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 			err = s.adminJoiner().JoinLocalUser(joinCtx, roomID, userID)
 			cancel()
 			if err == nil {
-				s.markJoin(work, pb.EnrollJoinJoined, "")
+				if !s.markJoin(work, pb.EnrollJoinJoined, "") {
+					return joined, skipped, failed
+				}
 				s.log.Debug().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("user_id", string(userID)).Msg("user added to enrolled room")
 				joined++
 				continue
@@ -159,7 +186,9 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 				}
 			}
 			if permanent {
-				s.markJoin(work, pb.EnrollJoinSkipped, err.Error())
+				if !s.markJoin(work, pb.EnrollJoinSkipped, err.Error()) {
+					return joined, skipped, failed
+				}
 				s.log.Info().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("user_id", string(userID)).Str("reason", err.Error()).Msg("enrollment join skipped")
 				skipped++
 				continue
@@ -184,6 +213,7 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 			}
 			if saveErr := s.bot.app.Save(work); saveErr != nil {
 				s.log.Warn().Err(saveErr).Msg("failed to save enrollment join retry")
+				return joined, skipped, failed
 			}
 		}
 		if len(records) < enrollmentJoinBatch {
@@ -192,11 +222,13 @@ func (s *SpaceEnrollment) processDueJoins(ctx context.Context) (joined, skipped,
 	}
 }
 
-func (s *SpaceEnrollment) deferJoin(work *core.Record, delay time.Duration) {
+func (s *SpaceEnrollment) deferJoin(work *core.Record, delay time.Duration) bool {
 	work.Set(pb.FieldNextAttemptAt, s.now().UTC().Add(delay))
 	if err := s.bot.app.Save(work); err != nil {
-		s.log.Debug().Err(err).Msg("failed to defer enrollment join work")
+		s.log.Warn().Err(err).Msg("failed to defer enrollment join work")
+		return false
 	}
+	return true
 }
 
 func classifyAdminJoinError(err error) (status int, permanent bool) {
@@ -229,13 +261,15 @@ func (s *SpaceEnrollment) invalidateCapability(err error) {
 	s.adminMu.Unlock()
 }
 
-func (s *SpaceEnrollment) markJoin(work *core.Record, status, reason string) {
+func (s *SpaceEnrollment) markJoin(work *core.Record, status, reason string) bool {
 	work.Set(pb.FieldStatus, status)
 	work.Set(pb.FieldNextAttemptAt, time.Time{})
 	work.Set(pb.FieldLastError, reason)
 	if err := s.bot.app.Save(work); err != nil {
 		s.log.Warn().Err(err).Msg("failed to save enrollment join result")
+		return false
 	}
+	return true
 }
 
 func (s *SpaceEnrollment) findTarget(spaceID id.RoomID, roomID id.RoomID) (*core.Record, error) {
@@ -259,6 +293,19 @@ type EnrollmentStatus struct {
 	AdminError   string         `json:"admin_error,omitempty"`
 }
 
+func (s *SpaceEnrollment) statusCounts(collection string, spaceID id.RoomID, statuses []string) map[string]int {
+	out := make(map[string]int)
+	for _, status := range statuses {
+		count, err := s.bot.app.CountRecords(collection,
+			dbx.NewExp("space_id = {:space} && status = {:status}",
+				dbx.Params{"space": string(spaceID), "status": status}))
+		if err == nil && count > 0 {
+			out[status] = int(count)
+		}
+	}
+	return out
+}
+
 // Status returns a safe admin-facing snapshot of an enrollment.
 func (s *SpaceEnrollment) Status(spaceID id.RoomID) EnrollmentStatus {
 	result := EnrollmentStatus{
@@ -273,16 +320,8 @@ func (s *SpaceEnrollment) Status(spaceID id.RoomID) EnrollmentStatus {
 		result.LastScanAt = pb.TimeOf(rec, pb.FieldLastScanAt)
 		result.LastError = rec.GetString(pb.FieldLastError)
 	}
-	targets, _ := s.bot.app.FindRecordsByFilter(pb.CollectionEnrollTargets,
-		"space_id = {:space}", "", 1000, 0, map[string]any{"space": string(spaceID)})
-	for _, target := range targets {
-		result.Targets[target.GetString(pb.FieldStatus)]++
-	}
-	joins, _ := s.bot.app.FindRecordsByFilter(pb.CollectionEnrollJoins,
-		"space_id = {:space}", "", 1000, 0, map[string]any{"space": string(spaceID)})
-	for _, join := range joins {
-		result.Joins[join.GetString(pb.FieldStatus)]++
-	}
+	result.Targets = s.statusCounts(pb.CollectionEnrollTargets, spaceID, pb.EnrollTargetStatuses)
+	result.Joins = s.statusCounts(pb.CollectionEnrollJoins, spaceID, pb.EnrollJoinStatuses)
 	s.adminMu.Lock()
 	result.AdminCapable = s.adminErr == nil && !s.adminChecked.IsZero()
 	if s.adminErr != nil {

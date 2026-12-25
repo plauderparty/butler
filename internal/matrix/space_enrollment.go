@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package matrix
 
 import (
@@ -120,8 +122,8 @@ func (s *SpaceEnrollment) ProcessOnce(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	records, err := s.bot.app.FindRecordsByFilter(pb.CollectionEnrollments,
-		"enabled = true", "space_id", 200, 0, nil)
+	records, err := findAllByFilter(s.bot.app, pb.CollectionEnrollments,
+		"enabled = true", "space_id", nil)
 	if err != nil {
 		s.log.Debug().Err(err).Msg("failed to load space enrollments")
 		return
@@ -131,7 +133,7 @@ func (s *SpaceEnrollment) ProcessOnce(ctx context.Context) {
 	}
 
 	started := s.now()
-	targets, discovered, skipped := 0, 0, 0
+	targets, discovered, reconcileErrors := 0, 0, 0
 	for _, rec := range records {
 		if ctx.Err() != nil {
 			return
@@ -148,7 +150,7 @@ func (s *SpaceEnrollment) ProcessOnce(ctx context.Context) {
 				Bind(dbx.Params{
 					"at": pb.FilterDate(s.now().UTC()), "err": err.Error(), "space": rec.GetString(pb.FieldSpaceID),
 				}).Execute()
-			skipped++
+			reconcileErrors++
 		}
 	}
 
@@ -164,7 +166,7 @@ func (s *SpaceEnrollment) ProcessOnce(ctx context.Context) {
 		Int("enrollments", len(records)).
 		Int("targets", targets).
 		Int("targets_changed", discovered).
-		Int("forbidden", skipped).
+		Int("reconcile_errors", reconcileErrors).
 		Bool("admin_api", capable).
 		Int("joined", joined).
 		Int("joins_skipped", skippedJoins).
@@ -255,6 +257,9 @@ func (s *SpaceEnrollment) checkAdminCapability(ctx context.Context, force bool) 
 	}
 	joiner := s.admin
 	s.adminMu.Unlock()
+	if joiner == nil {
+		return errors.New("no admin join capability configured")
+	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	err := joiner.Check(checkCtx)
@@ -303,8 +308,8 @@ func (b *Bot) enrollmentMembers(spaceID id.RoomID) []id.UserID {
 		}
 	}
 	b.roomsMu.RUnlock()
-	records, _ := b.app.FindRecordsByFilter(pb.CollectionRoomMembers,
-		"room_id = {:room} && membership = {:join}", "", 10000, 0,
+	records, _ := findAllByFilter(b.app, pb.CollectionRoomMembers,
+		"room_id = {:room} && membership = {:join}", "user_id",
 		map[string]any{"room": string(spaceID), "join": string(event.MembershipJoin)})
 	for _, rec := range records {
 		seen[id.UserID(rec.GetString(pb.FieldUserID))] = struct{}{}

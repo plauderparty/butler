@@ -4,6 +4,7 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -16,6 +17,28 @@ import (
 // ---------------------------------------------------------------------------
 // Target discovery and reconciliation
 // ---------------------------------------------------------------------------
+
+type targetOutcome struct {
+	child  discoveryChild
+	parent id.RoomID
+	status string
+	detail string
+}
+
+func targetStatusRank(status string) int {
+	switch status {
+	case pb.EnrollTargetEligible:
+		return 4
+	case pb.EnrollTargetNoPerm:
+		return 3
+	case pb.EnrollTargetPendingJoin:
+		return 2
+	case pb.EnrollTargetNeedsInvite:
+		return 1
+	default:
+		return 0
+	}
+}
 
 func (s *SpaceEnrollment) reconcileTargets(ctx context.Context, enrollment *core.Record) (int, bool, error) {
 	root := id.RoomID(enrollment.GetString(pb.FieldSpaceID))
@@ -40,71 +63,125 @@ func (s *SpaceEnrollment) reconcileTargets(ctx context.Context, enrollment *core
 	}
 	queue := []node{{id: root}}
 	visited := map[id.RoomID]struct{}{root: {}}
+	walkQueued := map[id.RoomID]struct{}{}
 	seen := make(map[id.RoomID]struct{})
+	outcomes := make(map[id.RoomID]*targetOutcome)
 	changed := false
+	complete := true
 
 	for len(queue) > 0 {
+		if len(seen) >= enrollmentMaxRooms {
+			complete = false
+			break
+		}
 		current := queue[0]
 		queue = queue[1:]
-		if current.depth >= maxDepth || len(seen) >= enrollmentMaxRooms {
+		if current.depth >= maxDepth {
+			complete = false
 			continue
 		}
-		children, err := s.directChildren(ctx, current.id)
+		children, childrenComplete, err := s.directChildren(ctx, current.id)
 		if err != nil {
 			return len(seen), changed, err
+		}
+		if !childrenComplete {
+			complete = false
 		}
 		for _, child := range children {
 			if child.RoomID == "" || child.RoomID == root {
 				continue
 			}
 			if len(seen) >= enrollmentMaxRooms {
+				complete = false
 				break
 			}
 			seen[child.RoomID] = struct{}{}
-			status, detail := s.classifyTarget(ctx, current.id, child.RoomID, child.JoinRule, child.Via)
-			created, err := s.upsertTarget(enrollment, child.RoomID, status, detail)
-			if err != nil {
-				s.log.Debug().Err(err).Str("room_id", string(child.RoomID)).Msg("failed to mirror enrollment target")
-				continue
+			status, detail := s.evaluateTarget(ctx, current.id, child.RoomID, child.JoinRule)
+			prev, exists := outcomes[child.RoomID]
+			if !exists || targetStatusRank(status) > targetStatusRank(prev.status) {
+				outcomes[child.RoomID] = &targetOutcome{
+					child:  child,
+					parent: current.id,
+					status: status,
+					detail: detail,
+				}
 			}
-			if created {
-				changed = true
-				s.log.Debug().Str("space_id", string(root)).Str("room_id", string(child.RoomID)).Str("parent_space_id", string(current.id)).Str("status", status).Msg("enrollment target discovered")
-			}
-			if status == pb.EnrollTargetNeedsInvite {
-				s.log.Debug().Str("space_id", string(root)).Str("room_id", string(child.RoomID)).Msg("enrollment target requires an invite")
-			}
-			if status == pb.EnrollTargetEligible {
-				s.queueTargetMembers(ctx, enrollment, child.RoomID)
-			}
-			if child.IsSpace && status != pb.EnrollTargetNoParent &&
-				status != pb.EnrollTargetNeedsInvite && status != pb.EnrollTargetPendingJoin {
-				if _, dup := visited[child.RoomID]; !dup {
-					visited[child.RoomID] = struct{}{}
-					queue = append(queue, node{id: child.RoomID, depth: current.depth + 1})
+			if child.IsSpace {
+				if _, queued := walkQueued[child.RoomID]; !queued {
+					childInfo, known := s.bot.roomInfo(child.RoomID)
+					if known && childInfo.Membership == event.MembershipJoin &&
+						s.hasReciprocalParent(ctx, child.RoomID, current.id) {
+						walkQueued[child.RoomID] = struct{}{}
+						if _, dup := visited[child.RoomID]; !dup {
+							visited[child.RoomID] = struct{}{}
+							queue = append(queue, node{id: child.RoomID, depth: current.depth + 1})
+						}
+					}
 				}
 			}
 		}
 	}
 
-	existing, _ := s.bot.app.FindRecordsByFilter(pb.CollectionEnrollTargets,
-		"space_id = {:space}", "", 2000, 0, map[string]any{"space": string(root)})
-	for _, rec := range existing {
-		roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
-		if _, still := seen[roomID]; still || rec.GetString(pb.FieldStatus) == pb.EnrollTargetLeft {
+	for roomID, outcome := range outcomes {
+		created, err := s.upsertTarget(enrollment, roomID, outcome.status, outcome.detail)
+		if err != nil {
+			s.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to mirror enrollment target")
 			continue
 		}
-		rec.Set(pb.FieldStatus, pb.EnrollTargetLeft)
-		if err := s.bot.app.Save(rec); err == nil {
+		if created {
 			changed = true
-			s.log.Info().Str("space_id", string(root)).Str("room_id", string(roomID)).Msg("enrollment target left the space tree")
+			s.log.Debug().
+				Str("space_id", string(root)).
+				Str("room_id", string(roomID)).
+				Str("parent_space_id", string(outcome.parent)).
+				Str("status", outcome.status).
+				Msg("enrollment target discovered")
 		}
+		switch outcome.status {
+		case pb.EnrollTargetNeedsInvite:
+			s.log.Debug().Str("space_id", string(root)).Str("room_id", string(roomID)).Msg("enrollment target requires an invite")
+		case pb.EnrollTargetEligible:
+			s.queueTargetMembers(ctx, enrollment, roomID)
+		case pb.EnrollTargetPendingJoin:
+			s.bot.joins.Enqueue(JoinRequest{
+				RoomID:      roomID,
+				Source:      "space",
+				ParentSpace: outcome.parent,
+				Via:         append([]string(nil), outcome.child.Via...),
+				Reason:      "space enrollment hierarchy",
+			})
+		}
+	}
+
+	if complete {
+		existing, err := findAllByFilter(s.bot.app, pb.CollectionEnrollTargets,
+			"space_id = {:space}", "room_id", map[string]any{"space": string(root)})
+		if err != nil {
+			return len(seen), changed, err
+		}
+		for _, rec := range existing {
+			roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
+			if _, still := seen[roomID]; still || rec.GetString(pb.FieldStatus) == pb.EnrollTargetLeft {
+				continue
+			}
+			rec.Set(pb.FieldStatus, pb.EnrollTargetLeft)
+			if err := s.bot.app.Save(rec); err == nil {
+				changed = true
+				s.log.Info().Str("space_id", string(root)).Str("room_id", string(roomID)).Msg("enrollment target left the space tree")
+			}
+		}
+	}
+
+	scanNote := ""
+	if !complete {
+		scanNote = "target discovery was truncated; stale targets were retained"
+		s.log.Warn().Str("space_id", string(root)).Msg(scanNote)
 	}
 	if _, err := s.bot.app.DB().NewQuery(
 		"UPDATE space_enrollments SET last_scan_at = {:at}, last_error = {:err} WHERE space_id = {:space}").
 		Bind(dbx.Params{
 			"at":    pb.FilterDate(s.now().UTC()),
-			"err":   "",
+			"err":   scanNote,
 			"space": enrollment.GetString(pb.FieldSpaceID),
 		}).Execute(); err != nil {
 		return len(seen), changed, err
@@ -119,23 +196,25 @@ type discoveryChild struct {
 	Via      []string
 }
 
-func (s *SpaceEnrollment) directChildren(ctx context.Context, spaceID id.RoomID) ([]discoveryChild, error) {
-	if s.bot.cli != nil {
+func (s *SpaceEnrollment) directChildren(ctx context.Context, spaceID id.RoomID) (children []discoveryChild, complete bool, err error) {
+	if cli := s.bot.Client(); cli != nil {
 		depth := 1
-		var out []discoveryChild
 		from := ""
+		seenTokens := make(map[string]struct{})
 		failed := false
-		for page := 0; page < 50; page++ {
-			resp, err := s.bot.cli.Hierarchy(ctx, spaceID, &mautrix.ReqHierarchy{
+		complete = true
+		for {
+			resp, reqErr := cli.Hierarchy(ctx, spaceID, &mautrix.ReqHierarchy{
 				Limit: 200, MaxDepth: &depth, From: from,
 			})
-			if err != nil {
+			if reqErr != nil {
 				failed = true
+				complete = false
 				break
 			}
 			for _, child := range resp.Rooms {
 				via, _, _ := childMeta(child, spaceID)
-				out = append(out, discoveryChild{
+				children = append(children, discoveryChild{
 					RoomID: child.RoomID, IsSpace: child.RoomType == event.RoomTypeSpace,
 					JoinRule: child.JoinRule, Via: via,
 				})
@@ -144,32 +223,48 @@ func (s *SpaceEnrollment) directChildren(ctx context.Context, spaceID id.RoomID)
 			if from == "" {
 				break
 			}
+			if _, seen := seenTokens[from]; seen {
+				complete = false
+				break
+			}
+			seenTokens[from] = struct{}{}
 		}
 		if !failed {
-			return out, nil
+			return children, complete, nil
 		}
 		// A connection failure falls back to the already mirrored child graph
 		// so a restart does not discard known work.
+		children = nil
 	}
 
-	records, err := s.bot.app.FindRecordsByFilter(pb.CollectionSpaceChildren,
-		"space_id = {:space}", "", 1000, 0, map[string]any{"space": string(spaceID)})
-	if err != nil {
-		return nil, err
+	records, dbErr := findAllByFilter(s.bot.app, pb.CollectionSpaceChildren,
+		"space_id = {:space}", "child_id", map[string]any{"space": string(spaceID)})
+	if dbErr != nil {
+		return nil, false, dbErr
 	}
-	out := make([]discoveryChild, 0, len(records))
+	children = make([]discoveryChild, 0, len(records))
 	for _, rec := range records {
 		roomID := id.RoomID(rec.GetString(pb.FieldChildID))
 		info, _ := s.bot.roomInfo(roomID)
-		out = append(out, discoveryChild{
+		var via []string
+		if raw := rec.Get(pb.FieldVia); raw != nil {
+			if data, marshalErr := json.Marshal(raw); marshalErr == nil {
+				_ = json.Unmarshal(data, &via)
+			}
+		}
+		children = append(children, discoveryChild{
 			RoomID: roomID, IsSpace: rec.GetString(pb.FieldChildType) == pb.RoomTypeSpace,
-			JoinRule: info.JoinRule,
+			JoinRule: info.JoinRule, Via: via,
 		})
 	}
-	return out, nil
+	return children, false, nil
 }
 
-func (s *SpaceEnrollment) classifyTarget(ctx context.Context, parent, roomID id.RoomID, discoveredRule event.JoinRule, via []string) (string, string) {
+func (s *SpaceEnrollment) classifyTarget(ctx context.Context, parent, roomID id.RoomID, discoveredRule event.JoinRule, _ []string) (string, string) {
+	return s.evaluateTarget(ctx, parent, roomID, discoveredRule)
+}
+
+func (s *SpaceEnrollment) evaluateTarget(ctx context.Context, parent, roomID id.RoomID, discoveredRule event.JoinRule) (string, string) {
 	info, known := s.bot.roomInfo(roomID)
 	if !known || info.Membership != event.MembershipJoin {
 		rule := discoveredRule
@@ -178,10 +273,6 @@ func (s *SpaceEnrollment) classifyTarget(ctx context.Context, parent, roomID id.
 		}
 		joinable := rule == event.JoinRulePublic || rule == event.JoinRuleRestricted
 		if joinable && s.bot.Settings().SpaceAutoJoin && (!known || info.Membership != event.MembershipBan) {
-			s.bot.joins.Enqueue(JoinRequest{
-				RoomID: roomID, Source: "space", ParentSpace: parent,
-				Via: via, Reason: "space enrollment hierarchy",
-			})
 			return pb.EnrollTargetPendingJoin, "join queued"
 		}
 		return pb.EnrollTargetNeedsInvite, "bot is not joined"
@@ -204,9 +295,9 @@ func (s *SpaceEnrollment) hasReciprocalParent(ctx context.Context, child, parent
 		return true
 	}
 	valid := false
-	if s.bot.cli != nil {
+	if cli := s.bot.Client(); cli != nil {
 		var content event.SpaceParentEventContent
-		if err := s.bot.cli.StateEvent(ctx, child, event.StateSpaceParent, string(parent), &content); err == nil {
+		if err := cli.StateEvent(ctx, child, event.StateSpaceParent, string(parent), &content); err == nil {
 			valid = len(content.Via) > 0
 		}
 	} else if info, found := s.bot.roomInfo(child); found {
@@ -232,13 +323,14 @@ func (s *SpaceEnrollment) InvalidateSpaceParent(child, parent id.RoomID) {
 }
 
 // canForceJoin is the single eligibility rule for adding members to a joined
-// target. Public/restricted rooms already admit members; invite-only and knock
-// rooms additionally require Butler to hold the room's invite power.
+// target. Only public rooms admit arbitrary members; invite-only, knock,
+// restricted, private and unknown join rules require Butler to hold the room's
+// invite power so target-room administrators retain authority.
 func (b *Bot) canForceJoin(info RoomInfo) bool {
 	if info.Membership != event.MembershipJoin {
 		return false
 	}
-	if info.JoinRule != "" && info.JoinRule != event.JoinRuleInvite && info.JoinRule != event.JoinRuleKnock {
+	if info.JoinRule == event.JoinRulePublic {
 		return true
 	}
 	if info.PowerLevels == nil {

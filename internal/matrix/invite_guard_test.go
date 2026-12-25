@@ -71,8 +71,9 @@ func TestUnknownInviteTemporarilyJoinsVerifiesAndLeaves(t *testing.T) {
 		t.Fatalf("decided_by = %q, want verification", got)
 	}
 
-	req := <-b.joins.ch
-	b.joins.process(context.Background(), req)
+	if !b.joins.processNext(context.Background()) {
+		t.Fatal("no queued invite verification join")
+	}
 
 	if !joined || !left {
 		t.Fatalf("joined=%t left=%t, want temporary join and immediate leave", joined, left)
@@ -153,7 +154,9 @@ func TestSuccessfulVerificationAcceptsInvite(t *testing.T) {
 	if got := rec.GetString(pb.FieldStatus); got != pb.InviteStatusPending {
 		t.Fatalf("status = %q, want pending verification", got)
 	}
-	b.joins.process(context.Background(), <-b.joins.ch)
+	if !b.joins.processNext(context.Background()) {
+		t.Fatal("no queued invite verification join")
+	}
 	rec = mustInviteRecord(t, b, roomID)
 	if got := rec.GetString(pb.FieldStatus); got != pb.InviteStatusAccepted {
 		t.Fatalf("status = %q, want accepted", got)
@@ -163,5 +166,49 @@ func TestSuccessfulVerificationAcceptsInvite(t *testing.T) {
 	}
 	if b.inviteGuard.blocked(roomID) {
 		t.Fatal("successful verification left the room quarantined")
+	}
+}
+
+func TestQuarantinedStateEventsAreMirroredWithoutAutomation(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	sink := &recordingSink{ch: make(chan *event.Event, 1)}
+	b.SetSink(sink)
+	roomID := id.RoomID("!probation:example.org")
+	if !b.inviteGuard.beginProbation(roomID, "@admin:example.org") {
+		t.Fatal("could not enter probation")
+	}
+	stateKey := ""
+	evt := &event.Event{
+		ID:       "$name:example.org",
+		RoomID:   roomID,
+		Sender:   "@admin:example.org",
+		Type:     event.StateRoomName,
+		StateKey: &stateKey,
+		Content:  event.Content{Parsed: &event.RoomNameEventContent{Name: "Verified Soon"}},
+	}
+	evt.Type.Class = event.StateEventType
+
+	b.handleEvent(context.Background(), evt)
+
+	info, ok := b.RoomInfo(roomID)
+	if !ok || info.Name != "Verified Soon" {
+		t.Fatalf("state was not mirrored during probation: %+v (ok=%t)", info, ok)
+	}
+	if sink.count() != 0 {
+		t.Fatal("state event from quarantined room reached the sink")
+	}
+}
+
+func TestPendingInviteCapExcludesCurrentInvite(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	b.settings.MaxPendingInvites = 1
+	roomID := id.RoomID("!first:example.org")
+	evt := inviteEventWithPowerLevel(roomID, "@admin:example.org", 100, true)
+
+	b.handleInvite(context.Background(), evt, RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom})
+
+	rec := mustInviteRecord(t, b, roomID)
+	if rec.GetString(pb.FieldStatus) == pb.InviteStatusBlocked {
+		t.Fatalf("first invite was rejected by its own pending count: %s", rec.GetString(pb.FieldError))
 	}
 }

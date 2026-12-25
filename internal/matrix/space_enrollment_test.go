@@ -292,7 +292,9 @@ func TestVerifiedSpaceInviteActivatesButRoomInviteDoesNot(t *testing.T) {
 			evt.Unsigned.InviteRoomState = append(evt.Unsigned.InviteRoomState, create)
 		}
 		b.handleInvite(context.Background(), evt, RoomInfo{RoomID: roomID, Type: kind})
-		b.joins.process(context.Background(), <-b.joins.ch)
+		if !b.joins.processNext(context.Background()) {
+			t.Fatal("no queued join request")
+		}
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			b.walkMu.Lock()
@@ -314,4 +316,80 @@ func TestVerifiedSpaceInviteActivatesButRoomInviteDoesNot(t *testing.T) {
 	}
 	t.Run("space", func(t *testing.T) { run(t, pb.RoomTypeSpace) })
 	t.Run("room", func(t *testing.T) { run(t, pb.RoomTypeRoom) })
+}
+
+func TestEnrollmentSkipsUsersWithPendingInvite(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	spaceID := id.RoomID("!space:example.org")
+	roomID := id.RoomID("!room:example.org")
+	s := testEnrollment(t, b, spaceID)
+	b.rooms[roomID] = &RoomInfo{
+		RoomID: roomID, Membership: event.MembershipJoin, JoinRule: event.JoinRuleInvite, ParentSpace: spaceID,
+		PowerLevels: &event.PowerLevelsEventContent{Users: map[id.UserID]int{b.UserID(): 100}},
+	}
+	invited := id.UserID("@invited:example.org")
+	b.members[spaceID] = map[id.UserID]MemberState{invited: {Membership: event.MembershipJoin}}
+	b.members[roomID] = map[id.UserID]MemberState{invited: {Membership: event.MembershipInvite}}
+	rec, _ := s.enrollmentBySpace(spaceID)
+	_, _ = s.upsertTarget(rec, roomID, pb.EnrollTargetEligible, "")
+	s.queueTargetMembers(context.Background(), rec, roomID)
+	joiner := &fakeAdminJoiner{}
+	s.SetAdminJoiner(joiner)
+
+	joined, skipped, failed := s.processDueJoins(context.Background())
+	if joined != 0 || skipped != 1 || failed != 0 {
+		t.Fatalf("results joined=%d skipped=%d failed=%d, want 0/1/0", joined, skipped, failed)
+	}
+	if joiner.count() != 0 {
+		t.Fatal("user with pending invite must not receive an admin join")
+	}
+	work, _ := b.app.FindFirstRecordByFilter(pb.CollectionEnrollJoins,
+		"user_id = {:user}", map[string]any{"user": string(invited)})
+	if work.GetString(pb.FieldStatus) != pb.EnrollJoinSkipped {
+		t.Fatalf("status = %q, want skipped", work.GetString(pb.FieldStatus))
+	}
+}
+
+func TestCanForceJoinRequiresInvitePermissionForNonPublicRooms(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	pl := &event.PowerLevelsEventContent{
+		Users:     map[id.UserID]int{b.UserID(): 0},
+		InvitePtr: func() *int { v := 50; return &v }(),
+	}
+	if b.canForceJoin(RoomInfo{Membership: event.MembershipJoin, JoinRule: event.JoinRuleRestricted, PowerLevels: pl}) {
+		t.Fatal("restricted room must require invite permission for forced joins")
+	}
+	if b.canForceJoin(RoomInfo{Membership: event.MembershipJoin, JoinRule: event.JoinRuleInvite, PowerLevels: pl}) {
+		t.Fatal("invite room must require invite permission for forced joins")
+	}
+	if b.canForceJoin(RoomInfo{Membership: event.MembershipJoin, JoinRule: event.JoinRulePublic}) == false {
+		t.Fatal("public room does not require invite permission")
+	}
+	if b.canForceJoin(RoomInfo{Membership: event.MembershipJoin, JoinRule: event.JoinRulePrivate, PowerLevels: pl}) {
+		t.Fatal("unknown/private join rule must fail closed")
+	}
+}
+
+func TestReconcileRetainsTargetsWhenDiscoveryIsIncomplete(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	b.cli = nil
+	spaceID := id.RoomID("!space:example.org")
+	roomID := id.RoomID("!stale:example.org")
+	s := testEnrollment(t, b, spaceID)
+	rec, _ := s.enrollmentBySpace(spaceID)
+	if _, err := s.upsertTarget(rec, roomID, pb.EnrollTargetEligible, ""); err != nil {
+		t.Fatal(err)
+	}
+	// With no live client and no mirrored child rows, discovery is incomplete
+	// and must not mark the existing target as left.
+	if _, _, err := s.reconcileTargets(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.findTarget(spaceID, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.GetString(pb.FieldStatus) == pb.EnrollTargetLeft {
+		t.Fatal("incomplete discovery pruned an existing target")
+	}
 }

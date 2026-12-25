@@ -5,6 +5,7 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -20,13 +22,15 @@ import (
 )
 
 type inviteDetails struct {
-	Kind        string
-	JoinRule    event.JoinRule
-	Name        string
-	Alias       string
-	IsDirect    bool
-	Creator     id.UserID
-	PowerLevels *event.PowerLevelsEventContent
+	Kind               string
+	JoinRule           event.JoinRule
+	Name               string
+	Alias              string
+	IsDirect           bool
+	Creator            id.UserID
+	AdditionalCreators []id.UserID
+	CreatorPower       bool
+	PowerLevels        *event.PowerLevelsEventContent
 }
 
 type inviteAuthority struct {
@@ -107,7 +111,7 @@ func (b *Bot) handleDMInvite(ctx context.Context, evt *event.Event, details invi
 	case !settings.AllowRemoteInvites && !b.isOwner(evt.Sender) && b.inviteIsRemote(evt):
 		mode = config.InviteDeny
 		reason = "remote homeserver invites are disabled"
-	case b.pendingInviteCount(evt.Sender) >= settings.MaxPendingInvites:
+	case b.pendingInviteCount(evt.Sender, evt.RoomID) >= settings.MaxPendingInvites:
 		mode = config.InviteDeny
 		reason = "inviter has too many pending invites"
 	}
@@ -126,7 +130,15 @@ func (b *Bot) handleDMInvite(ctx context.Context, evt *event.Event, details invi
 		} else {
 			b.rejectInvite(ctx, rec, evt.RoomID, "inviter or DM is not in the allow list")
 		}
+	case config.InviteManual:
+		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", reason)
+		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
+			b.notifyInvite(ctx, evt, details, rec)
+		}
 	default:
+		if reason == "" {
+			reason = "direct-message invites require manual approval"
+		}
 		b.setInviteStatus(rec, pb.InviteStatusPending, "policy:manual", reason)
 		if rec == nil || rec.GetInt(pb.FieldAttempts) <= 1 {
 			b.notifyInvite(ctx, evt, details, rec)
@@ -145,7 +157,7 @@ func (b *Bot) handleChannelInvite(ctx context.Context, evt *event.Event, details
 	case !settings.AllowRemoteInvites && !b.isOwner(evt.Sender) && b.inviteIsRemote(evt):
 		mode = config.InviteDeny
 		reason = "remote homeserver invites are disabled"
-	case b.pendingInviteCount(evt.Sender) >= settings.MaxPendingInvites:
+	case b.pendingInviteCount(evt.Sender, evt.RoomID) >= settings.MaxPendingInvites:
 		mode = config.InviteDeny
 		reason = "inviter has too many pending invites"
 	}
@@ -215,7 +227,9 @@ func (b *Bot) queueInviteVerification(rec *core.Record, roomID id.RoomID, invite
 	}
 	b.setInviteStatus(rec, pb.InviteStatusPending, inviteDecisionVerification, reason)
 	b.log.Info().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("queuing temporary join to verify inviter authority")
-	b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: reason, Inviter: inviter})
+	if !b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: reason, Inviter: inviter}) {
+		b.setInviteStatus(rec, pb.InviteStatusFailed, "queue", "join queue rejected invite verification")
+	}
 }
 
 func inviteFromStripped(evt *event.Event) inviteDetails {
@@ -238,6 +252,10 @@ func inviteFromStripped(evt *event.Event) inviteDetails {
 			if create.Creator != "" {
 				d.Creator = create.Creator
 			}
+			if len(create.AdditionalCreators) > 0 {
+				d.AdditionalCreators = append([]id.UserID(nil), create.AdditionalCreators...)
+			}
+			d.CreatorPower = create.SupportsCreatorPower()
 		case event.StateJoinRules:
 			d.JoinRule = stateEvt.Content.AsJoinRules().JoinRule
 		case event.StateRoomName:
@@ -251,25 +269,53 @@ func inviteFromStripped(evt *event.Event) inviteDetails {
 	return d
 }
 
+// inviteAuthoritySnapshot is the shared input for deciding whether an inviter
+// is a target-room administrator, regardless of whether authority came from
+// stripped invite state, live state or the hydrated cache.
+type inviteAuthoritySnapshot struct {
+	HasPowerLevels     bool
+	Level              int
+	CreateKnown        bool
+	Creator            id.UserID
+	AdditionalCreators []id.UserID
+	CreatorPower       bool
+}
+
+func (s inviteAuthoritySnapshot) allowsAdmin(inviter id.UserID, adminLevel int) bool {
+	if s.HasPowerLevels {
+		if s.Level >= adminLevel {
+			return true
+		}
+		return s.CreatorPower && isInviteCreator(s.Creator, s.AdditionalCreators, inviter)
+	}
+	return isInviteCreator(s.Creator, s.AdditionalCreators, inviter)
+}
+
 func (b *Bot) evaluateInviteAuthority(evt *event.Event, details inviteDetails, settings pb.Settings) inviteAuthority {
-	if details.PowerLevels != nil {
-		level := details.PowerLevels.GetUserLevel(evt.Sender)
-		return inviteAuthority{
-			Known:   true,
-			IsAdmin: level >= settings.AdminPowerLevel,
-			Level:   level,
-			Reason:  "power levels present in stripped invite state",
-		}
+	snapshot := inviteAuthoritySnapshot{
+		HasPowerLevels:     details.PowerLevels != nil,
+		CreateKnown:        details.Creator != "" || len(details.AdditionalCreators) > 0,
+		Creator:            details.Creator,
+		AdditionalCreators: details.AdditionalCreators,
+		CreatorPower:       details.CreatorPower,
 	}
-	if details.Creator != "" && details.Creator == evt.Sender {
-		return inviteAuthority{
-			Known:   true,
-			IsAdmin: true,
-			Level:   settings.AdminPowerLevel,
-			Reason:  "inviter is the room creator",
-		}
+	reason := "stripped invite state has no power levels"
+	if snapshot.HasPowerLevels {
+		snapshot.Level = details.PowerLevels.GetUserLevel(evt.Sender)
+		reason = "power levels present in stripped invite state"
 	}
-	return inviteAuthority{Reason: "stripped invite state has no power levels"}
+	isAdmin := snapshot.allowsAdmin(evt.Sender, settings.AdminPowerLevel)
+	known := snapshot.HasPowerLevels || isAdmin
+	level := snapshot.Level
+	if isAdmin && level < settings.AdminPowerLevel {
+		level = settings.AdminPowerLevel
+	}
+	if known && isAdmin && !snapshot.HasPowerLevels {
+		reason = "inviter is a room creator"
+	} else if known && isAdmin && snapshot.HasPowerLevels && snapshot.Level < settings.AdminPowerLevel {
+		reason = "inviter is a privileged room creator"
+	}
+	return inviteAuthority{Known: known, IsAdmin: isAdmin, Level: level, Reason: reason}
 }
 
 func (b *Bot) inviteIsRemote(evt *event.Event) bool {
@@ -280,11 +326,12 @@ func (b *Bot) inviteIsRemote(evt *event.Event) bool {
 	return serverName(evt.Sender) != server || serverName(evt.RoomID) != server
 }
 
-func (b *Bot) pendingInviteCount(inviter id.UserID) int {
+func (b *Bot) pendingInviteCount(inviter id.UserID, excludeRoom id.RoomID) int {
 	count, err := b.app.CountRecords(pb.CollectionInvites,
-		dbx.NewExp("inviter = {:inviter} && (status = {:pending} || status = {:accepted})",
+		dbx.NewExp("inviter = {:inviter} && room_id != {:room} && (status = {:pending} || status = {:accepted})",
 			dbx.Params{
 				"inviter":  string(inviter),
+				"room":     string(excludeRoom),
 				"pending":  pb.InviteStatusPending,
 				"accepted": pb.InviteStatusAccepted,
 			}))
@@ -395,7 +442,9 @@ func (b *Bot) setInviteStatus(rec *core.Record, status, by, lastErr string) {
 
 func (b *Bot) acceptDMInvite(rec *core.Record, roomID id.RoomID, by string) {
 	b.setInviteStatus(rec, pb.InviteStatusAccepted, by, "")
-	b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: by})
+	if !b.joins.Enqueue(JoinRequest{RoomID: roomID, Source: "invite", Reason: by}) {
+		b.setInviteStatus(rec, pb.InviteStatusFailed, "queue", "join queue rejected DM invite")
+	}
 }
 
 func (b *Bot) rejectInvite(ctx context.Context, rec *core.Record, roomID id.RoomID, reason string) {
@@ -579,6 +628,21 @@ func displayJoinRule(rule event.JoinRule) string {
 	return string(rule)
 }
 
+func isInviteCreator(creator id.UserID, additional []id.UserID, inviter id.UserID) bool {
+	if inviter == "" {
+		return false
+	}
+	if creator == inviter {
+		return true
+	}
+	for _, candidate := range additional {
+		if candidate == inviter {
+			return true
+		}
+	}
+	return false
+}
+
 // verifyJoinedInvite checks the inviter's live power level and membership
 // after a join. Unknown or unreadable authority always fails closed; a caller
 // with no live client may only use the already-hydrated room cache in tests.
@@ -586,18 +650,18 @@ func (b *Bot) verifyJoinedInvite(ctx context.Context, roomID id.RoomID, inviter 
 	if inviter == "" {
 		return "invite has no identifiable inviter", false
 	}
-	settings := b.Settings()
-	adminLevel := settings.AdminPowerLevel
+	adminLevel := b.Settings().AdminPowerLevel
 	if adminLevel <= 0 {
 		adminLevel = 100
 	}
 
-	if b.cli == nil {
+	cli := b.Client()
+	if cli == nil {
 		return b.verifyInviterFromCache(roomID, inviter, adminLevel)
 	}
 
 	var member event.MemberEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StateMember, string(inviter), &member); err != nil {
+	if err := cli.StateEvent(ctx, roomID, event.StateMember, string(inviter), &member); err != nil {
 		return "inviter membership could not be verified after join", false
 	}
 	if member.Membership != event.MembershipJoin {
@@ -605,46 +669,63 @@ func (b *Bot) verifyJoinedInvite(ctx context.Context, roomID id.RoomID, inviter 
 	}
 
 	var power event.PowerLevelsEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &power); err == nil {
-		if power.GetUserLevel(inviter) >= adminLevel {
-			return "", true
-		}
-		return "inviter is not a room or space administrator", false
+	plErr := cli.StateEvent(ctx, roomID, event.StatePowerLevels, "", &power)
+	if plErr != nil && !errors.Is(plErr, mautrix.MNotFound) {
+		// A transient fetch failure must not fall through to creator trust.
+		return "inviter power levels could not be verified after join", false
 	}
-	// Room v12+ may not rely on power levels for the creator.
-	var create event.CreateEventContent
-	if err := b.cli.StateEvent(ctx, roomID, event.StateCreate, "", &create); err == nil {
-		if create.Creator == inviter {
-			return "", true
-		}
-		for _, creator := range create.AdditionalCreators {
-			if creator == inviter {
-				return "", true
-			}
+	snapshot := inviteAuthoritySnapshot{HasPowerLevels: plErr == nil}
+	if snapshot.HasPowerLevels {
+		snapshot.Level = power.GetUserLevel(inviter)
+	}
+	if !snapshot.HasPowerLevels || snapshot.Level < adminLevel {
+		var create event.CreateEventContent
+		createErr := cli.StateEvent(ctx, roomID, event.StateCreate, "", &create)
+		if createErr == nil {
+			snapshot.CreateKnown = true
+			snapshot.Creator = create.Creator
+			snapshot.AdditionalCreators = append([]id.UserID(nil), create.AdditionalCreators...)
+			snapshot.CreatorPower = create.SupportsCreatorPower()
+		} else if !snapshot.HasPowerLevels {
+			return "inviter authority could not be verified after join", false
 		}
 	}
-	return "inviter authority could not be verified after join", false
+	if !snapshot.HasPowerLevels && !snapshot.CreateKnown {
+		return "inviter authority could not be verified after join", false
+	}
+	if snapshot.allowsAdmin(inviter, adminLevel) {
+		return "", true
+	}
+	return "inviter is not a room or space administrator", false
 }
 
 func (b *Bot) verifyInviterFromCache(roomID id.RoomID, inviter id.UserID, adminLevel int) (string, bool) {
 	b.roomsMu.RLock()
-	member, known := b.members[roomID][inviter]
+	member, memberKnown := b.members[roomID][inviter]
 	info := b.rooms[roomID]
-	var level int
-	if info != nil && info.PowerLevels != nil {
-		level = info.PowerLevels.GetUserLevel(inviter)
+	snapshot := inviteAuthoritySnapshot{}
+	if info != nil {
+		snapshot.HasPowerLevels = info.PowerLevels != nil
+		if snapshot.HasPowerLevels {
+			snapshot.Level = info.PowerLevels.GetUserLevel(inviter)
+		}
+		snapshot.CreateKnown = info.CreateKnown
+		snapshot.Creator = info.Creator
+		snapshot.AdditionalCreators = append([]id.UserID(nil), info.AdditionalCreators...)
+		snapshot.CreatorPower = info.CreatorPower
 	}
 	b.roomsMu.RUnlock()
-	if !known || member.Membership != event.MembershipJoin {
+
+	if !memberKnown || member.Membership != event.MembershipJoin {
 		return "inviter is not joined to the room", false
 	}
-	if info == nil || info.PowerLevels == nil {
+	if !snapshot.HasPowerLevels && !snapshot.CreateKnown {
 		return "inviter authority could not be verified", false
 	}
-	if level < adminLevel {
-		return "inviter is not a room or space administrator", false
+	if snapshot.allowsAdmin(inviter, adminLevel) {
+		return "", true
 	}
-	return "", true
+	return "inviter is not a room or space administrator", false
 }
 
 func (b *Bot) markInviteBlocked(roomID id.RoomID, reason string) {
@@ -678,9 +759,9 @@ func (b *Bot) markInviteFailed(roomID id.RoomID, cause error) {
 // recoverPendingInvites finishes verification after a restart. Joins are
 // idempotent and the invite row records that authority still needs checking.
 func (b *Bot) recoverPendingInvites(ctx context.Context) {
-	records, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
+	records, err := findAllByFilter(b.app, pb.CollectionInvites,
 		"status = {:pending} && decided_by = {:by} && room_type != {:dm}",
-		"", 200, 0,
+		"room_id",
 		map[string]any{
 			"pending": pb.InviteStatusPending,
 			"by":      inviteDecisionVerification,
@@ -706,9 +787,9 @@ func (b *Bot) recoverPendingInvites(ctx context.Context) {
 	// A crash between recording a failed verification and leaving the room
 	// must not leave the bot joined. The cooldown itself is intentionally not
 	// restored; only the membership cleanup is.
-	rejected, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
+	rejected, err := findAllByFilter(b.app, pb.CollectionInvites,
 		"status = {:blocked} && decided_by = {:by}",
-		"", 200, 0,
+		"room_id",
 		map[string]any{"blocked": pb.InviteStatusBlocked, "by": inviteDecisionPostJoin})
 	if err != nil {
 		return
@@ -729,20 +810,18 @@ func (b *Bot) recoverPendingInvites(ctx context.Context) {
 // are picked up here and joined or rejected.
 func (b *Bot) ProcessInviteDecisions(ctx context.Context) {
 	records, err := b.app.FindRecordsByFilter(pb.CollectionInvites,
-		"status = {:accepted} || status = {:denied} || status = {:blocked}",
+		"(status = {:accepted} || status = {:denied} || status = {:blocked}) && handled_at = {:unset}",
 		"-updated", 50, 0,
 		map[string]any{
 			"accepted": pb.InviteStatusAccepted,
 			"denied":   pb.InviteStatusDenied,
 			"blocked":  pb.InviteStatusBlocked,
+			"unset":    "",
 		})
 	if err != nil {
 		return
 	}
 	for _, rec := range records {
-		if !pb.TimeOf(rec, pb.FieldHandledAt).IsZero() {
-			continue
-		}
 		roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
 		if roomID == "" {
 			continue

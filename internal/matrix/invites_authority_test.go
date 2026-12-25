@@ -4,6 +4,9 @@ package matrix
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -94,7 +97,6 @@ func TestCanManageDMRequiresOwner(t *testing.T) {
 
 func TestVerifyJoinedInviteUsesLivePowerLevels(t *testing.T) {
 	b, _ := newMatrixTestBot(t, "https://example.org")
-	b.settings.RequireAdminInvites = true
 	roomID := id.RoomID("!room:example.org")
 	b.cli = nil
 	b.rooms[roomID] = &RoomInfo{
@@ -114,5 +116,54 @@ func TestVerifyJoinedInviteUsesLivePowerLevels(t *testing.T) {
 	}
 	if _, ok := b.verifyJoinedInvite(context.Background(), roomID, "@member:example.org"); ok {
 		t.Fatal("member accepted")
+	}
+}
+
+func TestVerifyJoinedInviteFailsClosedOnPowerLevelFetchError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/state/m.room.member/"):
+			_, _ = w.Write([]byte(`{"membership":"join"}`))
+		case strings.Contains(r.URL.Path, "/state/m.room.power_levels"):
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"temporary failure"}`))
+		case strings.Contains(r.URL.Path, "/state/m.room.create"):
+			_, _ = w.Write([]byte(`{"creator":"@creator:example.org","room_version":"12"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	b, _ := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!room:example.org")
+	if _, ok := b.verifyJoinedInvite(context.Background(), roomID, "@creator:example.org"); ok {
+		t.Fatal("creator was accepted despite power-level fetch error")
+	}
+}
+
+func TestVerifyJoinedInviteAcceptsAdditionalCreatorWhenPowerLevelsMissing(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/state/m.room.member/"):
+			_, _ = w.Write([]byte(`{"membership":"join"}`))
+		case strings.Contains(r.URL.Path, "/state/m.room.power_levels"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"not found"}`))
+		case strings.Contains(r.URL.Path, "/state/m.room.create"):
+			_, _ = w.Write([]byte(`{"room_version":"12","additional_creators":["@creator:example.org"]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	b, _ := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!room:example.org")
+	reason, ok := b.verifyJoinedInvite(context.Background(), roomID, "@creator:example.org")
+	if !ok {
+		t.Fatalf("v12 additional creator was rejected: %s", reason)
 	}
 }
