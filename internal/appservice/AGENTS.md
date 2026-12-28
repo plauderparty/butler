@@ -12,9 +12,10 @@ Unix-socket/plain-HTTP appservice endpoint and the bot client/auth helpers.
   `@<sender_localpart>:<MATRIX_SERVER_NAME>` must be in an exclusive namespace;
   fail fast on mismatch.
 - The transaction endpoint authenticates with `hs_token` in constant time,
-  validates JSON and acknowledges idempotently. Phase 1 does not dispatch
-  transaction events because `/sync` is authoritative; never feed the same
-  event twice.
+  validates JSON and acknowledges idempotently. In `sync` mode it only
+  acknowledges; in `transactions` mode it dispatches synchronously before ACK.
+  Never feed the same event into dispatch twice; the inbox ledger is the final
+  idempotency guard.
 - Static `as_token`/`hs_token` are secrets: never log or expose them in health
   or generated file output. Registration files are written with mode `0600`.
 - Preserve existing tokens when regenerating a registration so changing a
