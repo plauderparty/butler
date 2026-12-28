@@ -7,14 +7,16 @@ import (
 	"slices"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+
+	"github.com/plauderparty/butler/internal/pb"
 )
 
 func createCollection(app core.App, c *core.Collection) error {
-	if c.Fields.GetByName("created") == nil {
-		c.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true, System: true})
+	if c.Fields.GetByName(pb.FieldCreated) == nil {
+		c.Fields.Add(&core.AutodateField{Name: pb.FieldCreated, OnCreate: true, System: true})
 	}
-	if c.Fields.GetByName("updated") == nil {
-		c.Fields.Add(&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true, System: true})
+	if c.Fields.GetByName(pb.FieldUpdated) == nil {
+		c.Fields.Add(&core.AutodateField{Name: pb.FieldUpdated, OnCreate: true, OnUpdate: true, System: true})
 	}
 	if existing, err := app.FindCollectionByNameOrId(c.Name); err == nil {
 		changed := false

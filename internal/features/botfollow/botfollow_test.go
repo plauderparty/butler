@@ -119,8 +119,8 @@ func TestPrivateChannelNeedsInviteWithoutCapability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record missing: %v", err)
 	}
-	if rec.GetString(pb.FieldFollowStatus) != pb.FollowNeedsInvite {
-		t.Fatalf("status = %q", rec.GetString(pb.FieldFollowStatus))
+	if rec.GetBool(pb.FieldFollowClaimed) {
+		t.Fatal("room Butler did not join as managed must not be claimed")
 	}
 }
 

@@ -327,7 +327,7 @@ func (r *Runtime) validate() error {
 }
 
 func (r *Retention) validate() error {
-	if r.InboxDays < 0 {
+	if !ValidRetentionInboxDays(r.InboxDays) {
 		return errors.New("RETENTION_INBOX_DAYS must be >= 0")
 	}
 	return nil
@@ -343,14 +343,14 @@ func (b *Bot) validate() error {
 }
 
 func (d *Directory) validate() error {
-	if d.RefreshSeconds < 5 || d.RefreshSeconds > 86400 {
-		return errors.New("PUBLIC_DIRECTORY_REFRESH_SECONDS must be between 5 and 86400")
+	if !ValidDirectoryRefreshSeconds(d.RefreshSeconds) {
+		return fmt.Errorf("PUBLIC_DIRECTORY_REFRESH_SECONDS must be between %d and %d", MinDirectoryRefreshSeconds, MaxDirectoryRefreshSeconds)
 	}
-	if d.StaleSeconds < d.RefreshSeconds {
+	if !ValidDirectoryStaleSeconds(d.StaleSeconds, d.RefreshSeconds) {
 		return errors.New("PUBLIC_DIRECTORY_STALE_SECONDS must be >= PUBLIC_DIRECTORY_REFRESH_SECONDS")
 	}
-	if d.MaxEntries < 1 || d.MaxEntries > 10000 {
-		return errors.New("PUBLIC_DIRECTORY_MAX_ENTRIES must be between 1 and 10000")
+	if !ValidDirectoryMaxEntries(d.MaxEntries) {
+		return fmt.Errorf("PUBLIC_DIRECTORY_MAX_ENTRIES must be between %d and %d", MinDirectoryMaxEntries, MaxDirectoryMaxEntries)
 	}
 	return nil
 }
@@ -371,11 +371,11 @@ func (m *Matrix) validateShape() error {
 	default:
 		return fmt.Errorf("MATRIX_PROFILE_SYNC_MODE must be one of env|once|off, got %q", m.ProfileSyncMode)
 	}
-	if m.SpaceMaxDepth < 1 || m.SpaceMaxDepth > 64 {
-		return fmt.Errorf("MATRIX_SPACE_MAX_DEPTH must be between 1 and 64, got %d", m.SpaceMaxDepth)
+	if !ValidSpaceMaxDepth(m.SpaceMaxDepth) {
+		return fmt.Errorf("MATRIX_SPACE_MAX_DEPTH must be between %d and %d, got %d", MinSpaceMaxDepth, MaxSpaceMaxDepth, m.SpaceMaxDepth)
 	}
-	if m.JoinRatePerSecond <= 0 {
-		return fmt.Errorf("MATRIX_JOIN_RATE_PER_SECOND must be > 0, got %v", m.JoinRatePerSecond)
+	if !ValidJoinRate(m.JoinRatePerSecond) {
+		return fmt.Errorf("MATRIX_JOIN_RATE_PER_SECOND must be > 0 and <= %d, got %v", MaxJoinRatePerSecond, m.JoinRatePerSecond)
 	}
 	if m.AvatarDir == "" {
 		return errors.New("MATRIX_AVATAR_DIR must not be empty")

@@ -362,11 +362,8 @@ func settingFromRecord(rec *core.Record) Setting {
 		Enabled:    rec.GetBool(pb.FieldEnabled),
 		ChangedBy:  id.UserID(rec.GetString(pb.FieldChangedBy)),
 	}
-	raw := rec.Get(pb.FieldConfig)
-	if raw != nil {
-		if data, err := json.Marshal(raw); err == nil {
-			st.Config = data
-		}
+	if data, err := recordutil.FieldJSON(rec, pb.FieldConfig); err == nil {
+		st.Config = data
 	}
 	if at := pb.TimeOf(rec, pb.FieldChangedAt); !at.IsZero() {
 		st.ChangedAt = at.UTC().Format("2006-01-02 15:04 UTC")

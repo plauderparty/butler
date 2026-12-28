@@ -41,15 +41,20 @@ func SetJSON(rec *core.Record, field string, value any) error {
 	return nil
 }
 
+// FieldJSON serialises the value of one record field as JSON.
+func FieldJSON(rec *core.Record, field string) ([]byte, error) {
+	raw := rec.Get(field)
+	if raw == nil {
+		return nil, nil
+	}
+	return json.Marshal(raw)
+}
+
 // DecodeJSON decodes a JSON field into out, ignoring empty or malformed values
 // so callers keep their zero/default value.
 func DecodeJSON(rec *core.Record, field string, out any) {
-	raw := rec.Get(field)
-	if raw == nil {
-		return
-	}
-	data, err := json.Marshal(raw)
-	if err != nil {
+	data, err := FieldJSON(rec, field)
+	if err != nil || len(data) == 0 {
 		return
 	}
 	_ = json.Unmarshal(data, out)

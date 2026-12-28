@@ -84,8 +84,10 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer o.wg.Wait()
 	// Single-replica deployment: any row still marked "sending" is from a
 	// previous process that died mid-send and must be retried.
-	if _, err := o.bot.app.DB().NewQuery(
-		"UPDATE bot_outbox SET status = {:failed}, next_attempt_at = {:now} WHERE status = {:sending}").
+	resetQuery := "UPDATE " + pb.CollectionOutbox +
+		" SET " + pb.FieldStatus + " = {:failed}, " + pb.FieldNextAttemptAt + " = {:now}" +
+		" WHERE " + pb.FieldStatus + " = {:sending}"
+	if _, err := o.bot.app.DB().NewQuery(resetQuery).
 		Bind(dbx.Params{
 			"failed":  pb.OutboxFailed,
 			"now":     pb.FilterDate(time.Now().UTC()),

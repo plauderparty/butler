@@ -220,7 +220,7 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 					continue
 				}
 				claimed := rec.claimed || child.JoinSource == matrix.JoinSourceFeatureBotFollow
-				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowClaimed, claimed)
+				f.upsertRecord(spaceID, childID, claimed)
 				if child.IsSpace() {
 					queue = append(queue, item{id: childID, depth: cur.depth + 1})
 				}
@@ -239,11 +239,11 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 				complete = false
 			}
 			if joinableRule(child.JoinRule) && (!child.IsSpace() || reciprocal) {
-				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowNeedsInvite, rec.claimed)
+				f.upsertRecord(spaceID, childID, rec.claimed)
 				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: ref.Via, Reason: "bot space follow", Source: matrix.JoinSourceFeatureBotFollow})
 			} else if forcedAvailable && reciprocal && f.forcedJoinBot(ctx, childID) {
 				if refreshed, ok := f.host.Bot().RoomInfo(childID); ok && refreshed.Membership == event.MembershipJoin {
-					f.upsertRecord(spaceID, childID, refreshed.IsSpace(), ref.Via, pb.FollowClaimed, true)
+					f.upsertRecord(spaceID, childID, true)
 					if refreshed.IsSpace() {
 						queue = append(queue, item{id: childID, depth: cur.depth + 1})
 					}
@@ -252,7 +252,7 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 				if child.IsSpace() {
 					complete = false
 				}
-				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowNeedsInvite, rec.claimed)
+				f.upsertRecord(spaceID, childID, rec.claimed)
 			}
 		}
 	}
@@ -365,7 +365,7 @@ func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 	return followRecord{recID: rec.Id, roomID: roomID, claimed: rec.GetBool(pb.FieldFollowClaimed)}, true
 }
 
-func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, isSpace bool, via []string, status string, claimed bool) {
+func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, claimed bool) {
 	app := f.host.Bot().App()
 	rec, created, err := recordutil.FindOrNew(app, pb.CollectionBotFollow,
 		"space_id = {:s} && room_id = {:r}", dbx.Params{"s": string(spaceID), "r": string(roomID)})
@@ -377,13 +377,7 @@ func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, isSpace bool, via []st
 		rec.Set(pb.FieldFollowSpaceID, string(spaceID))
 		rec.Set(pb.FieldFollowRoomID, string(roomID))
 	}
-	rec.Set(pb.FieldFollowIsSpace, isSpace)
-	if err := recordutil.SetJSON(rec, pb.FieldFollowVia, via); err != nil {
-		f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to encode bot-follow via")
-	}
-	rec.Set(pb.FieldFollowStatus, status)
 	rec.Set(pb.FieldFollowClaimed, claimed)
-	rec.Set(pb.FieldFollowUpdated, time.Now().UTC())
 	if err := app.Save(rec); err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to save bot-follow record")
 	}

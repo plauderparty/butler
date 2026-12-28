@@ -81,22 +81,22 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	s.DirectoryRefreshSeconds = rec.GetInt(FieldDirectoryRefresh)
 	s.DirectoryStaleSeconds = rec.GetInt(FieldDirectoryStale)
 	s.DirectoryMaxEntries = rec.GetInt(FieldDirectoryMaxEntries)
-	if s.JoinRate <= 0 || s.JoinRate > 100 {
+	if !config.ValidJoinRate(s.JoinRate) {
 		s.JoinRate = defaults.JoinRate
 	}
-	if s.SpaceMaxDepth < 1 || s.SpaceMaxDepth > 64 {
+	if !config.ValidSpaceMaxDepth(s.SpaceMaxDepth) {
 		s.SpaceMaxDepth = defaults.SpaceMaxDepth
 	}
-	if s.RetentionInboxDays < 0 {
+	if !config.ValidRetentionInboxDays(s.RetentionInboxDays) {
 		s.RetentionInboxDays = defaults.RetentionInboxDays
 	}
-	if s.DirectoryRefreshSeconds < 5 || s.DirectoryRefreshSeconds > 86400 {
+	if !config.ValidDirectoryRefreshSeconds(s.DirectoryRefreshSeconds) {
 		s.DirectoryRefreshSeconds = defaults.DirectoryRefreshSeconds
 	}
-	if s.DirectoryStaleSeconds < s.DirectoryRefreshSeconds {
+	if !config.ValidDirectoryStaleSeconds(s.DirectoryStaleSeconds, s.DirectoryRefreshSeconds) {
 		s.DirectoryStaleSeconds = s.DirectoryRefreshSeconds
 	}
-	if s.DirectoryMaxEntries < 1 || s.DirectoryMaxEntries > 10000 {
+	if !config.ValidDirectoryMaxEntries(s.DirectoryMaxEntries) {
 		s.DirectoryMaxEntries = defaults.DirectoryMaxEntries
 	}
 	return s, nil
@@ -125,23 +125,23 @@ func SaveSettings(app core.App, cfg *config.Config, s Settings) error {
 }
 
 func (s Settings) Validate() error {
-	if s.JoinRate <= 0 || s.JoinRate > 100 {
-		return fmt.Errorf("join_rate_per_second must be between 0 and 100")
+	if !config.ValidJoinRate(s.JoinRate) {
+		return fmt.Errorf("join_rate_per_second must be > 0 and <= %d", config.MaxJoinRatePerSecond)
 	}
-	if s.SpaceMaxDepth < 1 || s.SpaceMaxDepth > 64 {
-		return fmt.Errorf("space_max_depth must be between 1 and 64")
+	if !config.ValidSpaceMaxDepth(s.SpaceMaxDepth) {
+		return fmt.Errorf("space_max_depth must be between %d and %d", config.MinSpaceMaxDepth, config.MaxSpaceMaxDepth)
 	}
-	if s.RetentionInboxDays < 0 {
+	if !config.ValidRetentionInboxDays(s.RetentionInboxDays) {
 		return fmt.Errorf("retention_inbox_days must be >= 0")
 	}
-	if s.DirectoryRefreshSeconds < 5 || s.DirectoryRefreshSeconds > 86400 {
-		return fmt.Errorf("directory_refresh_seconds must be between 5 and 86400")
+	if !config.ValidDirectoryRefreshSeconds(s.DirectoryRefreshSeconds) {
+		return fmt.Errorf("directory_refresh_seconds must be between %d and %d", config.MinDirectoryRefreshSeconds, config.MaxDirectoryRefreshSeconds)
 	}
-	if s.DirectoryStaleSeconds < s.DirectoryRefreshSeconds {
+	if !config.ValidDirectoryStaleSeconds(s.DirectoryStaleSeconds, s.DirectoryRefreshSeconds) {
 		return fmt.Errorf("directory_stale_seconds must be >= directory_refresh_seconds")
 	}
-	if s.DirectoryMaxEntries < 1 || s.DirectoryMaxEntries > 10000 {
-		return fmt.Errorf("directory_max_entries must be between 1 and 10000")
+	if !config.ValidDirectoryMaxEntries(s.DirectoryMaxEntries) {
+		return fmt.Errorf("directory_max_entries must be between %d and %d", config.MinDirectoryMaxEntries, config.MaxDirectoryMaxEntries)
 	}
 	return nil
 }
@@ -154,7 +154,7 @@ func GetState(app core.App, key string, out any) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("load state %q: %w", key, err)
 	}
-	raw, err := json.Marshal(rec.Get(FieldStateValue))
+	raw, err := recordutil.FieldJSON(rec, FieldStateValue)
 	if err != nil {
 		return true, fmt.Errorf("encode state %q: %w", key, err)
 	}

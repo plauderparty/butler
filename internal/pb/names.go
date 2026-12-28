@@ -24,6 +24,12 @@ const (
 	CryptoStatusRecordID = "cryptostatus001"
 )
 
+// PocketBase system timestamp fields present on every collection.
+const (
+	FieldCreated = "created"
+	FieldUpdated = "updated"
+)
+
 // bot_settings fields.
 const (
 	FieldJoinRate            = "join_rate_per_second"
@@ -87,12 +93,25 @@ const (
 	FieldEventID        = "event_id"
 	FieldSender         = "sender"
 	FieldOriginServerTS = "origin_server_ts"
-	FieldRaw            = "raw"
 	FieldSource         = "source"
 	FieldStatus         = "status"
 	FieldAttempts       = "attempts"
 	FieldLastError      = "last_error"
 	FieldProcessedAt    = "processed_at"
+)
+
+// Inbox ledger values.
+const (
+	InboxPending    = "pending"
+	InboxProcessing = "processing"
+	InboxDone       = "done"
+	InboxSkipped    = "skipped"
+	InboxFailed     = "failed"
+)
+
+const (
+	InboxSourceSync        = "sync"
+	InboxSourceTransaction = "transaction"
 )
 
 // bot_crypto_status fields.
@@ -154,16 +173,7 @@ const (
 const (
 	FieldFollowSpaceID = "space_id"
 	FieldFollowRoomID  = "room_id"
-	FieldFollowIsSpace = "is_space"
-	FieldFollowVia     = "via"
-	FieldFollowStatus  = "status"
 	FieldFollowClaimed = "claimed"
-	FieldFollowUpdated = "updated_at"
-)
-
-const (
-	FollowClaimed     = "claimed"
-	FollowNeedsInvite = "needs_invite"
 )
 
 const (

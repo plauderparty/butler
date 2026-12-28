@@ -191,7 +191,7 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 	if role.AtLeast(access.Owner) {
 		s.bot.UpdateRoomMeta(roomID, func(info *matrix.RoomInfo) {
 			info.OwnerKicked = true
-			info.BlockedReason = "kicked by target owner"
+			info.BlockedReason = matrix.BlockedReasonOwnerKicked
 		})
 		s.log.Info().Str("room_id", string(roomID)).Str("actor", string(evt.Actor)).Msg("owner kick honoured; Butler will not rejoin")
 		return
@@ -251,12 +251,14 @@ func (s *Service) isDMInvite(evt events.Event) bool {
 	if evt.IsDM {
 		return true
 	}
-	var raw map[string]any
-	_ = json.Unmarshal(evt.Content, &raw)
-	if v, _ := raw["is_direct"].(bool); v {
-		return true
-	}
-	return false
+	v, _ := decodeContent(evt.Content)["is_direct"].(bool)
+	return v
+}
+
+func decodeContent(raw json.RawMessage) map[string]any {
+	var obj map[string]any
+	_ = json.Unmarshal(raw, &obj)
+	return obj
 }
 
 func (s *Service) isOperator(actor id.UserID) bool {
@@ -298,10 +300,6 @@ func (s *Service) setCooldown(roomID id.RoomID, inviter id.UserID) {
 }
 
 func contentString(raw json.RawMessage, key string) string {
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return ""
-	}
-	v, _ := obj[key].(string)
+	v, _ := decodeContent(raw)[key].(string)
 	return strings.TrimSpace(v)
 }

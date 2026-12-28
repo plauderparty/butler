@@ -153,31 +153,29 @@ func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserI
 		// A channel governed by a Space derives authority from verified parent
 		// Spaces only. The channel's own power levels and an unverified parent
 		// therefore fail closed.
-		best := access.Member
-		for _, parentID := range s.VerifiedParents(roomID) {
-			parent, ok := s.bot.RoomInfo(parentID)
-			if !ok {
-				continue
-			}
-			if r := s.roleFor(parentID, parent, actor, depth+1); r > best {
-				best = r
-			}
-		}
-		return best
+		return s.parentRole(roomID, actor, depth)
 	}
 	best := access.Member
 	if s.joined(roomID, actor) {
 		best = access.RoomRole(info, actor)
 	}
 	if info.IsSpace() {
-		for _, parentID := range s.VerifiedParents(roomID) {
-			parent, ok := s.bot.RoomInfo(parentID)
-			if !ok {
-				continue
-			}
-			if r := s.roleFor(parentID, parent, actor, depth+1); r > best {
-				best = r
-			}
+		if r := s.parentRole(roomID, actor, depth); r > best {
+			best = r
+		}
+	}
+	return best
+}
+
+func (s *Service) parentRole(roomID id.RoomID, actor id.UserID, depth int) access.Role {
+	best := access.Member
+	for _, parentID := range s.VerifiedParents(roomID) {
+		parent, ok := s.bot.RoomInfo(parentID)
+		if !ok {
+			continue
+		}
+		if r := s.roleFor(parentID, parent, actor, depth+1); r > best {
+			best = r
 		}
 	}
 	return best

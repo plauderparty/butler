@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package config
+
+// Operation limits shared by environment validation and persisted settings.
+const (
+	MaxJoinRatePerSecond = 100
+
+	MinSpaceMaxDepth = 1
+	MaxSpaceMaxDepth = 64
+
+	MinDirectoryRefreshSeconds = 5
+	MaxDirectoryRefreshSeconds = 86400
+	MinDirectoryMaxEntries     = 1
+	MaxDirectoryMaxEntries     = 10000
+)
+
+func ValidJoinRate(v float64) bool {
+	return v > 0 && v <= MaxJoinRatePerSecond
+}
+
+func ValidSpaceMaxDepth(v int) bool {
+	return v >= MinSpaceMaxDepth && v <= MaxSpaceMaxDepth
+}
+
+func ValidRetentionInboxDays(v int) bool {
+	return v >= 0
+}
+
+func ValidDirectoryRefreshSeconds(v int) bool {
+	return v >= MinDirectoryRefreshSeconds && v <= MaxDirectoryRefreshSeconds
+}
+
+func ValidDirectoryStaleSeconds(stale, refresh int) bool {
+	return stale >= refresh
+}
+
+func ValidDirectoryMaxEntries(v int) bool {
+	return v >= MinDirectoryMaxEntries && v <= MaxDirectoryMaxEntries
+}

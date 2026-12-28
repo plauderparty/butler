@@ -73,11 +73,11 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	defer func() {
 		if r := recover(); r != nil {
 			b.log.Error().Interface("panic", r).Str("event_id", string(evt.ID)).Msg("command dispatch panicked")
-			b.finishEvent(rec, "failed", fmt.Sprintf("panic: %v", r))
+			b.finishEvent(rec, pb.InboxFailed, fmt.Sprintf("panic: %v", r))
 		}
 	}()
 	b.sink.HandleMatrixEvent(ctx, evt)
-	b.finishEvent(rec, "done", "")
+	b.finishEvent(rec, pb.InboxDone, "")
 }
 
 const inboxMaxAttempts = 3
@@ -144,9 +144,9 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 const stateAccountDirect = "matrix.direct_rooms"
 
 func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
-	source := "sync"
+	source := pb.InboxSourceSync
 	if hasLiveEventContext(ctx) {
-		source = "transaction"
+		source = pb.InboxSourceTransaction
 	}
 	record, created, err := recordutil.FindOrNew(b.app, pb.CollectionInbox,
 		"event_id = {:id}", dbx.Params{"id": string(evt.ID)})
@@ -155,19 +155,19 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 	}
 	if !created {
 		status := record.GetString(pb.FieldStatus)
-		if status == "done" || status == "skipped" || status == "failed" {
+		if status == pb.InboxDone || status == pb.InboxSkipped || status == pb.InboxFailed {
 			return record, false, nil
 		}
 		attempts := record.GetInt(pb.FieldAttempts)
 		if attempts >= inboxMaxAttempts {
-			record.Set(pb.FieldStatus, "failed")
+			record.Set(pb.FieldStatus, pb.InboxFailed)
 			record.Set(pb.FieldLastError, "exceeded inbox processing attempt limit")
 			if saveErr := b.app.Save(record); saveErr != nil {
 				return nil, false, saveErr
 			}
 			return record, false, nil
 		}
-		record.Set(pb.FieldStatus, "processing")
+		record.Set(pb.FieldStatus, pb.InboxProcessing)
 		record.Set(pb.FieldAttempts, attempts+1)
 		if err := b.app.Save(record); err != nil {
 			return nil, false, err
@@ -181,11 +181,8 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 	rec.Set(pb.FieldSender, string(evt.Sender))
 	rec.Set(pb.FieldOriginServerTS, evt.Timestamp)
 	rec.Set(pb.FieldSource, source)
-	rec.Set(pb.FieldStatus, "processing")
+	rec.Set(pb.FieldStatus, pb.InboxProcessing)
 	rec.Set(pb.FieldAttempts, 1)
-	if obj, err := recordutil.JSONValue(evt); err == nil {
-		rec.Set(pb.FieldRaw, obj)
-	}
 	if err := b.app.Save(rec); err != nil {
 		if existing, ferr := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
 			"event_id = {:id}", map[string]any{"id": string(evt.ID)}); ferr == nil {
@@ -207,8 +204,6 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 		b.log.Warn().Err(err).Str("event_id", rec.GetString(pb.FieldEventID)).Msg("failed to finish inbox event")
 	}
 }
-
-func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) { b.handleEvent(ctx, evt) }
 
 func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
 	kind := events.KindState

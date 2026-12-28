@@ -2,8 +2,16 @@
 
 package matrix
 
-import "maunium.net/go/mautrix"
+import (
+	"context"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+)
 
 // AttachClientForTest installs a client without running the connection loop.
 // It exists for framework integration tests that need a fake homeserver.
 func (b *Bot) AttachClientForTest(cli *mautrix.Client) { b.setClient(cli) }
+
+// RecordEvent feeds a synthetic event into the normal handler for tests.
+func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) { b.handleEvent(ctx, evt) }

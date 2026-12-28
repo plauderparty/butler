@@ -102,9 +102,8 @@ func upInitial(app core.App) error {
 		text(pb.FieldEventType, false),
 		text(pb.FieldSender, false),
 		integer(pb.FieldOriginServerTS),
-		jsonField(pb.FieldRaw),
-		selectOne(pb.FieldSource, "sync", "transaction"),
-		selectOne(pb.FieldStatus, "pending", "processing", "done", "skipped", "failed"),
+		selectOne(pb.FieldSource, pb.InboxSourceSync, pb.InboxSourceTransaction),
+		selectOne(pb.FieldStatus, pb.InboxPending, pb.InboxProcessing, pb.InboxDone, pb.InboxSkipped, pb.InboxFailed),
 		integer(pb.FieldAttempts),
 		text(pb.FieldLastError, false),
 		date(pb.FieldProcessedAt),
@@ -194,11 +193,7 @@ func upInitial(app core.App) error {
 	follow.Fields.Add(
 		text(pb.FieldFollowSpaceID, true),
 		text(pb.FieldFollowRoomID, true),
-		boolean(pb.FieldFollowIsSpace),
-		jsonField(pb.FieldFollowVia),
-		selectOne(pb.FieldFollowStatus, pb.FollowClaimed, pb.FollowNeedsInvite),
 		boolean(pb.FieldFollowClaimed),
-		date(pb.FieldFollowUpdated),
 	)
 	follow.AddIndex("idx_bot_follow_unique", true, "space_id,room_id", "")
 	follow.AddIndex("idx_bot_follow_room", false, "room_id", "")

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,12 +116,12 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 		if splitErr != nil {
 			return nil, fmt.Errorf("parse appservice listen address: %w", splitErr)
 		}
-		var port uint16
-		if _, scanErr := fmt.Sscanf(portText, "%d", &port); scanErr != nil {
-			return nil, fmt.Errorf("parse appservice listen port: %w", scanErr)
+		port, parseErr := strconv.ParseUint(portText, 10, 16)
+		if parseErr != nil || port == 0 {
+			return nil, fmt.Errorf("parse appservice listen port %q: %w", portText, parseErr)
 		}
 		as.Host.Hostname = host
-		as.Host.Port = port
+		as.Host.Port = uint16(port)
 	}
 	if err := as.SetHomeserverURL(cfg.HomeserverURL); err != nil {
 		return nil, fmt.Errorf("configure homeserver URL for appservice: %w", err)

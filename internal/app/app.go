@@ -259,17 +259,22 @@ func (a *App) cleanup(pbApp core.App) {
 	if settings.RetentionInboxDays <= 0 {
 		return
 	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -settings.RetentionInboxDays)
-	if _, err := pbApp.DB().NewQuery("DELETE FROM matrix_inbox WHERE created < {:cutoff}").
-		Bind(dbx.Params{"cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
+	cutoff := pb.FilterDate(time.Now().UTC().AddDate(0, 0, -settings.RetentionInboxDays))
+	inboxQuery := "DELETE FROM " + pb.CollectionInbox + " WHERE " + pb.FieldCreated + " < {:cutoff}"
+	if _, err := pbApp.DB().NewQuery(inboxQuery).
+		Bind(dbx.Params{"cutoff": cutoff}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("inbox retention cleanup failed")
 	}
-	if _, err := pbApp.DB().NewQuery("DELETE FROM bot_outbox WHERE status IN ({:sent}, {:dead}) AND created < {:cutoff}").
-		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
+	outboxQuery := "DELETE FROM " + pb.CollectionOutbox +
+		" WHERE " + pb.FieldStatus + " IN ({:sent}, {:dead}) AND " + pb.FieldCreated + " < {:cutoff}"
+	if _, err := pbApp.DB().NewQuery(outboxQuery).
+		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": cutoff}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("outbox retention cleanup failed")
 	}
-	if _, err := pbApp.DB().NewQuery("DELETE FROM member_follow_jobs WHERE status IN ({:done}, {:skipped}) AND updated < {:cutoff}").
-		Bind(dbx.Params{"done": pb.JobDone, "skipped": pb.JobSkipped, "cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
+	jobsQuery := "DELETE FROM " + pb.CollectionMemberJobs +
+		" WHERE " + pb.FieldStatus + " IN ({:done}, {:skipped}) AND " + pb.FieldUpdated + " < {:cutoff}"
+	if _, err := pbApp.DB().NewQuery(jobsQuery).
+		Bind(dbx.Params{"done": pb.JobDone, "skipped": pb.JobSkipped, "cutoff": cutoff}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("member job retention cleanup failed")
 	}
 }

@@ -43,6 +43,14 @@ const (
 	JoinSourceFeatureBotFollow = "feature:bot-follow"
 )
 
+// Durable room block reasons shared by state, guard and join handling.
+const (
+	BlockedReasonBanned           = "banned from room"
+	BlockedReasonNotJoinedStartup = "not present in /joined_rooms at startup"
+	BlockedReasonOwnerKicked      = "kicked by target owner"
+	unsupportedEncryptionPrefix   = "unsupported encryption algorithm"
+)
+
 // ServerName extracts the homeserver domain from a Matrix identifier. It is
 // shared by authority, join and feature code.
 func ServerName(idLike any) string {

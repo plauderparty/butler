@@ -75,8 +75,8 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 			content := evt.Content.AsEncryption()
 			info.Encrypted = true
 			if content.Algorithm != id.AlgorithmMegolmV1 {
-				info.BlockedReason = fmt.Sprintf("unsupported encryption algorithm %q", content.Algorithm)
-			} else if strings.HasPrefix(info.BlockedReason, "unsupported encryption algorithm") {
+				info.BlockedReason = fmt.Sprintf("%s %q", unsupportedEncryptionPrefix, content.Algorithm)
+			} else if strings.HasPrefix(info.BlockedReason, unsupportedEncryptionPrefix) {
 				info.BlockedReason = ""
 			}
 			dirty = true
@@ -173,7 +173,7 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 					if info.JoinSource == "" {
 						info.JoinSource = "other"
 					}
-					if info.BlockedReason == "banned from room" || info.BlockedReason == "not present in /joined_rooms at startup" {
+					if info.BlockedReason == BlockedReasonBanned || info.BlockedReason == BlockedReasonNotJoinedStartup {
 						info.BlockedReason = ""
 					}
 					if content.IsDirect {
@@ -186,7 +186,7 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 						info.Type = pb.RoomTypeDM
 					}
 				case event.MembershipBan:
-					info.BlockedReason = "banned from room"
+					info.BlockedReason = BlockedReasonBanned
 				}
 			} else if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
 				info.IsDirect = true
@@ -590,7 +590,7 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 					info.JoinSource = "other"
 				}
 			}
-			if info.BlockedReason == "not present in /joined_rooms at startup" {
+			if info.BlockedReason == BlockedReasonNotJoinedStartup {
 				info.BlockedReason = ""
 			}
 		})
@@ -609,7 +609,7 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 	for _, info := range stale {
 		snap := b.mutateRoom(info.RoomID, func(i *RoomInfo) {
 			i.Membership = event.MembershipLeave
-			i.BlockedReason = "not present in /joined_rooms at startup"
+			i.BlockedReason = BlockedReasonNotJoinedStartup
 		})
 		b.persistRoom(snap)
 	}
@@ -651,8 +651,14 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 // migrateRoomReferences moves durable outbox rows to an upgraded room. Feature
 // state is reconciled from live room state, so no feature tables are patched.
 func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
-	if _, err := b.app.DB().NewQuery("UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed', 'sending')").
-		Bind(dbx.Params{"new": string(newID), "old": string(oldID)}).Execute(); err != nil {
+	query := "UPDATE " + pb.CollectionOutbox +
+		" SET " + pb.FieldRoomID + " = {:new}" +
+		" WHERE " + pb.FieldRoomID + " = {:old}" +
+		" AND " + pb.FieldStatus + " IN ({:pending}, {:failed}, {:sending})"
+	if _, err := b.app.DB().NewQuery(query).Bind(dbx.Params{
+		"new": string(newID), "old": string(oldID),
+		"pending": pb.OutboxPending, "failed": pb.OutboxFailed, "sending": pb.OutboxSending,
+	}).Execute(); err != nil {
 		b.log.Warn().Err(err).Str("old_room_id", string(oldID)).Str("new_room_id", string(newID)).Msg("failed to migrate outbox rows to upgraded room")
 	}
 }
