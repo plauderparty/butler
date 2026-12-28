@@ -64,13 +64,14 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if bot.Connected() && !bot.LastSync().IsZero() {
+		if bot.Connected() && bot.TransactionsReady() && !bot.LastSync().IsZero() {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !bot.Connected() || bot.LastSync().IsZero() {
-		t.Fatalf("transaction bot did not catch up: connected=%v sync=%v err=%q", bot.Connected(), bot.LastSync(), bot.AuthError())
+	if !bot.Connected() || !bot.TransactionsReady() || bot.LastSync().IsZero() {
+		t.Fatalf("transaction bot did not catch up: connected=%v ready=%v sync=%v err=%q",
+			bot.Connected(), bot.TransactionsReady(), bot.LastSync(), bot.AuthError())
 	}
 
 	reg, err := appservice.LoadRegistration(cfg.Matrix.AppserviceRegistration, "test")

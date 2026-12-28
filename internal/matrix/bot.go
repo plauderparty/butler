@@ -254,6 +254,10 @@ func (b *Bot) LastSync() time.Time {
 }
 func (b *Bot) CryptoReady() bool { return b.cryptoReady.Load() }
 
+// TransactionsReady reports whether transaction mode has completed catch-up
+// sync and can process pushed transactions.
+func (b *Bot) TransactionsReady() bool { return b.transactionsReady.Load() }
+
 func (b *Bot) AuthError() string {
 	if v, _ := b.connErr.Load().(string); v != "" {
 		return v
