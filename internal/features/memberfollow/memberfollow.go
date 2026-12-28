@@ -70,8 +70,8 @@ func (f *Feature) Register(host *feature.Host) error {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "test", Usage: "!butler member-follow test <user-mxid> [--space <id|alias>]", Summary: "Test force-joining one local user into every verified channel/sub-Space",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdTest,
+		Name: "join", Usage: "!butler member-follow [user] [--space <id|alias>]", Summary: "Join all eligible Space members, or one specified user, into every verified channel/sub-Space",
+		Targets: []spaces.Kind{spaces.KindSpace}, Default: true, Handler: f.cmdJoin,
 	}); err != nil {
 		return err
 	}
@@ -123,31 +123,30 @@ func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (fea
 	return feature.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", c.Target.ID, ok && st.Enabled, f.modeText(available, capErr))}, nil
 }
 
-// cmdTest force-joins one specified local user into every verified channel and
-// sub-Space under the target Space. It is intentionally a test action: the user
-// does not need to be a Space member, but target bans/explicit leaves are still
-// respected. It requires the Tuwunel forced-join capability.
-func (f *Feature) cmdTest(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if len(c.Args) != 1 {
-		return feature.Response{}, fmt.Errorf("usage: !butler member-follow test <user-mxid>")
+// cmdJoin joins either one specified user or, when the user argument is
+// omitted, all eligible members of the enabled Space and its verified
+// sub-Spaces. A specified user does not need to be a Space member. Existing
+// bans and explicit leaves are still respected. Forced joins are used on
+// Tuwunel for local users; invitations are used as the fallback and for remote
+// users.
+func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if len(c.Args) > 1 {
+		return feature.Response{}, fmt.Errorf("usage: !butler member-follow [user]")
 	}
-	raw := strings.TrimSpace(c.Args[0])
-	userID := id.UserID(raw)
-	if !validMXID(raw) {
-		return feature.Response{}, fmt.Errorf("%q is not a Matrix user ID", raw)
+	if len(c.Args) == 0 {
+		cache := f.spaceCache(ctx, c.Target.ID)
+		members := f.eligibleMembers(cache)
+		f.enqueueSpaceCache(ctx, c.Target.ID, cache)
+		f.Wake()
+		return feature.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
+			c.Target.ID, len(cache.targets), len(members))}, nil
+	}
+	userID, ok := normalizeUserID(c.Args[0], matrix.ServerName(f.host.Bot().UserID()))
+	if !ok {
+		return feature.Response{}, fmt.Errorf("%q is not a valid user ID or localpart", strings.TrimSpace(c.Args[0]))
 	}
 	if userID == f.host.Bot().UserID() {
-		return feature.Response{}, fmt.Errorf("cannot test-join Butler itself")
-	}
-	if !f.localUser(userID) {
-		return feature.Response{}, fmt.Errorf("test force-join only supports local users; %s is remote", userID)
-	}
-	available, capErr := f.host.ForcedJoin().Availability(ctx)
-	if !available {
-		if capErr != nil {
-			return feature.Response{}, fmt.Errorf("forced-join capability is unavailable: %w", capErr)
-		}
-		return feature.Response{}, fmt.Errorf("forced-join capability is unavailable")
+		return feature.Response{}, fmt.Errorf("cannot join Butler itself")
 	}
 	cache := f.spaceCache(ctx, c.Target.ID)
 	if len(cache.targets) == 0 {
@@ -158,9 +157,11 @@ func (f *Feature) cmdTest(ctx context.Context, c *feature.CommandContext) (featu
 		targets = append(targets, roomID)
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+	available, capErr := f.host.ForcedJoin().Availability(ctx)
+	canForce := available && f.localUser(userID)
 	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	joined, already, skipped, failed := 0, 0, 0, 0
+	forcedJoined, invited, already, skipped, failed := 0, 0, 0, 0, 0
 	var lastErr error
 	for _, roomID := range targets {
 		if joinCtx.Err() != nil {
@@ -176,33 +177,73 @@ func (f *Feature) cmdTest(ctx context.Context, c *feature.CommandContext) (featu
 			case event.MembershipBan, event.MembershipLeave, event.MembershipKnock:
 				skipped++
 				continue
+			case event.MembershipInvite:
+				if !canForce {
+					already++
+					continue
+				}
 			}
 		}
-		if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err != nil {
+		if canForce {
+			if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err == nil {
+				forcedJoined++
+				continue
+			} else if isCapabilityError(err) {
+				f.host.ForcedJoin().Invalidate()
+				canForce = false
+				capErr = err
+			} else {
+				failed++
+				lastErr = err
+				continue
+			}
+		}
+		if err := f.host.Bot().InviteUser(joinCtx, roomID, userID, "Member-follow join"); err != nil {
 			failed++
 			lastErr = err
-			if isCapabilityError(err) {
-				f.host.ForcedJoin().Invalidate()
-				break
-			}
 			continue
 		}
-		joined++
+		invited++
 	}
-	text := fmt.Sprintf("Test force-join for %s in %s\nTargets: %d\nForce-joined: %d\nAlready joined: %d\nSkipped (banned/left): %d\nFailed: %d",
-		userID, c.Target.ID, len(targets), joined, already, skipped, failed)
+	mode := "forced join (Tuwunel)"
+	if !canForce {
+		if capErr != nil {
+			mode = "invite fallback (" + capErr.Error() + ")"
+		} else if !f.localUser(userID) {
+			mode = "invite (remote user)"
+		} else {
+			mode = "invite fallback"
+		}
+	}
+	text := fmt.Sprintf("Member-follow join for %s in %s\nMode: %s\nTargets: %d\nForce-joined: %d\nInvited: %d\nAlready joined/invited: %d\nSkipped (banned/left): %d\nFailed: %d",
+		userID, c.Target.ID, mode, len(targets), forcedJoined, invited, already, skipped, failed)
 	if lastErr != nil {
 		text += "\nLast error: " + lastErr.Error()
 	}
 	return feature.Response{Text: text}, nil
 }
 
-func validMXID(raw string) bool {
-	if !strings.HasPrefix(raw, "@") {
-		return false
+// normalizeUserID accepts a full MXID, an @localpart with the bot's server,
+// or a bare localpart. When the server is omitted, the bot's homeserver is
+// used. A different explicit server is preserved so remote members who joined
+// the Space can also be invited.
+func normalizeUserID(raw, botServer string) (id.UserID, bool) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "@")
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return "", false
 	}
-	idx := strings.LastIndex(raw, ":")
-	return idx > 1 && idx < len(raw)-1
+	if idx := strings.Index(raw, ":"); idx >= 0 {
+		local, server := raw[:idx], raw[idx+1:]
+		if local == "" || server == "" || strings.Contains(server, " ") {
+			return "", false
+		}
+		return id.UserID("@" + local + ":" + server), true
+	}
+	if botServer == "" {
+		return "", false
+	}
+	return id.UserID("@" + raw + ":" + botServer), true
 }
 
 func (f *Feature) run(ctx context.Context) {
@@ -301,7 +342,10 @@ func (f *Feature) enqueueSpace(ctx context.Context, spaceID id.RoomID) {
 	if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" {
 		return
 	}
-	cache := f.spaceCache(ctx, spaceID)
+	f.enqueueSpaceCache(ctx, spaceID, f.spaceCache(ctx, spaceID))
+}
+
+func (f *Feature) enqueueSpaceCache(_ context.Context, spaceID id.RoomID, cache *spaceCache) {
 	targets := make([]id.RoomID, 0, len(cache.targets))
 	for roomID := range cache.targets {
 		targets = append(targets, roomID)

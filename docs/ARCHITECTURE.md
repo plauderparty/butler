@@ -58,9 +58,11 @@ which rooms it joined through the feature so removal/deletion leaves only
 managed rooms. `member-follow` uses durable per-user jobs, includes members of
 the enabled Space and every verified sub-Space, respects explicit
 leaves/bans/kicks, and uses Tuwunel forced joins when available or invitations
-otherwise. The effective mode is always reported. Its Owner-only `test` command
-can force-join one specified local user into every verified channel/sub-Space
-under a target Space.
+otherwise. The effective mode is always reported. Its `join` command (the feature's
+default action) joins all eligible members when no user is supplied, or one
+specified user across every verified channel/sub-Space under a target Space.
+Bare localparts use the bot's homeserver; explicit other servers are preserved
+for remote invitations.
 
 ## Public directory
 

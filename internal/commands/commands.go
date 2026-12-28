@@ -105,20 +105,46 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 		return
 	}
 	if len(args) < 2 || strings.EqualFold(args[1], "help") {
+		if len(args) == 1 {
+			if spec, manifest, ok := r.registry.DefaultCommand(featureKey); ok {
+				r.dispatch(ctx, evt, isDM, featureKey, spec, manifest, []string{})
+				return
+			}
+		}
 		r.reply(ctx, evt, r.featureHelp(featureKey))
 		return
 	}
 	command := strings.ToLower(args[1])
+	rawArgs := args[2:]
 	spec, manifest, ok := r.registry.Command(featureKey, command)
 	if !ok {
-		r.reply(ctx, evt, fmt.Sprintf("Unknown command %s for %s.\n%s", command, featureKey, r.featureHelp(featureKey)))
-		return
+		var hasDefault bool
+		spec, manifest, hasDefault = r.registry.DefaultCommand(featureKey)
+		if !hasDefault {
+			r.reply(ctx, evt, fmt.Sprintf("Unknown command %s for %s.\n%s", command, featureKey, r.featureHelp(featureKey)))
+			return
+		}
+		rawArgs = args[1:]
+		command = spec.Name
 	}
-	rest, explicit, err := parseTargetFlags(args[2:])
+	rest, explicit, err := parseTargetFlags(rawArgs)
 	if err != nil {
 		r.reply(ctx, evt, err.Error())
 		return
 	}
+	r.dispatchParsed(ctx, evt, isDM, featureKey, command, spec, manifest, rest, explicit)
+}
+
+func (r *Router) dispatch(ctx context.Context, evt *event.Event, isDM bool, featureKey string, spec feature.CommandSpec, manifest feature.Manifest, rawArgs []string) {
+	rest, explicit, err := parseTargetFlags(rawArgs)
+	if err != nil {
+		r.reply(ctx, evt, err.Error())
+		return
+	}
+	r.dispatchParsed(ctx, evt, isDM, featureKey, spec.Name, spec, manifest, rest, explicit)
+}
+
+func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, featureKey, command string, spec feature.CommandSpec, manifest feature.Manifest, rest []string, explicit *explicitTarget) {
 	if explicit != nil {
 		target, err := r.resolveTarget(ctx, *explicit)
 		if err != nil {

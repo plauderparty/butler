@@ -24,17 +24,27 @@ import (
 )
 
 type probeFeature struct {
-	calls []*feature.CommandContext
+	calls        []*feature.CommandContext
+	defaultCalls []*feature.CommandContext
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
 	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Owner}
 }
 func (p *probeFeature) Register(h *feature.Host) error {
-	return h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 		p.calls = append(p.calls, c)
 		return feature.Response{Text: "ok"}, nil
-	}})
+	}}); err != nil {
+		return err
+	}
+	return h.Command(feature.CommandSpec{
+		Name: "run", Summary: "default capture", Default: true,
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.defaultCalls = append(p.defaultCalls, c)
+			return feature.Response{Text: "default ok"}, nil
+		},
+	})
 }
 
 type harness struct {
@@ -191,4 +201,21 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestDefaultCommandFallback(t *testing.T) {
+	h := newHarness(t)
+	root, _, owner, _ := setupSpace(t, h)
+	h.message(t, root, owner, "!butler probe")
+	if len(h.probe.defaultCalls) != 1 || h.probe.defaultCalls[0].Target.ID != root {
+		t.Fatalf("default command without args failed: %d", len(h.probe.defaultCalls))
+	}
+	h.message(t, root, owner, "!butler probe kalle --space "+string(root))
+	if len(h.probe.defaultCalls) != 2 || len(h.probe.defaultCalls[1].Args) != 1 || h.probe.defaultCalls[1].Args[0] != "kalle" {
+		t.Fatalf("default command with arg/flag failed: %+v", h.probe.defaultCalls)
+	}
+	h.message(t, root, owner, "!butler probe show")
+	if len(h.probe.calls) != 1 {
+		t.Fatal("registered command stopped working after default fallback")
+	}
 }

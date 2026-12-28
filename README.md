@@ -47,7 +47,7 @@ Every feature registers commands under the framework-owned `!butler` prefix:
 !butler help
 !butler bot-follow enable|disable|status [--space <id|alias>]
 !butler member-follow enable|disable|status [--space <id|alias>]
-!butler member-follow test <user-mxid> [--space <id|alias>]
+!butler member-follow [user] [--space <id|alias>]
 !butler directory enable|disable|status [--space <id|alias>]
 !butler directory list|unlist [--room <id|alias>]
 ```
@@ -61,10 +61,14 @@ Every feature registers commands under the framework-owned `!butler` prefix:
 Enabling `member-follow` reports the effective mode: forced join on Tuwunel
 with its admin join capability, otherwise invite-only where users must accept.
 Membership is evaluated across the enabled Space and all verified sub-Spaces,
-so a user who only joined a sub-Space is included. `member-follow test <mxid>`
-is an Owner-only test action that force-joins one specified local user into
-every verified channel/sub-Space under the target Space; it requires Tuwunel
-forced-join capability and still skips bans and explicit leaves.
+so a user who only joined a sub-Space is included. `!butler member-follow`
+without a user queues all eligible members for the target Space tree.
+`!butler member-follow <user>` joins that specified user into every verified
+channel/sub-Space under the target Space without requiring Space membership.
+A bare localpart such as `kalle` resolves to `@kalle:<bot server>`, while an
+explicit other server is preserved so remote members can be invited. Forced
+joins are used for local users on Tuwunel; invitations are the fallback and
+are also used for remote users. Bans and explicit leaves are still skipped.
 Private channels on non-Tuwunel homeservers also require an owner invite for
 `bot-follow`.
 

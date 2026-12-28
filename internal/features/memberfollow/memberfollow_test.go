@@ -169,19 +169,18 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	}
 }
 
-func TestMemberFollowTestCommandForceJoinsSpecifiedUser(t *testing.T) {
+func TestMemberFollowJoinCommandForceJoinsSpecifiedUser(t *testing.T) {
 	fx := newFixture(t, true)
-	user := id.UserID("@testuser:test")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
 		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{string(user)},
+		Args:   []string{"testuser"},
 	}
-	resp, err := fx.f.cmdTest(context.Background(), ctx)
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(resp.Text, "Force-joined: 1") {
+	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "@testuser:test") {
 		t.Fatalf("response = %q", resp.Text)
 	}
 	if fx.hs.AdminJoins() != 1 {
@@ -189,23 +188,29 @@ func TestMemberFollowTestCommandForceJoinsSpecifiedUser(t *testing.T) {
 	}
 }
 
-func TestMemberFollowTestCommandRespectsBansAndAvailability(t *testing.T) {
+func TestMemberFollowJoinCommandInviteFallbackAndBans(t *testing.T) {
 	fx := newFixture(t, false)
 	user := id.UserID("@testuser:test")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
 		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{string(user)},
+		Args:   []string{"testuser"},
 	}
-	if _, err := fx.f.cmdTest(context.Background(), ctx); err == nil {
-		t.Fatal("test command succeeded without forced-join capability")
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Invited: 1") || !contains(resp.Text, "invite fallback") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.Invites(fx.channel) != 1 {
+		t.Fatalf("invites = %d, want 1", fx.hs.Invites(fx.channel))
 	}
 
 	forced := newFixture(t, true)
 	testsupport.Member(t, forced.fx.Bot, forced.channel, user, "ban")
 	ctx.Target = feature.Target{Kind: spaces.KindSpace, ID: forced.root}
-	ctx.Args = []string{string(user)}
-	resp, err := forced.f.cmdTest(context.Background(), ctx)
+	resp, err = forced.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,5 +219,50 @@ func TestMemberFollowTestCommandRespectsBansAndAvailability(t *testing.T) {
 	}
 	if forced.hs.AdminJoins() != 0 {
 		t.Fatal("banned user was force-joined")
+	}
+}
+
+func TestMemberFollowJoinCommandWithoutUserQueuesEveryone(t *testing.T) {
+	fx := newFixture(t, false)
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "queued for all eligible members") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("join-all did not queue the missing member: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobPending {
+		t.Fatalf("job status = %q", job.GetString(pb.FieldStatus))
+	}
+}
+
+func TestNormalizeUserID(t *testing.T) {
+	cases := []struct {
+		raw, server, want string
+		ok                bool
+	}{
+		{"kalle", "plauder.party", "@kalle:plauder.party", true},
+		{"@kalle", "plauder.party", "@kalle:plauder.party", true},
+		{"@kalle:plauder.party", "ignored", "@kalle:plauder.party", true},
+		{"kalle:other.org", "plauder.party", "@kalle:other.org", true},
+		{"", "plauder.party", "", false},
+		{"@", "plauder.party", "", false},
+		{"kalle:", "plauder.party", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := normalizeUserID(tc.raw, tc.server)
+		if ok != tc.ok || string(got) != tc.want {
+			t.Errorf("normalizeUserID(%q, %q) = %q, %v; want %q, %v", tc.raw, tc.server, got, ok, tc.want, tc.ok)
+		}
 	}
 }

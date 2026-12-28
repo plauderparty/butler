@@ -32,14 +32,19 @@ Enabling a Space feature is done by the Space owner in the Space chat:
 
 In a direct chat Butler asks for the target before executing a command. The
 effective forced-join or invitation fallback mode is reported when enabling
-`member-follow`. An Owner can test forced joins for one local user with:
+`member-follow`. An Owner can trigger it from a Space with:
 
 ```text
-!butler member-follow test @user:example.org [--space !space:example.org]
+!butler member-follow [kalle | @kalle | @kalle:other.org] [--space !space:example.org]
 ```
 
-This test action requires the Tuwunel forced-join capability and skips users
-who are banned or explicitly left a target.
+Omitting the user queues all eligible members of the Space and its verified
+sub-Spaces. Supplying one user joins that user into every verified
+channel/sub-Space under the target Space without requiring Space membership.
+Bare localparts use Butler's homeserver; explicit servers are preserved so
+remote users who joined the Space can be invited. Tuwunel local forced joins
+are used when available, otherwise invitations are sent. Bans and explicit
+leaves are skipped.
 
 ## Tuwunel forced joins
 

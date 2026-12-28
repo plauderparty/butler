@@ -55,6 +55,9 @@ type CommandSpec struct {
 	Summary string
 	Usage   string
 	Targets []spaces.Kind // empty means both Space and room
+	// Default marks the feature's fallback command used when the first argument
+	// is not a registered command name (or no command argument is given).
+	Default bool
 	Handler CommandHandler
 }
 
@@ -220,6 +223,19 @@ func (r *Registry) Command(featureKey, name string) (CommandSpec, Manifest, bool
 	}
 	m, ok := r.manifests[featureKey]
 	return spec, m, ok
+}
+
+// DefaultCommand returns the feature's fallback command, if one is registered.
+func (r *Registry) DefaultCommand(featureKey string) (CommandSpec, Manifest, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, spec := range r.commands[featureKey] {
+		if spec.Default {
+			m, ok := r.manifests[featureKey]
+			return spec, m, ok
+		}
+	}
+	return CommandSpec{}, Manifest{}, false
 }
 
 func (r *Registry) Commands(featureKey string) []CommandSpec {
