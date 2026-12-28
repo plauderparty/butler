@@ -1,0 +1,50 @@
+/*!
+ * Font Awesome Free 6.7.2 subset (local only - no CDN).
+ * License: https://fontawesome.com/license/free
+ *
+ * Only solid icons referenced by the public UI are included:
+ * server, arrow-right, circle-exclamation, people-group, phone, hashtag.
+ */
+
+.fa-solid {
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: antialiased;
+  display: inline-block;
+  font-family: 'Font Awesome 6 Free';
+  font-style: normal;
+  font-variant: normal;
+  font-weight: 900;
+  line-height: 1;
+  text-rendering: auto;
+}
+
+.fa-solid::before {
+  content: var(--fa);
+}
+
+.fa-server {
+  --fa: '\f233';
+}
+.fa-arrow-right {
+  --fa: '\f061';
+}
+.fa-circle-exclamation {
+  --fa: '\f06a';
+}
+.fa-people-group {
+  --fa: '\e533';
+}
+.fa-phone {
+  --fa: '\f095';
+}
+.fa-hashtag {
+  --fa: '\23';
+}
+
+@font-face {
+  font-family: 'Font Awesome 6 Free';
+  font-style: normal;
+  font-weight: 900;
+  font-display: block;
+  src: url('../webfonts/fa-solid-900.woff2') format('woff2');
+}

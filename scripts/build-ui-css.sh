@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the public website's minified CSS from the shared Plauder.Party styles.
+# Build the public website's minified CSS.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,7 +12,6 @@ mkdir -p "$NODE_DIR" "$(dirname "$OUT")"
 if [ ! -x "$NODE_DIR/node_modules/.bin/tailwindcss" ]; then
   (cd "$NODE_DIR" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund \
     "@tailwindcss/cli@${TAILWIND_VERSION:-4.3.3}" \
-    "@tailwindcss/typography@${TAILWIND_TYPOGRAPHY_VERSION:-0.5.20}" \
     "tailwindcss@${TAILWIND_VERSION:-4.3.3}" >/dev/null)
 fi
 

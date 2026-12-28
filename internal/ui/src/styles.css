@@ -1,10 +1,6 @@
 @import 'tailwindcss';
-@plugin "@tailwindcss/typography";
-
 @import './fonts.css';
-@import './shared/fontawesome.css';
-@import './shared/pagination.css';
-@import './shared/miscellaneous.css';
+@import './fontawesome.css';
 
 @source "../templates";
 
@@ -63,15 +59,6 @@
 
 body {
   @apply bg-background text-body antialiased;
-}
-
-.prose {
-  --tw-prose-body: var(--color-body);
-  --tw-prose-headings: var(--color-foreground);
-  --tw-prose-links: var(--color-primary);
-  --tw-prose-bold: var(--color-foreground);
-  --tw-prose-quotes: var(--color-body);
-  --tw-prose-quote-borders: var(--color-border);
 }
 
 .channel-row {
