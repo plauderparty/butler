@@ -149,7 +149,7 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 		source = pb.InboxSourceTransaction
 	}
 	record, created, err := recordutil.FindOrNew(b.app, pb.CollectionInbox,
-		"event_id = {:id}", dbx.Params{"id": string(evt.ID)})
+		pb.Eq(pb.FieldEventID, "id"), dbx.Params{"id": string(evt.ID)})
 	if err != nil {
 		return nil, false, err
 	}
@@ -185,7 +185,7 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 	rec.Set(pb.FieldAttempts, 1)
 	if err := b.app.Save(rec); err != nil {
 		if existing, ferr := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
-			"event_id = {:id}", map[string]any{"id": string(evt.ID)}); ferr == nil {
+			pb.Eq(pb.FieldEventID, "id"), map[string]any{"id": string(evt.ID)}); ferr == nil {
 			return existing, false, nil
 		}
 		return nil, false, err

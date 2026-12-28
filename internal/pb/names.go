@@ -5,6 +5,21 @@
 // than carried forward.
 package pb
 
+import "strings"
+
+// Filter builders keep schema field names centralised in query strings.
+func Eq(field, param string) string {
+	return field + " = {:" + param + "}"
+}
+
+func And(parts ...string) string {
+	return strings.Join(parts, " && ")
+}
+
+const (
+	FieldID = "id"
+)
+
 const (
 	CollectionSettings        = "bot_settings"
 	CollectionState           = "bot_state"

@@ -90,7 +90,7 @@ func (f *Feature) run(ctx context.Context) {
 }
 
 func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	available, err := f.host.ForcedJoin().Availability(ctx)
@@ -105,18 +105,17 @@ func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (fea
 }
 
 func (f *Feature) cmdDisable(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	return feature.Response{Text: fmt.Sprintf("Bot space follow disabled for %s. Existing room memberships are unchanged.", c.Target.ID)}, nil
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	st, ok, err := f.host.Store().Get(Key, spaces.KindSpace, c.Target.ID)
+	enabled, err := f.host.Enabled(spaces.KindSpace, c.Target.ID)
 	if err != nil {
 		return feature.Response{}, err
 	}
-	enabled := ok && st.Enabled
 	available, capErr := f.host.ForcedJoin().Availability(ctx)
 	capability := "unavailable (" + capErrText(capErr) + ")"
 	if available {
@@ -143,7 +142,7 @@ func capErrText(err error) string {
 }
 
 func (f *Feature) reconcile(ctx context.Context) {
-	settings, err := f.host.Store().Enabled(Key)
+	settings, err := f.host.EnabledSettings()
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load bot-follow settings")
 		return
@@ -308,7 +307,7 @@ func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID) {
 }
 
 func (f *Feature) referencedByAnotherSpace(excludeSpace, roomID id.RoomID) bool {
-	settings, err := f.host.Store().Enabled(Key)
+	settings, err := f.host.EnabledSettings()
 	if err != nil {
 		return true
 	}
@@ -319,7 +318,7 @@ func (f *Feature) referencedByAnotherSpace(excludeSpace, roomID id.RoomID) bool 
 		}
 	}
 	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionBotFollow,
-		"room_id = {:room}", "", 1000, 0, map[string]any{"room": string(roomID)})
+		pb.Eq(pb.FieldFollowRoomID, "room"), "", 1000, 0, map[string]any{"room": string(roomID)})
 	if err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to check other bot-follow spaces")
 		return true
@@ -342,7 +341,7 @@ type followRecord struct {
 
 func (f *Feature) recordsForSpace(spaceID id.RoomID) ([]followRecord, error) {
 	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionBotFollow,
-		"space_id = {:s}", "", 1000, 0, map[string]any{"s": string(spaceID)})
+		pb.Eq(pb.FieldFollowSpaceID, "s"), "", 1000, 0, map[string]any{"s": string(spaceID)})
 	if err != nil {
 		return nil, err
 	}
@@ -353,9 +352,14 @@ func (f *Feature) recordsForSpace(spaceID id.RoomID) ([]followRecord, error) {
 	return out, nil
 }
 
+var followTargetFilter = pb.And(
+	pb.Eq(pb.FieldFollowSpaceID, "s"),
+	pb.Eq(pb.FieldFollowRoomID, "r"),
+)
+
 func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 	rec, err := f.host.Bot().App().FindFirstRecordByFilter(pb.CollectionBotFollow,
-		"space_id = {:s} && room_id = {:r}", dbx.Params{"s": string(spaceID), "r": string(roomID)})
+		followTargetFilter, dbx.Params{"s": string(spaceID), "r": string(roomID)})
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to load bot-follow record")
@@ -368,7 +372,7 @@ func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, claimed bool) {
 	app := f.host.Bot().App()
 	rec, created, err := recordutil.FindOrNew(app, pb.CollectionBotFollow,
-		"space_id = {:s} && room_id = {:r}", dbx.Params{"s": string(spaceID), "r": string(roomID)})
+		followTargetFilter, dbx.Params{"s": string(spaceID), "r": string(roomID)})
 	if err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to load bot-follow record")
 		return

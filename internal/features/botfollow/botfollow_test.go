@@ -50,7 +50,7 @@ func TestEnableDefaultsOffAndReportsCapability(t *testing.T) {
 	fx := newFixture(t, false)
 	root := id.RoomID("!space:test")
 	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
-	if _, ok, _ := fx.f.host.Store().Get(Key, spaces.KindSpace, root); ok {
+	if _, ok, _ := fx.f.host.Setting(spaces.KindSpace, root); ok {
 		t.Fatal("feature must default to off")
 	}
 	ctx := &feature.CommandContext{Feature: Key, Actor: fx.owner, Role: access.Owner, Target: feature.Target{Kind: spaces.KindSpace, ID: root}}
@@ -61,8 +61,7 @@ func TestEnableDefaultsOffAndReportsCapability(t *testing.T) {
 	if !contains(resp.Text, "Forced joins are unavailable") || !contains(resp.Text, "private") {
 		t.Fatalf("enable response did not explain fallback: %q", resp.Text)
 	}
-	st, ok, _ := fx.f.host.Store().Get(Key, spaces.KindSpace, root)
-	if !ok || !st.Enabled {
+	if enabled, _ := fx.f.host.Enabled(spaces.KindSpace, root); !enabled {
 		t.Fatal("enable did not persist")
 	}
 }
@@ -79,7 +78,7 @@ func TestRemovedManagedRoomIsLeftButIndependentInviteIsKept(t *testing.T) {
 	testsupport.Child(t, fx.fx.Bot, root, invited, true)
 	fx.fx.Bot.UpdateRoomMeta(managed, func(info *matrix.RoomInfo) { info.JoinSource = "feature:bot-follow" })
 	fx.fx.Bot.UpdateRoomMeta(invited, func(info *matrix.RoomInfo) { info.JoinSource = "invite:owner" })
-	if err := fx.f.host.Store().Set(Key, spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
 	fx.f.reconcile(context.Background())
@@ -113,7 +112,7 @@ func TestPrivateChannelNeedsInviteWithoutCapability(t *testing.T) {
 	testsupport.Room(t, fx.fx.Bot, private, "Private", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	testsupport.Member(t, fx.fx.Bot, private, fx.fx.Bot.UserID(), "leave")
 	testsupport.Child(t, fx.fx.Bot, root, private, true)
-	_ = fx.f.host.Store().Set(Key, spaces.KindSpace, root, true, nil, fx.owner)
+	_ = fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner)
 	fx.f.reconcile(context.Background())
 	rec, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionBotFollow, "space_id = {:s} && room_id = {:r}", map[string]any{"s": string(root), "r": string(private)})
 	if err != nil {

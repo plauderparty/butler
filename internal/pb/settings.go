@@ -46,7 +46,7 @@ func DefaultSettings(cfg *config.Config) Settings {
 }
 
 func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
-	rec, created, err := recordutil.FindOrNew(app, CollectionSettings, "id = {:id}", dbx.Params{"id": SettingsRecordID})
+	rec, created, err := recordutil.FindOrNew(app, CollectionSettings, Eq(FieldID, "id"), dbx.Params{"id": SettingsRecordID})
 	if err != nil {
 		return nil, fmt.Errorf("load settings record: %w", err)
 	}
@@ -65,7 +65,7 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	if cfg == nil {
 		cfg = config.Defaults()
 	}
-	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}", map[string]any{"id": SettingsRecordID})
+	rec, err := app.FindFirstRecordByFilter(CollectionSettings, Eq(FieldID, "id"), map[string]any{"id": SettingsRecordID})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return DefaultSettings(cfg), nil
@@ -147,7 +147,7 @@ func (s Settings) Validate() error {
 }
 
 func GetState(app core.App, key string, out any) (bool, error) {
-	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	rec, err := app.FindFirstRecordByFilter(CollectionState, Eq(FieldStateKey, "key"), map[string]any{"key": key})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -158,7 +158,7 @@ func GetState(app core.App, key string, out any) (bool, error) {
 	if err != nil {
 		return true, fmt.Errorf("encode state %q: %w", key, err)
 	}
-	if out != nil {
+	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return true, fmt.Errorf("decode state %q: %w", key, err)
 		}
@@ -182,7 +182,7 @@ func SetState(app core.App, key string, value any) error {
 }
 
 func DeleteState(app core.App, key string) error {
-	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	rec, err := app.FindFirstRecordByFilter(CollectionState, Eq(FieldStateKey, "key"), map[string]any{"key": key})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

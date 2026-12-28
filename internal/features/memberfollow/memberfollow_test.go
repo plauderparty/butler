@@ -50,7 +50,7 @@ func newFixture(t *testing.T, forced bool) *fixture {
 	testsupport.Room(t, fx.Bot, ff.root, "Space", "space", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100, ff.alice: 0})
 	testsupport.Room(t, fx.Bot, ff.channel, "Channel", "room", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100})
 	testsupport.Child(t, fx.Bot, ff.root, ff.channel, true)
-	if err := f.host.Store().Set(Key, spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
 		t.Fatal(err)
 	}
 	f.log = log
@@ -154,7 +154,7 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	testsupport.Room(t, fx.Bot, channel, "Sibling channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	testsupport.Child(t, fx.Bot, root, sub, true)
 	testsupport.Child(t, fx.Bot, root, channel, true)
-	if err := f.host.Store().Set(Key, spaces.KindSpace, root, true, nil, owner); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, root, true, nil, owner); err != nil {
 		t.Fatal(err)
 	}
 	f.reconcile(context.Background())

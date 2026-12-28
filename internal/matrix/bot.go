@@ -362,19 +362,16 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.reconcileJoinedRooms(ctx)
 
 	b.workers.Do(func() {
-		b.wg.Add(3)
-		go func() {
-			defer b.wg.Done()
-			b.outbox.Run(ctx)
-		}()
-		go func() {
-			defer b.wg.Done()
-			b.joins.Run(ctx)
-		}()
-		go func() {
-			defer b.wg.Done()
-			b.flushMembers(ctx)
-		}()
+		startWorker := func(run func(context.Context)) {
+			b.wg.Add(1)
+			go func() {
+				defer b.wg.Done()
+				run(ctx)
+			}()
+		}
+		startWorker(b.outbox.Run)
+		startWorker(b.joins.Run)
+		startWorker(b.flushMembers)
 	})
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).

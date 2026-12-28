@@ -364,7 +364,7 @@ func (b *Bot) flushPendingCounts() {
 
 func (b *Bot) upsertMemberRecord(u MemberUpdate) error {
 	rec, created, err := recordutil.FindOrNew(b.app, pb.CollectionRoomMembers,
-		"room = {:room} && user_id = {:user}",
+		pb.And(pb.Eq(pb.FieldRoom, "room"), pb.Eq(pb.FieldUserID, "user")),
 		dbx.Params{"room": string(u.RoomID), "user": string(u.UserID)})
 	if err != nil {
 		return err
@@ -390,7 +390,7 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	}
 	if rec == nil {
 		rec, err = b.app.FindFirstRecordByFilter(pb.CollectionRooms,
-			"room_id = {:id}", map[string]any{"id": string(info.RoomID)})
+			pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(info.RoomID)})
 	}
 	if err != nil || rec == nil {
 		collection, cerr := b.app.FindCollectionByNameOrId(pb.CollectionRooms)
@@ -624,7 +624,7 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 	}
 	b.userSeen[string(u.UserID)] = fingerprint
 	b.usersMu.Unlock()
-	rec, created, err := recordutil.FindOrNew(b.app, pb.CollectionUsers, "mxid = {:mxid}", dbx.Params{"mxid": string(u.UserID)})
+	rec, created, err := recordutil.FindOrNew(b.app, pb.CollectionUsers, pb.Eq(pb.FieldMXID, "mxid"), dbx.Params{"mxid": string(u.UserID)})
 	if err != nil {
 		b.usersMu.Lock()
 		delete(b.userSeen, string(u.UserID))

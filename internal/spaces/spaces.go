@@ -15,13 +15,14 @@ import (
 
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 )
 
 type Kind string
 
 const (
-	KindSpace Kind = "space"
-	KindRoom  Kind = "room"
+	KindSpace Kind = pb.RoomTypeSpace
+	KindRoom  Kind = pb.RoomTypeRoom
 )
 
 type Target struct {

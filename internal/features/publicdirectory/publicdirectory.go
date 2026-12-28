@@ -79,7 +79,7 @@ func (f *Feature) cmdEnable(_ context.Context, c *feature.CommandContext) (featu
 	if !f.host.Bot().Settings().DirectoryEnabled {
 		return feature.Response{}, errors.New("public directory is disabled on this server (PUBLIC_DIRECTORY_ENABLED=false)")
 	}
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	f.site.Trigger()
@@ -87,7 +87,7 @@ func (f *Feature) cmdEnable(_ context.Context, c *feature.CommandContext) (featu
 }
 
 func (f *Feature) cmdDisable(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	f.site.Trigger()
@@ -95,11 +95,11 @@ func (f *Feature) cmdDisable(_ context.Context, c *feature.CommandContext) (feat
 }
 
 func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	st, ok, err := f.host.Store().Get(Key, spaces.KindSpace, c.Target.ID)
+	enabled, err := f.host.Enabled(spaces.KindSpace, c.Target.ID)
 	if err != nil {
 		return feature.Response{}, err
 	}
-	return feature.Response{Text: fmt.Sprintf("Public directory for %s\nEnabled: %t\nServer-wide switch: %t", c.Target.ID, ok && st.Enabled, f.host.Bot().Settings().DirectoryEnabled)}, nil
+	return feature.Response{Text: fmt.Sprintf("Public directory for %s\nEnabled: %t\nServer-wide switch: %t", c.Target.ID, enabled, f.host.Bot().Settings().DirectoryEnabled)}, nil
 }
 
 func (f *Feature) cmdList(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -113,7 +113,7 @@ func (f *Feature) cmdList(_ context.Context, c *feature.CommandContext) (feature
 	if !ok {
 		return feature.Response{}, errors.New("this channel is not in a Space with the public directory enabled")
 	}
-	if err := f.host.Store().Set(Key, spaces.KindRoom, c.Target.ID, true, map[string]any{"space_id": string(spaceID)}, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindRoom, c.Target.ID, true, map[string]any{"space_id": string(spaceID)}, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	f.site.Trigger()
@@ -121,7 +121,7 @@ func (f *Feature) cmdList(_ context.Context, c *feature.CommandContext) (feature
 }
 
 func (f *Feature) cmdUnlist(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindRoom, c.Target.ID, false, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindRoom, c.Target.ID, false, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	f.site.Trigger()
@@ -130,11 +130,11 @@ func (f *Feature) cmdUnlist(_ context.Context, c *feature.CommandContext) (featu
 
 func (f *Feature) publishedParent(roomID id.RoomID) (id.RoomID, bool, error) {
 	for _, parentID := range f.host.Spaces().VerifiedParents(roomID) {
-		st, ok, err := f.host.Store().Get(Key, spaces.KindSpace, parentID)
+		enabled, err := f.host.Enabled(spaces.KindSpace, parentID)
 		if err != nil {
 			return "", false, err
 		}
-		if ok && st.Enabled {
+		if enabled {
 			return parentID, true, nil
 		}
 	}
@@ -146,7 +146,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 	if !f.host.Bot().Settings().DirectoryEnabled {
 		return nil, errors.New("public directory is disabled")
 	}
-	settings, err := f.host.Store().Enabled(Key)
+	settings, err := f.host.EnabledSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func (f *Feature) appendHierarchyChildren(ctx context.Context, parentID id.RoomI
 }
 
 func (f *Feature) roomListed(roomID id.RoomID, joinRule event.JoinRule, parentID id.RoomID) (listed, manual bool, err error) {
-	st, ok, err := f.host.Store().Get(Key, spaces.KindRoom, roomID)
+	st, ok, err := f.host.Setting(spaces.KindRoom, roomID)
 	if err != nil {
 		// Fail closed: a database error must not expose a hidden room.
 		return false, false, err

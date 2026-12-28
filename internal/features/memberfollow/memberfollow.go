@@ -101,7 +101,7 @@ func (f *Feature) modeText(available bool, err error) string {
 }
 
 func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	available, capErr := f.host.ForcedJoin().Availability(ctx)
@@ -110,19 +110,19 @@ func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (fea
 }
 
 func (f *Feature) cmdDisable(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if err := f.host.Store().Set(Key, spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
 		return feature.Response{}, err
 	}
 	return feature.Response{Text: fmt.Sprintf("Space member follow disabled for %s. Existing room memberships are unchanged.", c.Target.ID)}, nil
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	st, ok, err := f.host.Store().Get(Key, spaces.KindSpace, c.Target.ID)
+	enabled, err := f.host.Enabled(spaces.KindSpace, c.Target.ID)
 	if err != nil {
 		return feature.Response{}, err
 	}
 	available, capErr := f.host.ForcedJoin().Availability(ctx)
-	return feature.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", c.Target.ID, ok && st.Enabled, f.modeText(available, capErr))}, nil
+	return feature.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", c.Target.ID, enabled, f.modeText(available, capErr))}, nil
 }
 
 // cmdJoin joins either one specified user or, when the user argument is
@@ -266,7 +266,7 @@ func (f *Feature) run(ctx context.Context) {
 }
 
 func (f *Feature) reconcile(ctx context.Context) {
-	settings, err := f.host.Store().Enabled(Key)
+	settings, err := f.host.EnabledSettings()
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load member-follow settings")
 		return
@@ -371,7 +371,7 @@ func (f *Feature) enqueueSpaceCache(spaceID id.RoomID, cache *spaceCache) {
 	members := f.eligibleMembers(cache)
 	existing := make(map[roomUser]struct{})
 	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionMemberJobs,
-		"space_id = {:s}", "", 10000, 0, dbx.Params{"s": string(spaceID)})
+		pb.Eq(pb.FieldJobSpaceID, "s"), "", 10000, 0, dbx.Params{"s": string(spaceID)})
 	if err != nil {
 		f.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("failed to load member jobs")
 		return
@@ -425,7 +425,8 @@ func (f *Feature) createJob(spaceID, roomID id.RoomID, userID id.UserID) {
 func (f *Feature) processJobs(ctx context.Context) {
 	now := time.Now().UTC().Add(time.Second)
 	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionMemberJobs,
-		"status = {:pending} || status = {:failed}", "next_attempt_at", 500, 0,
+		pb.Eq(pb.FieldStatus, "pending")+" || "+pb.Eq(pb.FieldStatus, "failed"),
+		pb.FieldNextAttemptAt, 500, 0,
 		map[string]any{"pending": pb.JobPending, "failed": pb.JobFailed})
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load member jobs")
@@ -456,12 +457,12 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 	spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
 	roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
 	userID := id.UserID(job.GetString(pb.FieldJobUserID))
-	st, stOK, stErr := f.host.Store().Get(Key, spaces.KindSpace, spaceID)
-	if stErr != nil {
-		f.retryJob(job, "", stErr)
+	enabled, err := f.host.Enabled(spaces.KindSpace, spaceID)
+	if err != nil {
+		f.retryJob(job, "", err)
 		return
 	}
-	if !stOK || !st.Enabled {
+	if !enabled {
 		if err := app.Delete(job); err != nil {
 			f.log.Debug().Err(err).Str("job_id", job.Id).Msg("failed to delete disabled member job")
 		}

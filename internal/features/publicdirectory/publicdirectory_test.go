@@ -59,7 +59,7 @@ func newFixture(t *testing.T, global bool) *fixture {
 	testsupport.Room(t, fx.Bot, ff.private, "Private", "room", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100})
 	testsupport.Child(t, fx.Bot, ff.root, ff.pub, true)
 	testsupport.Child(t, fx.Bot, ff.root, ff.private, true)
-	if err := f.host.Store().Set(Key, spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
+	if err := f.host.SetEnabled(spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
 		t.Fatal(err)
 	}
 	return ff
@@ -88,7 +88,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	if e := child(snap, fx.private); e != nil {
 		t.Fatalf("private channel listed without opt-in: %+v", e)
 	}
-	if err := fx.f.host.Store().Set(Key, spaces.KindRoom, fx.private, true, nil, fx.owner); err != nil {
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, fx.private, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
 	snap, err = fx.f.Build(context.Background())
@@ -99,7 +99,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	if e := child(snap, fx.private); e == nil || !e.Listed || e.Public || !e.Manual {
 		t.Fatalf("manually listed private channel = %+v", e)
 	}
-	if err := fx.f.host.Store().Set(Key, spaces.KindRoom, fx.pub, false, nil, fx.owner); err != nil {
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, fx.pub, false, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
 	snap, _ = fx.f.Build(context.Background())
@@ -114,10 +114,10 @@ func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
 	root2 := id.RoomID("!space2:test")
 	testsupport.Room(t, fx.fx.Bot, root2, "Second Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	testsupport.Child(t, fx.fx.Bot, root2, fx.private, true)
-	if err := fx.f.host.Store().Set(Key, spaces.KindSpace, root2, true, nil, fx.owner); err != nil {
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root2, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := fx.f.host.Store().Set(Key, spaces.KindRoom, fx.private, true,
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, fx.private, true,
 		map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
 		t.Fatal(err)
 	}

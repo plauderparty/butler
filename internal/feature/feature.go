@@ -89,13 +89,36 @@ type Host struct {
 func (h *Host) Bot() *matrix.Bot                { return h.bot }
 func (h *Host) Spaces() *spaces.Service         { return h.spaces }
 func (h *Host) ForcedJoin() *forcedjoin.Service { return h.forcedJoin }
-func (h *Host) Store() *Store                   { return h.store }
 
 func (h *Host) Subscribe(sub events.Subscription) {
 	if sub.Name == "" {
 		sub.Name = h.key
 	}
 	h.bus.Subscribe(sub)
+}
+
+// Setting returns this feature's setting for one target.
+func (h *Host) Setting(targetType spaces.Kind, targetID id.RoomID) (Setting, bool, error) {
+	return h.store.Get(h.key, targetType, targetID)
+}
+
+// SetEnabled persists this feature's enabled flag and optional config for one target.
+func (h *Host) SetEnabled(targetType spaces.Kind, targetID id.RoomID, enabled bool, cfg any, actor id.UserID) error {
+	return h.store.Set(h.key, targetType, targetID, enabled, cfg, actor)
+}
+
+// Enabled reports whether this feature is enabled for one target.
+func (h *Host) Enabled(targetType spaces.Kind, targetID id.RoomID) (bool, error) {
+	st, ok, err := h.store.Get(h.key, targetType, targetID)
+	if err != nil {
+		return false, err
+	}
+	return ok && st.Enabled, nil
+}
+
+// EnabledSettings returns all enabled settings scoped to this feature.
+func (h *Host) EnabledSettings() ([]Setting, error) {
+	return h.store.Enabled(h.key)
 }
 
 // OnStart registers a background worker. It is invoked once after Matrix and
@@ -291,9 +314,14 @@ type Setting struct {
 
 func NewStore(app core.App) *Store { return &Store{app: app} }
 
+var settingTargetFilter = pb.And(
+	pb.Eq(pb.FieldFeature, "f"),
+	pb.Eq(pb.FieldTargetType, "t"),
+	pb.Eq(pb.FieldTargetID, "id"),
+)
+
 func (s *Store) Get(featureKey string, targetType spaces.Kind, targetID id.RoomID) (Setting, bool, error) {
-	rec, err := s.app.FindFirstRecordByFilter(pb.CollectionFeatureSettings,
-		"feature = {:f} && target_type = {:t} && target_id = {:id}",
+	rec, err := s.app.FindFirstRecordByFilter(pb.CollectionFeatureSettings, settingTargetFilter,
 		map[string]any{"f": featureKey, "t": string(targetType), "id": string(targetID)})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -305,8 +333,7 @@ func (s *Store) Get(featureKey string, targetType spaces.Kind, targetID id.RoomI
 }
 
 func (s *Store) Set(featureKey string, targetType spaces.Kind, targetID id.RoomID, enabled bool, cfg any, actor id.UserID) error {
-	rec, created, err := recordutil.FindOrNew(s.app, pb.CollectionFeatureSettings,
-		"feature = {:f} && target_type = {:t} && target_id = {:id}",
+	rec, created, err := recordutil.FindOrNew(s.app, pb.CollectionFeatureSettings, settingTargetFilter,
 		dbx.Params{"f": featureKey, "t": string(targetType), "id": string(targetID)})
 	if err != nil {
 		return err
@@ -329,7 +356,7 @@ func (s *Store) Set(featureKey string, targetType spaces.Kind, targetID id.RoomI
 
 func (s *Store) List(featureKey string) ([]Setting, error) {
 	records, err := s.app.FindRecordsByFilter(pb.CollectionFeatureSettings,
-		"feature = {:f}", "target_type,target_id", 1000, 0, map[string]any{"f": featureKey})
+		pb.Eq(pb.FieldFeature, "f"), pb.FieldTargetType+","+pb.FieldTargetID, 1000, 0, map[string]any{"f": featureKey})
 	if err != nil {
 		return nil, err
 	}

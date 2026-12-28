@@ -160,7 +160,7 @@ func upInitial(app core.App) error {
 	features := core.NewBaseCollection(pb.CollectionFeatureSettings)
 	features.Fields.Add(
 		text(pb.FieldFeature, true),
-		selectOne(pb.FieldTargetType, "space", "room"),
+		selectOne(pb.FieldTargetType, pb.RoomTypeSpace, pb.RoomTypeRoom),
 		text(pb.FieldTargetID, true),
 		boolean(pb.FieldEnabled),
 		jsonField(pb.FieldConfig),

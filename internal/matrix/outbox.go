@@ -114,8 +114,9 @@ func (o *Outbox) dispatchDue(ctx context.Context) error {
 	now := time.Now().UTC()
 	records, err := o.bot.app.FindRecordsByFilter(
 		pb.CollectionOutbox,
-		"(status = {:pending} || status = {:failed}) && next_attempt_at <= {:now}",
-		"next_attempt_at,created",
+		"("+pb.Eq(pb.FieldStatus, "pending")+" || "+pb.Eq(pb.FieldStatus, "failed")+") && "+
+			pb.FieldNextAttemptAt+" <= {:now}",
+		pb.FieldNextAttemptAt+","+pb.FieldCreated,
 		outboxBatch,
 		0,
 		map[string]any{
