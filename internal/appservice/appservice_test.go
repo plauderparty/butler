@@ -5,6 +5,7 @@ package appservice_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -87,6 +88,42 @@ func TestWriteRegistrationPreservesTokensAndValidatesIdentity(t *testing.T) {
 	}
 	if _, err := appservice.LoadRegistration(path, "other.example.org"); err == nil {
 		t.Fatal("mismatched bot identity must be rejected")
+	}
+}
+
+func TestWriteRegistrationModes(t *testing.T) {
+	dir := t.TempDir()
+	for _, mode := range []os.FileMode{0, 0o640} {
+		path := filepath.Join(dir, fmt.Sprintf("registration-%o.yaml", mode))
+		if _, err := appservice.WriteRegistration(appservice.GenerateOptions{
+			Path:      path,
+			ID:        "butler",
+			BotUserID: "@butler:example.org",
+			URL:       "http://butler:2938",
+			Mode:      mode,
+		}); err != nil {
+			t.Fatalf("WriteRegistration(mode %o): %v", mode, err)
+		}
+		want := mode
+		if want == 0 {
+			want = 0o600
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("mode %o file permissions = %o, want %o", mode, got, want)
+		}
+	}
+	if _, err := appservice.WriteRegistration(appservice.GenerateOptions{
+		Path:      filepath.Join(dir, "unsafe.yaml"),
+		ID:        "butler",
+		BotUserID: "@butler:example.org",
+		URL:       "http://butler:2938",
+		Mode:      0o644,
+	}); err == nil {
+		t.Fatal("world-readable registration must be rejected")
 	}
 }
 

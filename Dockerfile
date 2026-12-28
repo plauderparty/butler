@@ -14,21 +14,31 @@ ENV CGO_ENABLED=0 \
     GOOS=linux \
     GOTOOLCHAIN=local
 
-RUN apk add --no-cache ca-certificates git tzdata
+RUN apk add --no-cache ca-certificates git
 
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
-COPY . .
+# Copy only build inputs. Keeping this an allowlist prevents local databases,
+# environment files or other workspace content from entering build caches.
+COPY main.go ./
+COPY internal ./internal
+COPY plugins ./plugins
+COPY migrations ./migrations
+COPY scripts/build.sh ./scripts/build.sh
+COPY LICENSE NOTICE ./
 
-ARG VERSION
-ARG COMMIT
-ARG BUILD_DATE
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     VERSION="${VERSION}" COMMIT="${COMMIT}" BUILD_DATE="${BUILD_DATE}" \
-    sh scripts/build.sh /out/butler
+    sh scripts/build.sh /out/butler \
+    && mkdir -p /runtime/pb_data /runtime/tmp /runtime/licenses \
+    && chown 10001:10001 /runtime/pb_data /runtime/tmp \
+    && cp LICENSE NOTICE /runtime/licenses/
 
 # ---------------------------------------------------------------------------
 # Development
@@ -64,20 +74,36 @@ ENTRYPOINT ["/usr/local/bin/devserve"]
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
-FROM ${ALPINE_IMAGE} AS runtime
+# The runtime consists of one static binary plus CA roots and license notices.
+# Timezone data is embedded in the binary. There is deliberately no shell,
+# package manager, libc or download utility for a compromised process to use.
+FROM scratch AS runtime
 
-RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S -g 10001 butler \
-    && adduser -S -D -H -u 10001 -G butler butler \
-    && mkdir -p /pb_data \
-    && chown -R butler:butler /pb_data
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
+
+LABEL org.opencontainers.image.title="butler" \
+      org.opencontainers.image.description="Matrix butler bot with a PocketBase backend" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later" \
+      org.opencontainers.image.source="https://github.com/plauderparty/butler" \
+      org.opencontainers.image.url="https://github.com/plauderparty/butler" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
+COPY --from=build /out/butler /app/butler
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build --chown=10001:10001 /runtime/pb_data /pb_data
+COPY --from=build --chown=10001:10001 /runtime/tmp /tmp
+COPY --from=build /runtime/licenses /licenses
 
 WORKDIR /app
-COPY --from=build /out/butler /app/butler
-
 USER 10001:10001
 
-ENV PB_DATA_DIR=/pb_data \
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    PB_DATA_DIR=/pb_data \
     PB_HTTP_ADDR=0.0.0.0:8090 \
     TZ=UTC
 
@@ -85,12 +111,7 @@ EXPOSE 8090
 VOLUME ["/pb_data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8090/healthz >/dev/null 2>&1 || exit 1
+  CMD ["/app/butler", "healthcheck"]
 
 ENTRYPOINT ["/app/butler"]
 CMD ["serve"]
-
-LABEL org.opencontainers.image.title="butler" \
-      org.opencontainers.image.description="Matrix butler bot with a PocketBase backend" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later" \
-      org.opencontainers.image.source="https://github.com/plauderparty/butler"

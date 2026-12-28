@@ -22,6 +22,11 @@ import (
 // socket. The homeserver process/group needs read/write access to connect.
 const DefaultSocketMode os.FileMode = 0o660
 
+// DefaultRegistrationMode keeps the registration file readable only by the
+// Butler user. Group-readable mode (0640) is available for a dedicated shared
+// group when a homeserver must read the same file.
+const DefaultRegistrationMode os.FileMode = 0o600
+
 // ListenSpec is the parsed local listener address for the appservice endpoint.
 type ListenSpec struct {
 	Network  string
@@ -159,6 +164,8 @@ type GenerateOptions struct {
 	// Transactions enables transaction-pushed events and the encryption
 	// bookkeeping flags needed for a sync-less E2EE client.
 	Transactions bool
+	// Mode is the registration file mode. Zero uses DefaultRegistrationMode.
+	Mode os.FileMode
 }
 
 // GeneratedRegistration returns the registration for a bot identity and
@@ -232,10 +239,17 @@ func WriteRegistration(opts GenerateOptions) (*appservice.Registration, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode appservice registration: %w", err)
 	}
-	if err := os.WriteFile(opts.Path, []byte(yamlText), 0o600); err != nil {
+	mode := opts.Mode
+	if mode == 0 {
+		mode = DefaultRegistrationMode
+	}
+	if mode != 0o600 && mode != 0o640 {
+		return nil, fmt.Errorf("registration mode must be 0600 or 0640, got %04o", mode)
+	}
+	if err := os.WriteFile(opts.Path, []byte(yamlText), mode); err != nil {
 		return nil, fmt.Errorf("write registration %q: %w", opts.Path, err)
 	}
-	if err := os.Chmod(opts.Path, 0o600); err != nil {
+	if err := os.Chmod(opts.Path, mode); err != nil {
 		return nil, fmt.Errorf("set registration permissions %q: %w", opts.Path, err)
 	}
 	return reg, nil

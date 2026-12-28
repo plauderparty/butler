@@ -4,10 +4,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	_ "time/tzdata"
 
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
@@ -20,6 +22,7 @@ import (
 	"github.com/plauderparty/butler/internal/app"
 	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/healthcheck"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -32,6 +35,16 @@ var (
 )
 
 func main() {
+	// The container probe must work without loading application configuration
+	// or opening the database. Keep it ahead of config.Load().
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		if err := healthcheck.Run(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "healthcheck:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "configuration error:", err)
@@ -47,6 +60,7 @@ func main() {
 		Automigrate:  false,
 	})
 	a.PB.RootCmd.AddCommand(newVersionCommand())
+	a.PB.RootCmd.AddCommand(newHealthcheckCommand())
 	a.PB.RootCmd.AddCommand(newAppserviceCommand(cfg))
 	serveCmd := newServeCommand(a.PB, cfg)
 	a.PB.RootCmd.AddCommand(serveCmd)
@@ -105,6 +119,17 @@ func newVersionCommand() *cobra.Command {
 	}
 }
 
+func newHealthcheckCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:          "healthcheck",
+		Short:        "Probe the local /healthz endpoint",
+		SilenceUsage: true,
+		RunE: func(command *cobra.Command, args []string) error {
+			return healthcheck.Run(command.Context())
+		},
+	}
+}
+
 func newAppserviceCommand(cfg *config.Config) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "appservice",
@@ -130,6 +155,7 @@ func newAppserviceCommand(cfg *config.Config) *cobra.Command {
 				BotUserID:    botUserID,
 				URL:          m.AppserviceURL,
 				Transactions: m.UsesTransactions(),
+				Mode:         m.AppserviceRegistrationMode,
 			})
 			if err != nil {
 				return err

@@ -262,12 +262,32 @@ func TestEnvDuration(t *testing.T) {
 	}
 }
 
+func TestAppserviceRegistrationMode(t *testing.T) {
+	clearEnv(t)
+	if cfg, err := Load(); err != nil {
+		t.Fatal(err)
+	} else if cfg.Matrix.AppserviceRegistrationMode != 0o600 {
+		t.Fatalf("default registration mode = %04o, want 0600", cfg.Matrix.AppserviceRegistrationMode)
+	}
+	t.Setenv("MATRIX_APPSERVICE_REGISTRATION_MODE", "0640")
+	if cfg, err := Load(); err != nil {
+		t.Fatal(err)
+	} else if cfg.Matrix.AppserviceRegistrationMode != 0o640 {
+		t.Fatalf("registration mode = %04o, want 0640", cfg.Matrix.AppserviceRegistrationMode)
+	}
+	t.Setenv("MATRIX_APPSERVICE_REGISTRATION_MODE", "0644")
+	if _, err := Load(); err == nil {
+		t.Fatal("world-readable registration mode must be rejected")
+	}
+}
+
 func clearEnv(t *testing.T) {
 	t.Helper()
 	vars := []string{
 		"MATRIX_HOMESERVER_URL", "MATRIX_SERVER_NAME", "MATRIX_BOT_LOCALPART",
 		"MATRIX_APPSERVICE_ID", "MATRIX_APPSERVICE_REGISTRATION", "MATRIX_APPSERVICE_URL",
-		"MATRIX_APPSERVICE_SOCKET_MODE", "MATRIX_APPSERVICE_EVENT_MODE",
+		"MATRIX_APPSERVICE_REGISTRATION_MODE", "MATRIX_APPSERVICE_SOCKET_MODE",
+		"MATRIX_APPSERVICE_EVENT_MODE",
 		"MATRIX_DEVICE_ID", "MATRIX_DEVICE_NAME", "MATRIX_DISPLAY_NAME", "MATRIX_PRESENCE",
 		"MATRIX_PROFILE_SYNC_MODE", "MATRIX_E2EE_ENABLED", "MATRIX_E2EE_REQUIRED",
 		"MATRIX_CRYPTO_PICKLE_KEY", "MATRIX_INVITE_SPACE_MODE", "MATRIX_INVITE_ROOM_MODE",

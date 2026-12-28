@@ -97,12 +97,13 @@ type Matrix struct {
 	ServerName    string
 	// BotLocalpart and the appservice ID/URL are used only when generating a
 	// registration file; running instances read identity and endpoint from it.
-	BotLocalpart           string
-	AppserviceID           string
-	AppserviceRegistration string
-	AppserviceURL          string
-	AppserviceSocketMode   os.FileMode
-	AppserviceEventMode    string
+	BotLocalpart               string
+	AppserviceID               string
+	AppserviceRegistration     string
+	AppserviceRegistrationMode os.FileMode
+	AppserviceURL              string
+	AppserviceSocketMode       os.FileMode
+	AppserviceEventMode        string
 
 	DeviceID   string
 	DeviceName string
@@ -177,20 +178,21 @@ func Defaults() *Config {
 			AuditDays: 180,
 		},
 		Matrix: Matrix{
-			BotLocalpart:         "butler",
-			AppserviceID:         "butler",
-			AppserviceURL:        "unix:///run/butler/appservice.sock",
-			AppserviceSocketMode: appservice.DefaultSocketMode,
-			AppserviceEventMode:  EventModeSync,
-			DeviceID:             "BUTLER",
-			DeviceName:           "Butler",
-			DisplayName:          "Butler",
-			AvatarDir:            defaultAvatarDir(defaultDataDir),
-			AvatarSyncInterval:   defaultAvatarSyncInterval,
-			Presence:             PresenceOnline,
-			ProfileSyncMode:      ProfileSyncEnv,
-			E2EE:                 true,
-			RequireE2EE:          true,
+			BotLocalpart:               "butler",
+			AppserviceID:               "butler",
+			AppserviceURL:              "unix:///run/butler/appservice.sock",
+			AppserviceRegistrationMode: appservice.DefaultRegistrationMode,
+			AppserviceSocketMode:       appservice.DefaultSocketMode,
+			AppserviceEventMode:        EventModeSync,
+			DeviceID:                   "BUTLER",
+			DeviceName:                 "Butler",
+			DisplayName:                "Butler",
+			AvatarDir:                  defaultAvatarDir(defaultDataDir),
+			AvatarSyncInterval:         defaultAvatarSyncInterval,
+			Presence:                   PresenceOnline,
+			ProfileSyncMode:            ProfileSyncEnv,
+			E2EE:                       true,
+			RequireE2EE:                true,
 			Invite: InvitePolicy{
 				Space: InviteAdmin,
 				Room:  InviteAdmin,
@@ -235,6 +237,13 @@ func Load() (*Config, error) {
 	cfg.Matrix.BotLocalpart = strings.ToLower(envString("MATRIX_BOT_LOCALPART", cfg.Matrix.BotLocalpart))
 	cfg.Matrix.AppserviceID = envString("MATRIX_APPSERVICE_ID", cfg.Matrix.AppserviceID)
 	cfg.Matrix.AppserviceRegistration = envString("MATRIX_APPSERVICE_REGISTRATION", cfg.Matrix.AppserviceRegistration)
+	if raw := envString("MATRIX_APPSERVICE_REGISTRATION_MODE", ""); raw != "" {
+		mode, err := strconv.ParseUint(raw, 8, 32)
+		if err != nil || (mode != 0o600 && mode != 0o640) {
+			return nil, fmt.Errorf("MATRIX_APPSERVICE_REGISTRATION_MODE must be 0600 or 0640, got %q", raw)
+		}
+		cfg.Matrix.AppserviceRegistrationMode = os.FileMode(mode)
+	}
 	cfg.Matrix.AppserviceURL = envString("MATRIX_APPSERVICE_URL", cfg.Matrix.AppserviceURL)
 	cfg.Matrix.AppserviceEventMode = strings.ToLower(envString("MATRIX_APPSERVICE_EVENT_MODE", cfg.Matrix.AppserviceEventMode))
 	if raw := envString("MATRIX_APPSERVICE_SOCKET_MODE", ""); raw != "" {

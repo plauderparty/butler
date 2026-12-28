@@ -1,0 +1,85 @@
+name: butler-unix
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-butler-hardening: &butler-hardening
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,noexec,nosuid,nodev
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 30s
+  logging: *logging
+
+services:
+  registration:
+    image: ghcr.io/plauderparty/butler:${BUTLER_VERSION:?set BUTLER_VERSION in .env}
+    command: ["appservice", "registration", "--output", "/appservice/registration.yaml"]
+    # Both services use the dedicated shared GID. The host directories are
+    # setgid so created files and sockets inherit that group.
+    user: "${BUTLER_UID:-10001}:${SHARED_GID:-10000}"
+    env_file: .env
+    environment:
+      MATRIX_APPSERVICE_REGISTRATION: /appservice/registration.yaml
+      MATRIX_APPSERVICE_REGISTRATION_MODE: "0640"
+      MATRIX_APPSERVICE_URL: unix:///run/butler/appservice.sock
+    volumes:
+      - ./appservice:/appservice
+    restart: "no"
+    <<: *butler-hardening
+
+  tuwunel:
+    image: ghcr.io/matrix-construct/tuwunel:${TUWUNEL_VERSION:?set TUWUNEL_VERSION in .env}
+    user: "${TUWUNEL_UID:-10002}:${SHARED_GID:-10000}"
+    depends_on:
+      registration:
+        condition: service_completed_successfully
+    volumes:
+      - ./tuwunel.toml:/etc/tuwunel/tuwunel.toml:ro
+      - ./appservice:/appservice:ro
+      - ./run/tuwunel:/run/tuwunel
+      - ./run/butler:/run/butler:ro
+      - ./data/tuwunel:/var/lib/tuwunel
+    ports:
+      # Only the client API for a TLS reverse proxy is published. Homeserver
+      # authentication and appservice pushes use the shared Unix sockets.
+      - "127.0.0.1:${TUWUNEL_PORT:-8008}:8008"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging: *logging
+
+  butler:
+    image: ghcr.io/plauderparty/butler:${BUTLER_VERSION:?set BUTLER_VERSION in .env}
+    user: "${BUTLER_UID:-10001}:${SHARED_GID:-10000}"
+    depends_on:
+      - tuwunel
+    env_file: .env
+    environment:
+      PB_DATA_DIR: /pb_data
+      PB_HTTP_ADDR: 0.0.0.0:8090
+      MATRIX_HOMESERVER_URL: unix:///run/tuwunel/tuwunel.sock
+      MATRIX_APPSERVICE_URL: unix:///run/butler/appservice.sock
+      MATRIX_APPSERVICE_SOCKET_MODE: "0660"
+      MATRIX_APPSERVICE_REGISTRATION: /appservice/registration.yaml
+    volumes:
+      - ./data/butler:/pb_data
+      - ./appservice:/appservice:ro
+      - ./run/butler:/run/butler
+      - ./run/tuwunel:/run/tuwunel
+    ports:
+      - "127.0.0.1:${BUTLER_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "/app/butler", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    <<: *butler-hardening

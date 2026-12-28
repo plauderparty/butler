@@ -30,14 +30,14 @@ services:
       - "${BUTLER_BIND_ADDR:-127.0.0.1}:${BUTLER_PORT:-8090}:8090"
     read_only: true
     tmpfs:
-      - /tmp:size=64m
+      - /tmp:size=64m,noexec,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
+      test: ["CMD", "/app/butler", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

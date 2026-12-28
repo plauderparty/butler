@@ -1,0 +1,12 @@
+# Minimal Tuwunel configuration for the Unix-socket Compose example.
+# Replace example.org and configure TLS/federation for a real deployment.
+[global]
+server_name = "example.org"
+database_path = "/var/lib/tuwunel"
+bind = "0.0.0.0"
+port = 8008
+unix_socket_path = "/run/tuwunel/tuwunel.sock"
+appservice_dir = "/appservice"
+show_appservice_users_in_user_directory = true
+allow_registration = false
+max_request_size = 20000000
