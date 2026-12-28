@@ -43,9 +43,6 @@ jobs:
     permissions:
       contents: write
       packages: write
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

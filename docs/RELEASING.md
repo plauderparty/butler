@@ -57,14 +57,13 @@ Normal publication order is:
 
 1. Create the version tag to record the source commit.
 2. Build and push the `linux/amd64` image with the immutable version tag.
-3. Push the image manifest with its immutable version tag.
-4. Verify the versioned image's platform and OCI labels.
-5. Create the GitHub release with notes and the image digest.
-6. Move `latest` only if this is the newest published version.
-7. Remove releases, tags and images outside the four-newest retention window.
+3. Verify the versioned image's platform and OCI labels.
+4. Create the GitHub release with notes and the image digest.
+5. Move `latest` only if this is the newest published version.
+6. Remove releases, tags and images outside the four-newest retention window.
 
-Every artifact is checked before it is created, and rerunning a complete release
-changes nothing. A conflict stops the run rather than overwriting an existing
+State is inspected before every mutation, the image is verified before the
+release is published, and rerunning a complete release changes nothing. A conflict stops the run rather than overwriting an existing
 version. In particular, the workflow never replaces an image behind a
 published release, overwrites an exact image tag, force-updates a Git tag, or
 publishes over a draft release.
