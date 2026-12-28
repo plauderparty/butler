@@ -8,28 +8,31 @@ import (
 	"testing"
 	"time"
 
-	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
 
 func TestPersistentSyncStoreSurvivesRestart(t *testing.T) {
-	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
-	userID := id.UserID("@butler:example.org")
-	ctx := context.Background()
-	store := newPersistentSyncStore(b.app, mautrix.NewMemorySyncStore())
-	if err := store.SaveNextBatch(ctx, userID, "s42"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SaveFilterID(ctx, userID, "filter-7"); err != nil {
-		t.Fatal(err)
-	}
-	reloaded := newPersistentSyncStore(b.app, mautrix.NewMemorySyncStore())
-	if token, err := reloaded.LoadNextBatch(ctx, userID); err != nil || token != "s42" {
-		t.Fatalf("LoadNextBatch = %q, %v", token, err)
-	}
-	if filter, err := reloaded.LoadFilterID(ctx, userID); err != nil || filter != "filter-7" {
-		t.Fatalf("LoadFilterID = %q, %v", filter, err)
+	for _, filterID := range []string{"filter-7", "1", "true"} {
+		t.Run(filterID, func(t *testing.T) {
+			b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+			userID := id.UserID("@butler:example.org")
+			ctx := context.Background()
+			store := newPersistentSyncStore(b.app)
+			if err := store.SaveNextBatch(ctx, userID, "s42"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SaveFilterID(ctx, userID, filterID); err != nil {
+				t.Fatal(err)
+			}
+			reloaded := newPersistentSyncStore(b.app)
+			if token, err := reloaded.LoadNextBatch(ctx, userID); err != nil || token != "s42" {
+				t.Fatalf("LoadNextBatch = %q, %v", token, err)
+			}
+			if filter, err := reloaded.LoadFilterID(ctx, userID); err != nil || filter != filterID {
+				t.Fatalf("LoadFilterID = %q, %v", filter, err)
+			}
+		})
 	}
 }
 

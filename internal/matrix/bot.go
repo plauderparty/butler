@@ -329,7 +329,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	}
 	cli := b.service.NewClient(b.cfg.Matrix.SyncTimeout)
 	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
-	cli.Store = newPersistentSyncStore(b.app, cli.Store)
+	cli.Store = newPersistentSyncStore(b.app)
 	if err := b.initCrypto(ctx, cli); err != nil {
 		return err
 	}

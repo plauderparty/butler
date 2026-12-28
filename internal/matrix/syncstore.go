@@ -18,49 +18,36 @@ const (
 )
 
 // persistentSyncStore keeps the /sync cursor and filter ID in bot_state so a
-// reconnect or restart does not replay the whole initial sync history.
+// reconnect or restart does not replay the whole initial sync history. It is
+// the single source of truth for sync state.
 type persistentSyncStore struct {
-	app      core.App
-	fallback mautrix.SyncStore
+	app core.App
 }
 
-func newPersistentSyncStore(app core.App, fallback mautrix.SyncStore) mautrix.SyncStore {
-	if fallback == nil {
-		fallback = mautrix.NewMemorySyncStore()
-	}
-	return &persistentSyncStore{app: app, fallback: fallback}
+func newPersistentSyncStore(app core.App) mautrix.SyncStore {
+	return &persistentSyncStore{app: app}
 }
 
-func (s *persistentSyncStore) LoadFilterID(ctx context.Context, userID id.UserID) (string, error) {
-	var filterID string
-	if ok, err := pb.GetState(s.app, stateSyncFilterIDPrefix+string(userID), &filterID); err != nil {
-		return "", err
-	} else if ok {
-		return filterID, nil
-	}
-	return s.fallback.LoadFilterID(ctx, userID)
+func (s *persistentSyncStore) LoadFilterID(_ context.Context, userID id.UserID) (string, error) {
+	return s.load(stateSyncFilterIDPrefix + string(userID))
 }
 
-func (s *persistentSyncStore) SaveFilterID(ctx context.Context, userID id.UserID, filterID string) error {
-	if err := s.fallback.SaveFilterID(ctx, userID, filterID); err != nil {
-		return err
-	}
+func (s *persistentSyncStore) SaveFilterID(_ context.Context, userID id.UserID, filterID string) error {
 	return pb.SetState(s.app, stateSyncFilterIDPrefix+string(userID), filterID)
 }
 
-func (s *persistentSyncStore) LoadNextBatch(ctx context.Context, userID id.UserID) (string, error) {
-	var token string
-	if ok, err := pb.GetState(s.app, stateSyncNextBatchPrefix+string(userID), &token); err != nil {
-		return "", err
-	} else if ok {
-		return token, nil
-	}
-	return s.fallback.LoadNextBatch(ctx, userID)
+func (s *persistentSyncStore) LoadNextBatch(_ context.Context, userID id.UserID) (string, error) {
+	return s.load(stateSyncNextBatchPrefix + string(userID))
 }
 
-func (s *persistentSyncStore) SaveNextBatch(ctx context.Context, userID id.UserID, token string) error {
-	if err := s.fallback.SaveNextBatch(ctx, userID, token); err != nil {
-		return err
-	}
+func (s *persistentSyncStore) SaveNextBatch(_ context.Context, userID id.UserID, token string) error {
 	return pb.SetState(s.app, stateSyncNextBatchPrefix+string(userID), token)
+}
+
+func (s *persistentSyncStore) load(key string) (string, error) {
+	var value string
+	if _, err := pb.GetState(s.app, key, &value); err != nil {
+		return "", err
+	}
+	return value, nil
 }
