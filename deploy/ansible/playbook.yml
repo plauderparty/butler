@@ -32,7 +32,6 @@
     butler_pickle_key: ""
     butler_pb_settings_key: ""
     butler_owner_mxids: ""
-    butler_admin_room_id: ""
 
   tasks:
     - name: Install Docker prerequisites

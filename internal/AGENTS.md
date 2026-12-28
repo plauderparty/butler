@@ -1,13 +1,14 @@
 # internal/
 
-Application packages in dependency order:
+Dependency order:
 
-```
+```text
 config -> pb -> pbutil
-config -> matrix -> events -> directory -> ui
-perms -> tools -> plugin -> plugins
+config -> matrix -> events -> access/spaces -> feature -> commands/features
+services/{forcedjoin,profile,avatar} -> app
 app wires everything at startup
 ```
 
-Do not import `app` from a library package. `app` is the composition root.
-Plugins must not bypass the `plugin.Host` contract.
+`app` is the composition root. Product policy belongs in features; `matrix`
+only provides transport, state, E2EE and queueing. Features use `feature.Host`
+for commands, permissions, storage and lifecycle.

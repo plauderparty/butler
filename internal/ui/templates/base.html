@@ -23,9 +23,6 @@
           <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
             <a class="text-primary hover:underline" href="/">Status</a>
             <a class="text-primary hover:underline" href="/#communities">Communities</a>
-            {{ range .NavPages }}
-              <a class="text-primary hover:underline" href="{{ .URL }}">{{ .Title }}</a>
-            {{ end }}
             <span class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body">
               <span class="status-dot {{ if .Status.Online }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
               {{ if .Status.Online }}Online{{ else }}Degraded{{ end }}
@@ -33,9 +30,7 @@
           </div>
         </div>
       </nav>
-
       <div class="grow">{{ .Content }}</div>
-
       <footer class="mt-16 border-t border-border bg-surface/60 pb-8 pt-10">
         <div class="container mx-auto grid grid-cols-1 gap-8 px-4 md:grid-cols-3 md:px-6 lg:px-8">
           <div>
@@ -47,12 +42,11 @@
             <ul class="space-y-1 text-sm">
               <li><a class="text-body hover:text-primary" href="/">Status</a></li>
               <li><a class="text-body hover:text-primary" href="/#communities">Communities</a></li>
-              {{ range .NavPages }}<li><a class="text-body hover:text-primary" href="{{ .URL }}">{{ .Title }}</a></li>{{ end }}
             </ul>
           </div>
           <div>
             <h3 class="mb-2 text-sm font-semibold text-foreground">Privacy</h3>
-            <p class="text-sm text-body">Only rooms published in the homeserver directory are shown. Hidden or unverified rooms are omitted.</p>
+            <p class="text-sm text-body">Only Spaces explicitly published by their owner and channels approved for listing are shown. Private content is never rendered.</p>
           </div>
         </div>
         <div class="container mx-auto mt-8 border-t border-border px-4 pt-5 text-center text-xs text-muted md:px-6 lg:px-8">

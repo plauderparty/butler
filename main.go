@@ -155,7 +155,6 @@ func newAppserviceCommand(cfg *config.Config) *cobra.Command {
 				BotUserID:    botUserID,
 				URL:          m.AppserviceURL,
 				Transactions: m.UsesTransactions(),
-				Mode:         m.AppserviceRegistrationMode,
 			})
 			if err != nil {
 				return err

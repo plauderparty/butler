@@ -201,10 +201,11 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 	return nil
 }
 
-// hydrateRoomState fetches full state for a newly joined room in transaction
-// mode, where there is no full-state /sync response to populate the cache.
+// hydrateRoomState fetches full state for a newly joined room. It is used in
+// transaction mode (no /sync join state) and immediately after a direct join
+// so policy checks never depend on the next sync batch arriving first.
 func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) {
-	if !b.cfg.Matrix.UsesTransactions() || roomID == "" {
+	if roomID == "" {
 		return
 	}
 	cli := b.Client()
@@ -216,7 +217,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) {
 	var events []*event.Event
 	urlPath := cli.BuildClientURL("v3", "rooms", roomID, "state")
 	if _, err := cli.MakeRequest(stateCtx, http.MethodGet, urlPath, nil, &events); err != nil {
-		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate room state for transaction mode")
+		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate room state")
 		return
 	}
 	stateCtx = withLiveEventContext(stateCtx)

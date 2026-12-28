@@ -14,7 +14,6 @@ import (
 type SendOptions struct {
 	HTML       string
 	Mentions   []id.UserID
-	JobID      string
 	Origin     string
 	Notice     bool
 	ReplyTo    id.EventID
@@ -58,7 +57,7 @@ func (b *Bot) SendText(ctx context.Context, roomID id.RoomID, text string, opts 
 	if origin == "" {
 		origin = "bot"
 	}
-	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin, o.JobID)
+	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin)
 }
 
 // Reply sends a threaded-free reply to an event.

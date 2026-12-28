@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Package ui renders the optional read-only public directory. It contains no
+// write endpoints and only reads the cached publicsite snapshot.
 package ui
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -19,17 +20,16 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"github.com/plauderparty/butler/internal/directory"
-	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/rs/zerolog"
+
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/publicsite"
 )
 
 //go:embed templates/*.html assets
 var embedded embed.FS
 
-const (
-	pageCacheTTL = 10 * time.Second
-)
+const pageCacheTTL = 10 * time.Second
 
 type cachedPage struct {
 	body        []byte
@@ -39,7 +39,6 @@ type cachedPage struct {
 	status      int
 }
 
-// Server renders the public website.
 type asset struct {
 	data        []byte
 	etag        string
@@ -48,8 +47,7 @@ type asset struct {
 
 type Server struct {
 	bot     *matrix.Bot
-	dir     *directory.Service
-	pages   *Registry
+	site    *publicsite.Service
 	version string
 	log     zerolog.Logger
 	tmpl    *template.Template
@@ -59,8 +57,7 @@ type Server struct {
 	cache map[string]cachedPage
 }
 
-// NewServer parses templates and creates the public server.
-func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version string, log zerolog.Logger) (*Server, error) {
+func NewServer(bot *matrix.Bot, site *publicsite.Service, version string, log zerolog.Logger) (*Server, error) {
 	funcs := template.FuncMap{"initial": initial}
 	tmpl, err := template.New("base").Funcs(funcs).ParseFS(embedded, "templates/*.html")
 	if err != nil {
@@ -71,14 +68,9 @@ func NewServer(bot *matrix.Bot, dir *directory.Service, pages *Registry, version
 		return nil, err
 	}
 	return &Server{
-		bot:     bot,
-		dir:     dir,
-		pages:   pages,
-		version: version,
-		log:     log.With().Str("component", "ui").Logger(),
-		tmpl:    tmpl,
-		assets:  assets,
-		cache:   make(map[string]cachedPage),
+		bot: bot, site: site, version: version,
+		log:  log.With().Str("component", "ui").Logger(),
+		tmpl: tmpl, assets: assets, cache: make(map[string]cachedPage),
 	}, nil
 }
 
@@ -107,26 +99,16 @@ func loadAssets() (map[string]asset, error) {
 			contentType = "image/webp"
 		}
 		sum := sha256.Sum256(data)
-		out[name] = asset{
-			data:        data,
-			etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
-			contentType: contentType,
-		}
+		out[name] = asset{data: data, etag: `"` + hex.EncodeToString(sum[:8]) + `"`, contentType: contentType}
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("load public assets: %w", err)
-	}
-	return out, nil
+	return out, err
 }
 
-// Register adds the public routes. The PocketBase dashboard remains under /_/.
 func (s *Server) Register(e *core.ServeEvent) {
 	e.Router.GET("/{$}", s.handleHome)
 	e.Router.GET("/c/{slug}", s.handleCommunity)
 	e.Router.GET("/r/{slug}", s.handleRoom)
-	e.Router.GET("/plugins/{plugin}", s.handlePlugin)
-	e.Router.GET("/plugins/{plugin}/{path...}", s.handlePlugin)
 	e.Router.GET("/assets/{path...}", s.handleAsset)
 	e.Router.GET("/robots.txt", s.handleRobots)
 }
@@ -137,106 +119,63 @@ func (s *Server) Invalidate() {
 	s.mu.Unlock()
 }
 
-type navPage struct {
-	Title string
-	URL   string
-}
-
 type pageData struct {
 	Title       string
 	Description string
 	Content     template.HTML
 	Status      Status
-	NavPages    []navPage
-	Spaces      []*directory.Entry
-	Rooms       []*directory.Entry
-	Space       *directory.Entry
-	Room        *directory.Entry
-	Parent      *directory.Entry
-	Members     []string
+	Spaces      []*publicsite.Entry
+	Space       *publicsite.Entry
+	Room        *publicsite.Entry
+	Parent      *publicsite.Entry
 	Notice      string
+}
 
-	PluginTitle   string
-	PluginContent template.HTML
+type Status struct {
+	Version          string
+	Online           bool
+	Uptime           string
+	SyncAge          string
+	Crypto           bool
+	Communities      int
+	DirectoryEnabled bool
+	DirectoryOK      bool
+	DirectoryUpdated string
 }
 
 func (s *Server) handleHome(re *core.RequestEvent) error {
-	return s.writePage(re, "home", s.homeData(), http.StatusOK, pageCacheTTL)
+	if !s.bot.Settings().DirectoryEnabled {
+		return s.writeNotFound(re, "The public directory is disabled.")
+	}
+	data := s.homeData()
+	return s.writePage(re, "home", data, http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
-	slug := re.Request.PathValue("slug")
-	space, ok := s.dir.SpaceBySlug(slug)
-	if !ok || !space.Listed {
-		return s.writeNotFound(re, "This community is not public or no longer listed.")
+	space, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
+	if !ok || space.Kind != "space" {
+		return s.writeNotFound(re, "This community is not published or no longer listed.")
 	}
 	data := s.pageBase()
 	data.Title = space.Name + " · Butler"
 	data.Description = space.Topic
 	data.Space = space
-	if space.ShowMembers {
-		data.Members = s.dir.Members(space.RoomID, 100)
-	}
 	return s.writePage(re, "community", data, http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleRoom(re *core.RequestEvent) error {
-	slug := re.Request.PathValue("slug")
-	room, ok := s.dir.RoomBySlug(slug)
-	if !ok || !room.Listed {
-		return s.writeNotFound(re, "This room is not public or no longer listed.")
+	room, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
+	if !ok || room.Kind == "space" {
+		return s.writeNotFound(re, "This channel is not published or no longer listed.")
 	}
 	data := s.pageBase()
 	data.Title = room.Name + " · Butler"
 	data.Description = room.Topic
 	data.Room = room
-	if room.ParentID != "" {
-		if parent, found := s.dir.Entry(room.ParentID); found && parent.Listed {
-			data.Parent = parent
-		}
-	}
-	if room.ShowMembers {
-		data.Members = s.dir.Members(room.RoomID, 100)
+	if parent, found := publicsite.Lookup(s.site.Current(), publicsite.Slug(room.ParentID)); found {
+		data.Parent = parent
 	}
 	return s.writePage(re, "room", data, http.StatusOK, pageCacheTTL)
-}
-
-func (s *Server) handlePlugin(re *core.RequestEvent) error {
-	pluginKey := re.Request.PathValue("plugin")
-	slug := strings.Trim(re.Request.PathValue("path"), "/")
-	if strings.Contains(slug, "/") {
-		return s.writeNotFound(re, "This page does not exist.")
-	}
-	page, ok := s.pages.Find(pluginKey, slug)
-	if !ok {
-		return s.writeNotFound(re, "This plugin page does not exist or the plugin is disabled.")
-	}
-	data := s.pageBase()
-	data.Title = page.Title + " · Butler"
-	data.PluginTitle = page.Title
-	pctx := &PageContext{
-		Context:   re.Request.Context(),
-		Request:   re.Request,
-		Directory: s.dir,
-		Status:    data.Status,
-	}
-	content, err := safeRender(page.Render, re.Request.Context(), pctx)
-	if err != nil {
-		s.log.Warn().Err(err).Str("plugin", pluginKey).Str("page", slug).Msg("public page render failed")
-		return s.writeNotFound(re, "This page is temporarily unavailable.")
-	}
-	data.PluginContent = content
-	// Plugin fragments are embedded in the layout by the plugin template.
-	return s.writePage(re, "plugin", data, http.StatusOK, pageCacheTTL)
-}
-
-func safeRender(fn func(context.Context, *PageContext) (template.HTML, error), ctx context.Context, pctx *PageContext) (content template.HTML, err error) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			err = fmt.Errorf("public page panic: %v", rec)
-		}
-	}()
-	return fn(ctx, pctx)
 }
 
 func (s *Server) handleAsset(re *core.RequestEvent) error {
@@ -275,53 +214,29 @@ func (s *Server) handleRobots(re *core.RequestEvent) error {
 }
 
 func (s *Server) homeData() pageData {
-	snap := s.dir.Current()
+	snap := s.site.Current()
 	data := s.pageBaseWithStatus(s.statusFor(snap))
 	data.Title = "Butler · Public Matrix directory"
-	data.Description = "Public status and community directory for the Plauder.Party Matrix homeserver."
+	data.Description = "Public status and published Spaces for a Matrix homeserver."
 	if snap.Available {
 		for _, space := range snap.Spaces {
 			if space.Listed {
 				data.Spaces = append(data.Spaces, space)
 			}
 		}
-		for _, room := range snap.Rooms {
-			if room.Listed {
-				data.Rooms = append(data.Rooms, room)
-			}
-		}
 	}
 	return data
 }
 
-func (s *Server) pageBase() pageData {
-	return s.pageBaseWithStatus(s.status())
-}
+func (s *Server) pageBase() pageData { return s.pageBaseWithStatus(s.status()) }
 
 func (s *Server) pageBaseWithStatus(status Status) pageData {
-	pages := s.pages.Pages()
-	nav := make([]navPage, 0, len(pages))
-	for _, page := range pages {
-		if !page.Nav {
-			continue
-		}
-		url := "/plugins/" + page.Plugin
-		if page.Slug != "" {
-			url += "/" + page.Slug
-		}
-		nav = append(nav, navPage{Title: page.Title, URL: url})
-	}
-	return pageData{
-		Status:   status,
-		NavPages: nav,
-	}
+	return pageData{Status: status}
 }
 
-func (s *Server) status() Status {
-	return s.statusFor(s.dir.Current())
-}
+func (s *Server) status() Status { return s.statusFor(s.site.Current()) }
 
-func (s *Server) statusFor(snap *directory.Snapshot) Status {
+func (s *Server) statusFor(snap *publicsite.Snapshot) Status {
 	last := s.bot.LastSync()
 	age := time.Duration(0)
 	if !last.IsZero() {
@@ -330,13 +245,10 @@ func (s *Server) statusFor(snap *directory.Snapshot) Status {
 	online := s.bot.AuthError() == "" && s.bot.Connected() &&
 		((!last.IsZero() && age < 5*time.Minute) || (last.IsZero() && time.Since(s.bot.StartedAt()) < 2*time.Minute))
 	status := Status{
-		Version:          s.version,
-		Online:           online,
-		Uptime:           humanDuration(time.Since(s.bot.StartedAt())),
-		SyncAge:          syncAge(last),
-		Crypto:           s.bot.CryptoReady(),
-		DirectoryEnabled: s.bot.Settings().DirectoryEnabled,
-		DirectoryOK:      snap.Available,
+		Version: s.version, Online: online,
+		Uptime: humanDuration(time.Since(s.bot.StartedAt())), SyncAge: syncAge(last),
+		Crypto: s.bot.CryptoReady(), DirectoryEnabled: s.bot.Settings().DirectoryEnabled,
+		DirectoryOK: snap.Available,
 	}
 	if snap.Available {
 		for _, space := range snap.Spaces {
@@ -381,12 +293,7 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 		return nil
 	}
 	sum := sha256.Sum256(body)
-	entry := cachedPage{
-		body:        body,
-		etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
-		contentType: "text/html; charset=utf-8",
-		status:      status,
-	}
+	entry := cachedPage{body: body, etag: `"` + hex.EncodeToString(sum[:8]) + `"`, contentType: "text/html; charset=utf-8", status: status}
 	if ttl > 0 {
 		entry.expires = time.Now().Add(ttl)
 		s.mu.Lock()

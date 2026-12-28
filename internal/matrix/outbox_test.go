@@ -43,20 +43,16 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		settings:       pb.DefaultSettings(config.Defaults()),
 		rooms:          map[id.RoomID]*RoomInfo{},
 		members:        map[id.RoomID]map[id.UserID]MemberState{},
-		spaces:         map[id.RoomID][]id.RoomID{},
 		roomIDs:        map[id.RoomID]string{},
 		counted:        map[id.RoomID]struct{}{},
 		lastCountWrite: map[id.RoomID]time.Time{},
-		rejoinAt:       map[id.RoomID]time.Time{},
-		intentionalAt:  map[id.RoomID]time.Time{},
-		walking:        map[id.RoomID]struct{}{},
+		intentional:    map[id.RoomID]time.Time{},
 		userSeen:       map[string]string{},
 		memberCh:       make(chan MemberUpdate, 8),
+		quarantined:    map[id.RoomID]string{},
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
-	b.inviteGuard = newInviteGuard()
-	b.enrollment = newSpaceEnrollment(b)
 	return b, app
 }
 
@@ -80,7 +76,7 @@ func TestOutboxRefusesPlaintextInEncryptedRoom(t *testing.T) {
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
 		Body:    "hello",
-	}, "test", ""); err != nil {
+	}, "test"); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 
@@ -121,7 +117,7 @@ func TestOutboxSendsUnencrypted(t *testing.T) {
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
 		Body:    "hello",
-	}, "test", ""); err != nil {
+	}, "test"); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	if err := b.outbox.dispatchDue(context.Background()); err != nil {
@@ -155,7 +151,7 @@ func TestOutboxRetriesServerErrors(t *testing.T) {
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
 		Body:    "hello",
-	}, "test", ""); err != nil {
+	}, "test"); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
 	if err := b.outbox.dispatchDue(context.Background()); err != nil {

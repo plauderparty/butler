@@ -45,7 +45,7 @@ func NewOutbox(b *Bot) *Outbox {
 
 // Enqueue stores a message and wakes the sender. The returned transaction ID
 // identifies the row for auditing.
-func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin, jobID string) (string, error) {
+func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string) (string, error) {
 	raw, err := json.Marshal(content)
 	if err != nil {
 		return "", fmt.Errorf("encode outbox content: %w", err)
@@ -69,7 +69,7 @@ func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, orig
 	rec.Set(pb.FieldAttempts, 0)
 	rec.Set(pb.FieldNextAttemptAt, time.Now().UTC())
 	rec.Set(pb.FieldCreatedBy, origin)
-	rec.Set(pb.FieldJobID, jobID)
+
 	if err := o.bot.app.Save(rec); err != nil {
 		return "", fmt.Errorf("queue message: %w", err)
 	}
@@ -207,12 +207,6 @@ func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
 			Str("room_id", rec.GetString(pb.FieldRoomID)).
 			Int("attempts", attempts).
 			Msg("outbox message dead-lettered")
-		if rec.GetString(pb.FieldCreatedBy) != "alert" {
-			o.bot.Alert(context.Background(), fmt.Sprintf(
-				"Delivery to %s failed permanently after %d attempts: %s",
-				rec.GetString(pb.FieldRoomID), attempts, err.Error(),
-			))
-		}
 		_ = o.bot.app.Save(rec)
 		return
 	}

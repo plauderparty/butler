@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -17,30 +18,19 @@ import (
 	"github.com/plauderparty/butler/internal/pb"
 )
 
-// handleEvent is the single entry point for every synced event.
-//
-// mautrix dispatches an encrypted envelope first and then, after decryption,
-// the plaintext event with the same event ID. The envelope is ignored here so
-// exactly one delivery reaches the sink.
+// handleEvent is the single entry point for synced events.
 func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if evt == nil {
 		return
 	}
 	if evt.RoomID == "" {
-		b.handleAccountData(ctx, evt)
+		b.handleAccountData(evt)
 		return
 	}
 	if evt.Type == event.EventEncrypted {
 		return
 	}
-	// A temporary verification join must never execute commands or trigger
-	// automation. State is still folded into the cache so the room does not
-	// lose state events while verification is in progress, but state events
-	// are not published and messages are ignored until the room is cleared.
-	quarantined := b.inviteGuard != nil && b.inviteGuard.blocked(evt.RoomID)
-	if quarantined {
-		b.log.Debug().Str("room_id", string(evt.RoomID)).Str("event_id", string(evt.ID)).Msg("quarantined room event; mirroring state without automation")
-	}
+	quarantined := b.IsQuarantined(evt.RoomID)
 	if evt.Type.Class == event.StateEventType {
 		b.applyStateGuarded(ctx, evt, quarantined)
 		if !quarantined {
@@ -54,16 +44,12 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		*evt.StateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
 		b.publishEvent(ctx, events.KindInvite, evt)
 	}
-
 	if evt.Sender == b.UserID() {
 		return
 	}
 	if !isProcessable(evt) {
 		return
 	}
-	// Never execute commands that arrived as part of the initial sync
-	// history. State has already been mirrored above. Live appservice
-	// transaction events carry their own explicit context marker.
 	if !hasLiveEventContext(ctx) {
 		if since, _ := ctx.Value(mautrix.SyncTokenContextKey).(string); since == "" {
 			return
@@ -72,12 +58,8 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if b.sink == nil {
 		return
 	}
-
 	rec, fresh, err := b.claimEvent(ctx, evt)
 	if err != nil {
-		// Signal the sync loop so the batch is retried instead of silently
-		// advancing the token. Never panic from this handler: it also runs in
-		// cryptohelper's session-wait goroutine where nothing recovers.
 		b.log.Warn().Err(err).Str("event_id", string(evt.ID)).Msg("failed to claim event; retrying batch")
 		b.syncErr.Store(err.Error())
 		return
@@ -85,23 +67,17 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if !fresh {
 		return
 	}
-
 	b.publishEvent(ctx, events.KindMessage, evt)
-
 	defer func() {
 		if r := recover(); r != nil {
-			// Never re-panic: mautrix advances the sync token before dispatch,
-			// so a panic would drop the rest of the batch.
-			b.log.Error().Interface("panic", r).Str("event_id", string(evt.ID)).Msg("tool dispatch panicked")
+			b.log.Error().Interface("panic", r).Str("event_id", string(evt.ID)).Msg("command dispatch panicked")
 			b.finishEvent(rec, "failed", fmt.Sprintf("panic: %v", r))
 		}
 	}()
-
 	b.sink.HandleMatrixEvent(ctx, evt)
 	b.finishEvent(rec, "done", "")
 }
 
-// isProcessable filters events that can carry a command or tool trigger.
 func isProcessable(evt *event.Event) bool {
 	if evt.Type.Class == event.MessageEventType {
 		return true
@@ -113,7 +89,7 @@ func isProcessable(evt *event.Event) bool {
 	return false
 }
 
-func (b *Bot) handleAccountData(ctx context.Context, evt *event.Event) {
+func (b *Bot) handleAccountData(evt *event.Event) {
 	if evt.Type != event.AccountDataDirectChats {
 		return
 	}
@@ -126,22 +102,19 @@ func (b *Bot) handleAccountData(ctx context.Context, evt *event.Event) {
 		for _, roomID := range rooms {
 			info := b.rooms[roomID]
 			if info == nil {
-				info = &RoomInfo{RoomID: roomID, Type: "dm", IsDirect: true, AutoRejoin: b.cfg.Matrix.AutoRejoin}
+				info = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeDM, IsDirect: true}
 				b.rooms[roomID] = info
 				continue
 			}
 			info.IsDirect = true
-			if info.Type == "" || info.Type == "room" {
-				info.Type = "dm"
+			if info.Type == "" || info.Type == pb.RoomTypeRoom {
+				info.Type = pb.RoomTypeDM
 			}
 		}
 	}
 	b.roomsMu.Unlock()
-	b.log.Debug().Msg("refreshed direct chat map from account data")
 }
 
-// claimEvent inserts the event into the inbox ledger. fresh is false when the
-// event was already processed, which makes homeserver retries idempotent.
 func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
 	source := "sync"
 	if hasLiveEventContext(ctx) {
@@ -161,7 +134,6 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 		}
 		return existing, true, nil
 	}
-
 	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionInbox)
 	if err != nil {
 		return nil, false, err
@@ -175,7 +147,6 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 	rec.Set(pb.FieldSource, source)
 	rec.Set(pb.FieldStatus, "processing")
 	rec.Set(pb.FieldAttempts, 1)
-
 	if raw, err := json.Marshal(evt); err == nil {
 		var obj any
 		if json.Unmarshal(raw, &obj) == nil {
@@ -183,8 +154,6 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 		}
 	}
 	if err := b.app.Save(rec); err != nil {
-		// A concurrent insert surfaces as a unique-constraint error; any other
-		// failure must be retried, not silently dropped.
 		if existing, ferr := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
 			"event_id = {:id}", map[string]any{"id": string(evt.ID)}); ferr == nil {
 			return existing, false, nil
@@ -206,11 +175,7 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 	}
 }
 
-// RecordEvent is used by replay tooling and tests to feed a synthetic event
-// through the same ledger.
-func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) {
-	b.handleEvent(ctx, evt)
-}
+func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) { b.handleEvent(ctx, evt) }
 
 func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
 	kind := events.KindState
@@ -229,9 +194,7 @@ func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Eve
 	if b.bus == nil || evt == nil {
 		return
 	}
-	env := b.ContextFor(evt.Sender, evt)
-	spaces := make([]id.RoomID, len(env.Spaces))
-	copy(spaces, env.Spaces)
+	info, _ := b.roomInfo(evt.RoomID)
 	var content json.RawMessage
 	if raw, err := json.Marshal(evt.Content.Raw); err == nil {
 		content = raw
@@ -241,19 +204,86 @@ func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Eve
 		ID:        string(evt.ID),
 		Kind:      kind,
 		RoomID:    evt.RoomID,
-		SpaceIDs:  spaces,
 		Actor:     evt.Sender,
 		Type:      evt.Type,
 		StateKey:  stateKey,
 		Timestamp: time.UnixMilli(evt.Timestamp),
-		RoomType:  env.Kind,
-		IsDM:      env.IsDM,
-		IsCall:    env.IsCall,
-		IsThread:  env.IsThread,
-		Encrypted: env.Encrypted,
+		RoomType:  info.Kind(),
+		IsDM:      info.IsDirect || info.Kind() == pb.RoomTypeDM,
+		Encrypted: info.Encrypted,
 		Content:   content,
 	})
 }
 
-// RoomIDFromString is a small helper for callers that keep room IDs as text.
-func RoomIDFromString(s string) id.RoomID { return id.RoomID(s) }
+func (b *Bot) roomInfo(roomID id.RoomID) (RoomInfo, bool) {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	info, ok := b.rooms[roomID]
+	if !ok {
+		return RoomInfo{}, false
+	}
+	return cloneRoomInfo(info), true
+}
+
+// RoomInfo returns a copy of the cached room snapshot.
+func (b *Bot) RoomInfo(roomID id.RoomID) (RoomInfo, bool) { return b.roomInfo(roomID) }
+
+// Member returns the cached membership state of a user in a room.
+func (b *Bot) Member(roomID id.RoomID, userID id.UserID) (MemberState, bool) {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	members := b.members[roomID]
+	if members == nil {
+		return MemberState{}, false
+	}
+	state, ok := members[userID]
+	return state, ok
+}
+
+// JoinedMembers returns the local cached set of joined user IDs in a room.
+func (b *Bot) JoinedMembers(roomID id.RoomID) []id.UserID {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	out := make([]id.UserID, 0)
+	for userID, state := range b.members[roomID] {
+		if state.Membership == event.MembershipJoin {
+			out = append(out, userID)
+		}
+	}
+	return out
+}
+
+// ActiveCallCount counts distinct users with an unexpired m.call.member state.
+func (b *Bot) ActiveCallCount(roomID id.RoomID, now time.Time) int {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	info := b.rooms[roomID]
+	if info == nil {
+		return 0
+	}
+	count := 0
+	for _, member := range info.CallMembers {
+		if member.ExpiresAt.After(now) {
+			count++
+		}
+	}
+	return count
+}
+
+// UpdateRoomMeta applies an internal bookkeeping change and persists it.
+func (b *Bot) UpdateRoomMeta(roomID id.RoomID, fn func(*RoomInfo)) {
+	snap := b.mutateRoom(roomID, fn)
+	b.persistRoom(snap)
+}
+
+// RoomIDs returns all cached room IDs in deterministic order.
+func (b *Bot) RoomIDs() []id.RoomID {
+	b.roomsMu.RLock()
+	out := make([]id.RoomID, 0, len(b.rooms))
+	for roomID := range b.rooms {
+		out = append(out, roomID)
+	}
+	b.roomsMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}

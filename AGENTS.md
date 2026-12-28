@@ -1,28 +1,27 @@
 # Butler — AI and contributor guide
 
-Butler is a single-homeserver Matrix client with a PocketBase backend, a
-compiled-in plugin host, and a public read-only directory website.
+Butler is a single-homeserver Matrix client with a PocketBase backend and an
+optional read-only public directory.
 
 ## Read first
 
-- `docs/ARCHITECTURE.md` — process, event flow, delivery guarantees.
-- `docs/PERMISSIONS.md` — roles, grants, target authority.
-- `docs/PLUGINS.md` — plugin contract and how to add one.
-- `docs/DIRECTORY.md` — public directory visibility contract.
-- `docs/DEVELOPMENT.md` — build, test and CSS workflow.
+- `docs/ARCHITECTURE.md` — layers, event flow and feature model.
+- `docs/DEVELOPMENT.md` — checks and how to add a feature.
+- `docs/OPERATIONS.md` — deployment and troubleshooting.
 
 ## Invariants
 
 - Never change `MATRIX_DEVICE_ID` or the crypto pickle key after first start.
 - Never send plaintext to an encrypted room; use the outbox.
 - Never advance the Matrix sync token before a batch is processed.
-- Never edit an applied migration; add a new file under `migrations/`.
-- Never let a public page render private rooms, member lists, tokens or
-  device identifiers. If visibility is unverified, hide the entry.
-- Privileged actions must check authority in the *target* room/space, not only
-  where the command was typed.
-- Compiled-in plugins are trusted code, but they must still use the host and
-  permission checks.
+- Never edit an applied migration; while in development replace the baseline
+  instead of adding upgrade migrations.
+- Never let a public page render unverified/private channel content, tokens or
+  device identifiers.
+- Only the contextual target Owner may invite Butler. Channel power levels do
+  not override a declared parent Space hierarchy.
+- Features hardcode their required role and use the framework command host;
+  do not add ad-hoc permission or reply code inside a feature.
 - Keep the build CGO-free (`CGO_ENABLED=0 -tags goolm`).
 
 ## Checks
@@ -34,12 +33,12 @@ go test -tags goolm ./...
 go test -race -tags goolm ./...
 ```
 
-The public CSS is generated from `internal/ui/src/styles.css`; see
-`make ui-css` only when templates or utility classes change.
-
 ## Repository map
 
-`internal/matrix` client and state, `internal/events` bus, `internal/plugin`
-host contract, `internal/plugins` compile-time registry, `plugins/*` actual
-plugins, `internal/directory` public directory, `internal/ui` website,
-`internal/perms` grants, `internal/tools` commands, `migrations` schema.
+`internal/appservice` appservice contract; `internal/matrix` transport/state/
+outbox/E2EE; `internal/access` roles; `internal/spaces` verified hierarchy;
+`internal/feature` feature contract; `internal/commands` `!butler` router;
+`internal/guard` invite/kick authority; `internal/features/*` product features;
+`internal/services/*` profile/avatar/forced-join modules; `internal/publicsite`
+and `internal/ui` optional website; `internal/pb` schema constants;
+`migrations` baseline schema.

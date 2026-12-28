@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package testsupport builds isolated Matrix bots and seeds room state for
+// framework tests. It is not used by the production process.
+package testsupport
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/tests"
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/appservice"
+	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pbutil"
+
+	_ "github.com/plauderparty/butler/migrations"
+)
+
+type Fixture struct {
+	Bot *matrix.Bot
+	App *tests.TestApp
+	Cfg *config.Config
+}
+
+func NewBot(t *testing.T) *Fixture {
+	t.Helper()
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+	dir := t.TempDir()
+	regPath := filepath.Join(dir, "registration.yaml")
+	if _, err := appservice.WriteRegistration(appservice.GenerateOptions{
+		Path: regPath, ID: "butler", BotUserID: "@butler:test", URL: "unix://" + filepath.Join(dir, "service.sock"),
+	}); err != nil {
+		t.Fatalf("registration: %v", err)
+	}
+	cfg := config.Defaults()
+	cfg.Matrix.HomeserverURL = "http://127.0.0.1:1"
+	cfg.Matrix.ServerName = "test"
+	cfg.Matrix.AppserviceRegistration = regPath
+	cfg.Matrix.AppserviceURL = "unix://" + filepath.Join(dir, "service.sock")
+	cfg.Matrix.PickleKey = make([]byte, 32)
+	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
+	cfg.Matrix.E2EE = false
+	cfg.Matrix.RequireE2EE = false
+	mdb, err := pbutil.Open(app.DataDir())
+	if err != nil {
+		t.Fatalf("db: %v", err)
+	}
+	t.Cleanup(func() { _ = mdb.Close() })
+	bot, err := matrix.New(cfg, app, mdb, zerolog.Nop())
+	if err != nil {
+		t.Fatalf("new bot: %v", err)
+	}
+	return &Fixture{Bot: bot, App: app, Cfg: cfg}
+}
+
+func State(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, stateKey string, content map[string]any) {
+	t.Helper()
+	if typ.Class == 0 {
+		typ.Class = event.StateEventType
+	}
+	key := stateKey
+	evt := &event.Event{
+		ID:        id.EventID("$seed-" + typ.Type + "-" + stateKey + "-" + string(roomID)),
+		RoomID:    roomID,
+		Sender:    id.UserID("@seed:test"),
+		StateKey:  &key,
+		Type:      typ,
+		Timestamp: time.Now().UnixMilli(),
+		Content:   event.Content{Raw: content},
+	}
+	if typ == event.StateCreate || typ == event.StatePowerLevels || typ == event.StateJoinRules {
+		evt.ID = id.EventID("$seed-" + typ.Type + "-" + string(roomID))
+	}
+	raw, _ := json.Marshal(content)
+	evt.Content.VeryRaw = raw
+	_ = evt.Content.ParseRaw(typ)
+	bot.RecordEvent(t.Context(), evt)
+}
+
+func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind string, joinRule event.JoinRule, creator id.UserID, users map[id.UserID]int) {
+	t.Helper()
+	ct := map[string]any{"creator": string(creator), "room_version": "10"}
+	if kind == "space" {
+		ct["type"] = "m.space"
+	}
+	State(t, bot, roomID, event.StateCreate, "", ct)
+	State(t, bot, roomID, event.StateRoomName, "", map[string]any{"name": name})
+	State(t, bot, roomID, event.StateJoinRules, "", map[string]any{"join_rule": string(joinRule)})
+	plUsers := map[string]any{}
+	for u, level := range users {
+		plUsers[string(u)] = level
+	}
+	State(t, bot, roomID, event.StatePowerLevels, "", map[string]any{
+		"users": plUsers, "users_default": 0, "events_default": 0,
+		"state_default": 50, "ban": 50, "kick": 50, "invite": 50,
+	})
+	State(t, bot, roomID, event.StateMember, string(bot.UserID()), map[string]any{"membership": "join"})
+	for u := range users {
+		State(t, bot, roomID, event.StateMember, string(u), map[string]any{"membership": "join"})
+	}
+}
+
+func Member(t *testing.T, bot *matrix.Bot, roomID id.RoomID, userID id.UserID, membership string) {
+	t.Helper()
+	State(t, bot, roomID, event.StateMember, string(userID), map[string]any{"membership": membership})
+}
+
+func Child(t *testing.T, bot *matrix.Bot, parent, child id.RoomID, reciprocal bool) {
+	t.Helper()
+	State(t, bot, parent, event.StateSpaceChild, string(child), map[string]any{"via": []string{"test"}})
+	if reciprocal {
+		State(t, bot, child, event.StateSpaceParent, string(parent), map[string]any{"via": []string{"test"}})
+	}
+}
+
+var _ *matrix.Bot
+
+// AttachFakeClient installs a Matrix client pointed at a fake homeserver.
+func AttachFakeClient(t *testing.T, bot *matrix.Bot, homeserverURL string) {
+	t.Helper()
+	cli, err := mautrix.NewClient(homeserverURL, "@butler:test", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot.AttachClientForTest(cli)
+}
+
+// FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
+// feature tests. It records joins, invitations, forced joins and leaves.
+type FakeHomeserver struct {
+	Server         *httptest.Server
+	ForceAvailable bool
+
+	mu         sync.Mutex
+	joins      map[id.RoomID]int
+	leaves     map[id.RoomID]int
+	invites    map[id.RoomID]int
+	adminJoins int
+}
+
+func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
+	t.Helper()
+	f := &FakeHomeserver{joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{}}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/_synapse/admin/v2/users"):
+			if !f.ForceAvailable {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"errcode":"M_UNRECOGNIZED","error":"not supported"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"users":[]}`))
+		case strings.Contains(path, "/_synapse/admin/v1/join/"):
+			f.mu.Lock()
+			f.adminJoins++
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case strings.Contains(path, "/join/"):
+			room := roomFromPath(path, "/join/")
+			f.mu.Lock()
+			f.joins[room]++
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room})
+		case strings.HasSuffix(path, "/leave"):
+			room := roomBeforeLast(path)
+			f.mu.Lock()
+			f.leaves[room]++
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(path, "/invite"):
+			room := roomBeforeLast(path)
+			f.mu.Lock()
+			f.invites[room]++
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(path, "/state"):
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(f.Server.Close)
+	return f
+}
+
+func (f *FakeHomeserver) Joins(room id.RoomID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.joins[room]
+}
+func (f *FakeHomeserver) Leaves(room id.RoomID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.leaves[room]
+}
+func (f *FakeHomeserver) Invites(room id.RoomID) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.invites[room]
+}
+func (f *FakeHomeserver) AdminJoins() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.adminJoins
+}
+
+func roomFromPath(path, marker string) id.RoomID {
+	idx := strings.Index(path, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := path[idx+len(marker):]
+	if slash := strings.Index(rest, "/"); slash >= 0 {
+		rest = rest[:slash]
+	}
+	return id.RoomID(rest)
+}
+
+func roomBeforeLast(path string) id.RoomID {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 2 && parts[len(parts)-2] == "rooms" {
+		return id.RoomID(parts[len(parts)-1])
+	}
+	// /rooms/{id}/leave -> parts[len-2] is the room ID.
+	if len(parts) >= 2 {
+		return id.RoomID(parts[len(parts)-2])
+	}
+	return ""
+}
