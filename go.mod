@@ -9,6 +9,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	go.mau.fi/util v0.12.0
 	golang.org/x/image v0.49.0
+	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
 	maunium.net/go/mautrix v0.34.0
 	modernc.org/sqlite v1.64.0
@@ -43,7 +44,6 @@ require (
 	github.com/tidwall/sjson v1.2.12 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
