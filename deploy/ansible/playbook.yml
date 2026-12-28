@@ -1,10 +1,13 @@
 ---
-# Deploys butler from a git checkout using Docker Compose.
+# Deploys butler and its Caddy HTTPS endpoint from a git checkout using Docker
+# Compose. The public hostname must resolve to this host, and TCP 80/443 must
+# be reachable for ACME certificate issuance.
 #
 # Usage:
 #   ansible-playbook -i inventory.yml playbook.yml --ask-vault-pass
 #
-# Secrets belong in an Ansible Vault, not in the inventory.
+# Supply butler_domain and secrets through the inventory/vault, not the
+# templates. The PocketBase dashboard remains protected by TLS and basic auth.
 - name: butler
   hosts: butler
   become: true
@@ -18,8 +21,18 @@
     butler_bind_addr: 127.0.0.1
     butler_port: 8090
     butler_tz: UTC
+    butler_domain: ""
+    butler_dashboard_user: admin
+
+    # Single environment definition shared by the Compose pull and start tasks.
+    butler_compose_env: &butler_compose_env
+      COMPOSE_PROFILES: tls
+      BUTLER_DOMAIN: "{{ butler_domain }}"
+      BUTLER_DASHBOARD_USER: "{{ butler_dashboard_user }}"
+      BUTLER_DASHBOARD_PASSWORD_HASH: "{{ butler_dashboard_password_hash }}"
 
     # Required secrets (provide via --extra-vars or vault).
+    butler_dashboard_password_hash: ""
     butler_homeserver_url: unix:///run/tuwunel/tuwunel.sock
     butler_server_name: example.org
     butler_bot_localpart: butler
@@ -34,6 +47,20 @@
     butler_owner_mxids: ""
 
   tasks:
+    - name: Validate public domain and dashboard credentials
+      ansible.builtin.assert:
+        that:
+          - butler_domain | length > 0
+          - "'://' not in butler_domain"
+          - "'/' not in butler_domain"
+          - "' ' not in butler_domain"
+          - butler_dashboard_user | length > 0
+          - butler_dashboard_password_hash | length > 0
+        fail_msg: >-
+          Set butler_domain and butler_dashboard_password_hash. Generate the
+          hash with `docker run --rm caddy caddy hash-password --plaintext
+          'secret'` and provide it through Ansible Vault.
+
     - name: Install Docker prerequisites
       ansible.builtin.apt:
         name:
@@ -101,14 +128,16 @@
         project_src: "{{ butler_dir }}"
         pull: always
         state: present
-      environment:
-        COMPOSE_PROJECT_NAME: butler
+      environment: *butler_compose_env
+      no_log: true
 
     - name: Start stack
       community.docker.docker_compose_v2:
         project_src: "{{ butler_dir }}"
         state: present
         remove_orphans: true
+      environment: *butler_compose_env
+      no_log: true
 
     - name: Install backup timer
       ansible.builtin.copy:

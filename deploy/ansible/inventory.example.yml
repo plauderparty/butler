@@ -2,3 +2,7 @@ butler:
   hosts:
     butler.example.org:
       ansible_user: deploy
+      butler_domain: butler.example.org
+      # Provide butler_dashboard_password_hash through Ansible Vault.
+      # Generate it with:
+      #   docker run --rm caddy caddy hash-password --plaintext 'secret'

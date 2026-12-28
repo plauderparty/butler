@@ -1,13 +1,14 @@
-# Reverse proxy for the PocketBase dashboard and the butler API.
+# Reverse proxy for the public website, health probe and PocketBase dashboard.
 # The Matrix bot makes outbound connections only; no Matrix endpoint is exposed.
 {$BUTLER_DOMAIN} {
 	encode zstd gzip
 
-	# Optional HTTP basic auth: uncomment and set a bcrypt hash via
-	# `docker run --rm caddy caddy hash-password --plaintext 'secret'`.
-	# basic_auth {
-	# 	admin $2a$14$REPLACE_WITH_HASH
-	# }
+	# PocketBase's dashboard and API require HTTP basic auth. The public website
+	# and health probe remain reachable without credentials.
+	@dashboard path /_ /_/* /api /api/*
+	basic_auth @dashboard {
+		{$BUTLER_DASHBOARD_USER} {$BUTLER_DASHBOARD_PASSWORD_HASH}
+	}
 
 	reverse_proxy butler:8090
 

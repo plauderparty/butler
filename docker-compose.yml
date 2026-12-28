@@ -44,7 +44,8 @@ services:
       start_period: 20s
     logging: *default-logging
 
-  # Optional TLS termination. Enable with: docker compose --profile tls up -d
+  # HTTPS termination and dashboard protection used by the Ansible deployment.
+  # For a standalone stack enable it with: docker compose --profile tls up -d
   caddy:
     image: caddy:${CADDY_VERSION:-2.11.9}
     profiles: ["tls"]
@@ -57,7 +58,10 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      BUTLER_DOMAIN: ${BUTLER_DOMAIN:?set BUTLER_DOMAIN in .env}
+      # Required when the tls profile is started; Caddy fails closed if absent.
+      BUTLER_DOMAIN: ${BUTLER_DOMAIN:-}
+      BUTLER_DASHBOARD_USER: ${BUTLER_DASHBOARD_USER:-}
+      BUTLER_DASHBOARD_PASSWORD_HASH: ${BUTLER_DASHBOARD_PASSWORD_HASH:-}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
