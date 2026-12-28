@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG GO_IMAGE=golang:1.27.4-alpine3.23
+ARG GO_IMAGE=golang:1.27.5-alpine3.25
 
 # ---------------------------------------------------------------------------
 # Build
@@ -22,7 +22,6 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 # environment files or other workspace content from entering build caches.
 COPY main.go ./
 COPY internal ./internal
-COPY plugins ./plugins
 COPY migrations ./migrations
 COPY scripts/build.sh ./scripts/build.sh
 COPY LICENSE NOTICE ./

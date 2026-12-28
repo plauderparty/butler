@@ -7,7 +7,6 @@
 @import './shared/miscellaneous.css';
 
 @source "../templates";
-@source "../../../plugins";
 
 @custom-variant short-landscape (@media (orientation: landscape) and (max-height: 500px));
 
