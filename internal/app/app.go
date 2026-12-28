@@ -18,6 +18,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"github.com/rs/zerolog"
 
+	avatarreconciler "github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/commands"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
@@ -31,7 +32,7 @@ import (
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 	"github.com/plauderparty/butler/internal/publicsite"
-	"github.com/plauderparty/butler/internal/services/avatar"
+	avatarservice "github.com/plauderparty/butler/internal/services/avatar"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/services/profile"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -43,6 +44,7 @@ type App struct {
 	cfg     *config.Config
 	log     zerolog.Logger
 	version string
+	logoSrc avatarreconciler.Source
 
 	mdb        *pbutil.DB
 	bot        *matrix.Bot
@@ -63,13 +65,13 @@ type App struct {
 	shutdownOnce sync.Once
 }
 
-func New(cfg *config.Config, log zerolog.Logger, version string) *App {
+func New(cfg *config.Config, log zerolog.Logger, version string, logoSource avatarreconciler.Source) *App {
 	pbApp := pocketbase.NewWithConfig(pocketbase.Config{
 		DefaultDataDir:       cfg.Runtime.DataDir,
 		DefaultEncryptionEnv: cfg.Runtime.SettingsKey,
 		HideStartBanner:      true,
 	})
-	a := &App{PB: pbApp, cfg: cfg, log: log.With().Str("component", "app").Logger(), version: version}
+	a := &App{PB: pbApp, cfg: cfg, log: log.With().Str("component", "app").Logger(), version: version, logoSrc: logoSource}
 	a.bindHooks()
 	return a
 }
@@ -139,7 +141,7 @@ func (a *App) start(pbApp core.App) error {
 	}
 	a.bot = bot
 	profileSvc := profile.New(bot)
-	avatarSvc := avatar.New(bot, a.log)
+	avatarSvc := avatarservice.New(bot, a.log, a.logoSrc)
 	bot.OnConnected(profileSvc.Apply)
 	bot.OnConnected(func(ctx context.Context) error { avatarSvc.Connected(ctx); return nil })
 	a.ctx, a.cancel = context.WithCancel(context.Background())

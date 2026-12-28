@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 # Copy only build inputs. Keeping this an allowlist prevents local databases,
 # environment files or other workspace content from entering build caches.
-COPY main.go ./
+COPY main.go logo.go logo.jpg ./
 COPY internal ./internal
 COPY migrations ./migrations
 COPY scripts/build.sh ./scripts/build.sh

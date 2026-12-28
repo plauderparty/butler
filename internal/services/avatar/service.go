@@ -19,7 +19,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	avatarreconciler "github.com/plauderparty/butler/internal/avatar"
-	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 )
@@ -28,25 +27,21 @@ const stateAvatarManaged = "matrix.avatar.managed"
 
 type Service struct {
 	bot    *matrix.Bot
-	log    zerolog.Logger
-	mode   string
 	rec    *avatarreconciler.Reconciler
 	wake   chan struct{}
 	notice *notifier
 }
 
-func New(bot *matrix.Bot, log zerolog.Logger) *Service {
+func New(bot *matrix.Bot, log zerolog.Logger, source avatarreconciler.Source) *Service {
 	log = log.With().Str("component", "avatar").Logger()
-	interval := bot.Config().Matrix.AvatarSyncInterval
 	s := &Service{
-		bot: bot, log: log, mode: bot.Config().Matrix.ProfileSyncMode, wake: make(chan struct{}, 1),
+		bot: bot, wake: make(chan struct{}, 1),
 		notice: &notifier{log: log},
 	}
 	s.rec = avatarreconciler.NewReconciler(
-		avatarreconciler.NewDirectorySource(bot.Config().Matrix.AvatarDir),
+		source,
 		remote{bot: bot},
 		pbStore{app: bot.App()},
-		avatarreconciler.WithRemovalGrace(avatarreconciler.RemovalGrace(interval)),
 	)
 	return s
 }
@@ -59,36 +54,27 @@ func (s *Service) Connected(context.Context) {
 	}
 }
 
-// Run performs the periodic or one-shot synchronization until ctx is cancelled.
+// Run reconciles the built-in avatar after each connection and periodically
+// thereafter until ctx is cancelled. It is intentionally independent of the
+// profile display-name sync mode: the bundled logo is part of the bot's
+// release identity.
 func (s *Service) Run(ctx context.Context) {
-	if s.mode == config.ProfileSyncOff {
-		<-ctx.Done()
-		return
-	}
-	var ticks <-chan time.Time
-	if s.mode == config.ProfileSyncEnv {
-		ticker := time.NewTicker(s.bot.Config().Matrix.AvatarSyncInterval)
-		defer ticker.Stop()
-		ticks = ticker.C
-	}
+	ticker := time.NewTicker(s.bot.Config().Matrix.AvatarSyncInterval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.wake:
-		case <-ticks:
+		case <-ticker.C:
 		}
-		var (
-			result avatarreconciler.Result
-			err    error
-		)
-		if s.mode == config.ProfileSyncOnce {
-			result, err = s.rec.SyncSnapshot(ctx)
-		} else {
-			result, err = s.rec.Sync(ctx)
-		}
-		s.notice.report(result, err)
+		s.syncOnce(ctx)
 	}
+}
+
+func (s *Service) syncOnce(ctx context.Context) {
+	result, err := s.rec.Sync(ctx)
+	s.notice.report(result, err)
 }
 
 type remote struct{ bot *matrix.Bot }
@@ -157,10 +143,6 @@ func (s pbStore) Load(_ context.Context) (avatarreconciler.Record, bool, error) 
 
 func (s pbStore) Save(_ context.Context, record avatarreconciler.Record) error {
 	return pb.SetState(s.app, stateAvatarManaged, record)
-}
-
-func (s pbStore) Clear(_ context.Context) error {
-	return pb.DeleteState(s.app, stateAvatarManaged)
 }
 
 type notifier struct {

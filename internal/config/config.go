@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -41,8 +40,6 @@ const (
 	defaultAvatarSyncInterval = 30 * time.Second
 )
 
-func defaultAvatarDir(dataDir string) string { return filepath.Join(dataDir, "avatar") }
-
 type Runtime struct {
 	Env         string
 	LogLevel    string
@@ -71,7 +68,6 @@ type Matrix struct {
 	DeviceName string
 
 	DisplayName        string
-	AvatarDir          string
 	AvatarSyncInterval time.Duration
 
 	Presence        string
@@ -130,7 +126,6 @@ func Defaults() *Config {
 			DeviceID:             "BUTLER",
 			DeviceName:           "Butler",
 			DisplayName:          "Butler",
-			AvatarDir:            defaultAvatarDir(defaultDataDir),
 			AvatarSyncInterval:   defaultAvatarSyncInterval,
 			Presence:             PresenceOnline,
 			ProfileSyncMode:      ProfileSyncEnv,
@@ -180,10 +175,6 @@ func Load() (*Config, error) {
 	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
-	cfg.Matrix.AvatarDir = defaultAvatarDir(cfg.Runtime.DataDir)
-	if dir := strings.TrimSpace(os.Getenv("MATRIX_AVATAR_DIR")); dir != "" {
-		cfg.Matrix.AvatarDir = dir
-	}
 	if cfg.Matrix.AvatarSyncInterval, err = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval); err != nil {
 		return nil, err
 	}
@@ -376,9 +367,6 @@ func (m *Matrix) validateShape() error {
 	}
 	if !ValidJoinRate(m.JoinRatePerSecond) {
 		return fmt.Errorf("MATRIX_JOIN_RATE_PER_SECOND must be > 0 and <= %d, got %v", MaxJoinRatePerSecond, m.JoinRatePerSecond)
-	}
-	if m.AvatarDir == "" {
-		return errors.New("MATRIX_AVATAR_DIR must not be empty")
 	}
 	if m.AvatarSyncInterval < time.Second {
 		return fmt.Errorf("MATRIX_AVATAR_SYNC_INTERVAL must be at least 1s, got %s", m.AvatarSyncInterval)

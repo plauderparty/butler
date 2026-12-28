@@ -21,6 +21,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/app"
 	"github.com/plauderparty/butler/internal/appservice"
+	"github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/healthcheck"
 
@@ -52,7 +53,7 @@ func main() {
 	}
 	log := newLogger(cfg)
 
-	a := app.New(cfg, log, version)
+	a := app.New(cfg, log, version, avatar.NewStaticSource("logo.jpg", logoJPEG))
 
 	a.PB.RootCmd.AddCommand(cmd.NewSuperuserCommand(a.PB))
 	migratecmd.MustRegister(a.PB, a.PB.RootCmd, migratecmd.Config{
