@@ -26,6 +26,12 @@ const (
 	KindRoomUpgrade Kind = "room.upgrade"
 )
 
+// RoomChangeKinds returns the event kinds that can change room, member or
+// Space structure and therefore require feature/directory reconciliation.
+func RoomChangeKinds() []Kind {
+	return []Kind{KindState, KindMember, KindSpaceChild, KindRoomUpgrade}
+}
+
 type Event struct {
 	ID        string
 	Kind      Kind

@@ -97,7 +97,7 @@ func (s *Service) Subscribe(bus *events.Bus) {
 	}
 	bus.Subscribe(events.Subscription{
 		Name:    "publicsite",
-		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade},
+		Kinds:   events.RoomChangeKinds(),
 		Handler: func(context.Context, events.Event) error { s.Trigger(); return nil },
 	})
 }

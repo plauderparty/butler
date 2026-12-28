@@ -55,7 +55,7 @@ func (f *Feature) Register(host *feature.Host) error {
 	f.log = host.Bot().Log().With().Str("component", "feature.member_follow").Logger()
 	host.Subscribe(events.Subscription{
 		Name:    Key,
-		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade},
+		Kinds:   events.RoomChangeKinds(),
 		Handler: func(context.Context, events.Event) error { f.Wake(); return nil },
 	})
 	host.OnStart(f.run)
