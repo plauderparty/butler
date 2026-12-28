@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -201,16 +202,32 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 	return nil
 }
 
+const hydrationBlockedPrefix = "room state hydration failed"
+
+// HydrationBlockedReason formats the fail-closed block reason used when room
+// state could not be fetched after a join. The outbox treats such rooms as
+// encrypted-unknown until a full state stream clears the marker.
+func HydrationBlockedReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	return hydrationBlockedPrefix + ": " + err.Error()
+}
+
+func isHydrationBlocked(info RoomInfo) bool {
+	return strings.HasPrefix(info.BlockedReason, hydrationBlockedPrefix)
+}
+
 // hydrateRoomState fetches full state for a newly joined room. It is used in
 // transaction mode (no /sync join state) and immediately after a direct join
 // so policy checks never depend on the next sync batch arriving first.
-func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) {
+func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 	if roomID == "" {
-		return
+		return errors.New("empty room id")
 	}
 	cli := b.Client()
 	if cli == nil {
-		return
+		return errors.New("matrix client is not connected")
 	}
 	stateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -218,7 +235,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) {
 	urlPath := cli.BuildClientURL("v3", "rooms", roomID, "state")
 	if _, err := cli.MakeRequest(stateCtx, http.MethodGet, urlPath, nil, &events); err != nil {
 		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate room state")
-		return
+		return err
 	}
 	stateCtx = withLiveEventContext(stateCtx)
 	for _, evt := range events {
@@ -231,6 +248,12 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) {
 		prepareTransactionEvent(evt, false)
 		b.processor.Dispatch(stateCtx, evt)
 	}
+	b.mutateRoom(roomID, func(info *RoomInfo) {
+		if isHydrationBlocked(*info) {
+			info.BlockedReason = ""
+		}
+	})
+	return nil
 }
 
 func (b *Bot) prepareSyncFilter(ctx context.Context, cli *mautrix.Client) (string, error) {

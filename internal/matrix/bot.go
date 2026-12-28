@@ -47,6 +47,7 @@ type Bot struct {
 	service           *appservice.Service
 	clientMu          sync.RWMutex
 	cli               *mautrix.Client
+	cryptoMu          sync.RWMutex
 	crypto            *cryptohelper.CryptoHelper
 	processor         *appserviceProcessor
 	workers           sync.Once
@@ -60,7 +61,8 @@ type Bot struct {
 	rooms          map[id.RoomID]*RoomInfo
 	members        map[id.RoomID]map[id.UserID]MemberState
 	roomIDs        map[id.RoomID]string
-	counted        map[id.RoomID]struct{}
+	accountDirect  map[id.RoomID]struct{}
+	pendingCount   map[id.RoomID]struct{}
 	lastCountWrite map[id.RoomID]time.Time
 	memberCh       chan MemberUpdate
 
@@ -119,7 +121,8 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		rooms:          make(map[id.RoomID]*RoomInfo),
 		members:        make(map[id.RoomID]map[id.UserID]MemberState),
 		roomIDs:        make(map[id.RoomID]string),
-		counted:        make(map[id.RoomID]struct{}),
+		accountDirect:  make(map[id.RoomID]struct{}),
+		pendingCount:   make(map[id.RoomID]struct{}),
 		lastCountWrite: make(map[id.RoomID]time.Time),
 		memberCh:       make(chan MemberUpdate, 4096),
 		userSeen:       make(map[string]string),
@@ -170,17 +173,41 @@ func (b *Bot) Client() *mautrix.Client {
 func (b *Bot) Appservice() *appservice.Service     { return b.service }
 func (b *Bot) AppserviceStatus() appservice.Status { return b.service.Status() }
 func (b *Bot) Connected() bool                     { return b.service.Status().Connected }
-func (b *Bot) UsesTransactions() bool              { return b.cfg.Matrix.UsesTransactions() }
 func (b *Bot) setClient(cli *mautrix.Client) {
 	b.clientMu.Lock()
 	b.cli = cli
 	b.clientMu.Unlock()
 }
 
-func (b *Bot) Crypto() *cryptohelper.CryptoHelper { return b.crypto }
-func (b *Bot) App() core.App                      { return b.app }
-func (b *Bot) Config() *config.Config             { return b.cfg }
-func (b *Bot) Log() zerolog.Logger                { return b.log }
+func (b *Bot) Crypto() *cryptohelper.CryptoHelper {
+	b.cryptoMu.RLock()
+	defer b.cryptoMu.RUnlock()
+	return b.crypto
+}
+
+func (b *Bot) setCrypto(helper *cryptohelper.CryptoHelper) {
+	b.cryptoMu.Lock()
+	b.crypto = helper
+	b.cryptoMu.Unlock()
+	b.cryptoReady.Store(helper != nil)
+}
+
+func (b *Bot) closeCrypto() {
+	b.cryptoMu.Lock()
+	helper := b.crypto
+	b.crypto = nil
+	b.cryptoReady.Store(false)
+	b.cryptoMu.Unlock()
+	if helper != nil {
+		if err := helper.Close(); err != nil {
+			b.log.Warn().Err(err).Msg("closing crypto helper")
+		}
+	}
+}
+
+func (b *Bot) App() core.App          { return b.app }
+func (b *Bot) Config() *config.Config { return b.cfg }
+func (b *Bot) Log() zerolog.Logger    { return b.log }
 
 func (b *Bot) Settings() pb.Settings {
 	b.settingsMu.RLock()
@@ -264,12 +291,18 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 			return
 		}
 		b.connErr.Store("")
+		connectedAt := time.Now()
 		err := b.connect(ctx)
+		wasConnected := b.Connected()
 		b.transactionsReady.Store(false)
 		b.service.SetConnected(false)
 		b.setClient(nil)
+		b.closeCrypto()
 		if ctx.Err() != nil {
 			return
+		}
+		if wasConnected && time.Since(connectedAt) > 5*time.Second {
+			backoff = time.Second
 		}
 		if err == nil {
 			err = errors.New("matrix sync stopped unexpectedly")
@@ -296,6 +329,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	}
 	cli := b.service.NewClient(b.cfg.Matrix.SyncTimeout)
 	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
+	cli.Store = newPersistentSyncStore(b.app, cli.Store)
 	if err := b.initCrypto(ctx, cli); err != nil {
 		return err
 	}
@@ -345,7 +379,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).
 		Str("device_id", string(cli.DeviceID)).
-		Bool("e2ee", b.crypto != nil).
+		Bool("e2ee", b.Crypto() != nil).
 		Str("event_mode", b.cfg.Matrix.AppserviceEventMode).
 		Msg("matrix client started")
 	if b.cfg.Matrix.UsesTransactions() {
@@ -372,17 +406,10 @@ func (b *Bot) Stop() {
 		b.cancel()
 	}
 	b.wg.Wait()
-	if b.joins != nil {
-		b.joins.Wait()
-	}
 	if b.service != nil {
 		b.service.Stop()
 	}
-	if b.crypto != nil {
-		if err := b.crypto.Close(); err != nil {
-			b.log.Warn().Err(err).Msg("closing crypto helper")
-		}
-	}
+	b.closeCrypto()
 	b.log.Info().Msg("matrix client stopped")
 }
 
@@ -477,14 +504,25 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 			}
 			continue
 		}
-		failures = 0
-		backoff = time.Second
 		if err := b.processSyncBatch(ctx, cli, resp, since); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			b.log.Error().Err(err).Msg("sync batch could not be processed after retries and was skipped")
+			wait := backoff
+			jitter := time.Duration(rand.Int63n(int64(wait/2 + 1)))
+			b.log.Error().Err(err).Dur("retry_in", wait+jitter).Msg("sync batch could not be processed; retrying the same batch")
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait + jitter):
+			}
+			if backoff < 2*time.Minute {
+				backoff *= 2
+			}
+			continue
 		}
+		failures = 0
+		backoff = time.Second
 		if err := cli.Store.SaveNextBatch(ctx, cli.UserID, resp.NextBatch); err != nil {
 			b.log.Error().Err(err).Msg("cannot persist sync token; will retry the same batch")
 			select {

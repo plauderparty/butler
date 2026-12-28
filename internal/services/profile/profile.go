@@ -41,20 +41,24 @@ func (s *Service) Apply(ctx context.Context) error {
 	if mode == config.ProfileSyncOnce && !s.changed(cfg) {
 		return s.setPresence(ctx, cli)
 	}
+	log := s.bot.Log()
+	updated := true
 	if cli.DeviceID != "" {
 		if err := cli.SetDeviceInfo(ctx, cli.DeviceID, &mautrix.ReqDeviceInfo{DisplayName: cfg.Matrix.DeviceName}); err != nil {
-			logger := s.bot.Log()
-			logger.Warn().Err(err).Msg("failed to set device display name")
+			updated = false
+			log.Warn().Err(err).Msg("failed to set device display name")
 		}
 	}
 	if name := cfg.Matrix.DisplayName; name != "" {
 		if err := cli.SetDisplayName(ctx, name); err != nil {
-			logger := s.bot.Log()
-			logger.Warn().Err(err).Msg("failed to set display name")
+			updated = false
+			log.Warn().Err(err).Msg("failed to set display name")
 		}
 	}
-	if mode == config.ProfileSyncOnce {
-		_ = pb.SetState(s.bot.App(), stateProfileApplied, s.hash(cfg))
+	if mode == config.ProfileSyncOnce && updated {
+		if err := pb.SetState(s.bot.App(), stateProfileApplied, s.hash(cfg)); err != nil {
+			log.Warn().Err(err).Msg("failed to persist applied profile state")
+		}
 	}
 	return s.setPresence(ctx, cli)
 }

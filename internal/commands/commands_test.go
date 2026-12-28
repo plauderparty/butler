@@ -71,7 +71,7 @@ func newHarness(t *testing.T) *harness {
 	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, store); err != nil {
 		t.Fatal(err)
 	}
-	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, cmd: commands.New(fx.Bot, sp, reg, store, log)}
+	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, cmd: commands.New(fx.Bot, sp, reg, log)}
 }
 
 func (h *harness) message(t *testing.T, room id.RoomID, sender id.UserID, body string) {
@@ -201,6 +201,28 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestMessageEditsAndInvalidTargetFlagsAreIgnored(t *testing.T) {
+	h := newHarness(t)
+	_, _, owner, _ := setupSpace(t, h)
+	edit := &event.Event{
+		ID: "$edit:test", RoomID: "!channel:test", Sender: owner,
+		Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Raw: map[string]any{
+			"msgtype": "m.text", "body": "!butler probe show",
+			"m.relates_to": map[string]any{"rel_type": "m.replace", "event_id": "$old"},
+		}},
+	}
+	edit.Type.Class = event.MessageEventType
+	h.cmd.HandleMatrixEvent(context.Background(), edit)
+	if len(h.probe.calls) != 0 {
+		t.Fatal("a message edit was executed as a command")
+	}
+	h.message(t, "!channel:test", owner, "!butler probe show --room !space:test")
+	if len(h.probe.calls) != 0 {
+		t.Fatal("a Space was accepted through --room")
+	}
 }
 
 func TestDefaultCommandFallback(t *testing.T) {

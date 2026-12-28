@@ -60,7 +60,6 @@ func main() {
 		Automigrate:  false,
 	})
 	a.PB.RootCmd.AddCommand(newVersionCommand())
-	a.PB.RootCmd.AddCommand(newHealthcheckCommand())
 	a.PB.RootCmd.AddCommand(newAppserviceCommand(cfg))
 	serveCmd := newServeCommand(a.PB, cfg)
 	a.PB.RootCmd.AddCommand(serveCmd)
@@ -115,17 +114,6 @@ func newVersionCommand() *cobra.Command {
 		RunE: func(command *cobra.Command, args []string) error {
 			fmt.Printf("butler %s\ncommit: %s\nbuilt: %s\npocketbase: %s\n", version, commit, date, pocketbase.Version)
 			return nil
-		},
-	}
-}
-
-func newHealthcheckCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:          "healthcheck",
-		Short:        "Probe the local /healthz endpoint",
-		SilenceUsage: true,
-		RunE: func(command *cobra.Command, args []string) error {
-			return healthcheck.Run(command.Context())
 		},
 	}
 }

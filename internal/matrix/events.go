@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 // handleEvent is the single entry point for synced events.
@@ -32,7 +34,7 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	}
 	quarantined := b.IsQuarantined(evt.RoomID)
 	if evt.Type.Class == event.StateEventType {
-		b.applyStateGuarded(ctx, evt, quarantined)
+		b.applyStateGuarded(evt)
 		if !quarantined {
 			b.publishStateEvent(ctx, evt)
 		}
@@ -78,15 +80,10 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	b.finishEvent(rec, "done", "")
 }
 
+const inboxMaxAttempts = 3
+
 func isProcessable(evt *event.Event) bool {
-	if evt.Type.Class == event.MessageEventType {
-		return true
-	}
-	switch evt.Type {
-	case event.EventMessage, event.EventEncrypted:
-		return true
-	}
-	return false
+	return evt.Type == event.EventMessage
 }
 
 func (b *Bot) handleAccountData(evt *event.Event) {
@@ -97,48 +94,87 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 	if direct == nil {
 		return
 	}
-	b.roomsMu.Lock()
+	next := make(map[id.RoomID]struct{})
 	for _, rooms := range *direct {
 		for _, roomID := range rooms {
-			info := b.rooms[roomID]
-			if info == nil {
-				info = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeDM, IsDirect: true}
-				b.rooms[roomID] = info
-				continue
+			if roomID != "" {
+				next[roomID] = struct{}{}
 			}
+		}
+	}
+	b.roomsMu.Lock()
+	previous := b.accountDirect
+	if previous == nil {
+		previous = make(map[id.RoomID]struct{})
+	}
+	b.accountDirect = next
+	b.roomsMu.Unlock()
+
+	directIDs := make([]id.RoomID, 0, len(next))
+	for roomID := range next {
+		directIDs = append(directIDs, roomID)
+		b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
 			info.IsDirect = true
 			if info.Type == "" || info.Type == pb.RoomTypeRoom {
 				info.Type = pb.RoomTypeDM
 			}
-		}
+		})
 	}
-	b.roomsMu.Unlock()
+	for roomID := range previous {
+		if _, stillDirect := next[roomID]; stillDirect {
+			continue
+		}
+		b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
+			if info.IsDirect && info.Type == pb.RoomTypeDM {
+				info.IsDirect = false
+				info.Type = pb.RoomTypeRoom
+			}
+		})
+	}
+	sort.Slice(directIDs, func(i, j int) bool { return directIDs[i] < directIDs[j] })
+	raw := make([]string, len(directIDs))
+	for i, roomID := range directIDs {
+		raw[i] = string(roomID)
+	}
+	if err := pb.SetState(b.app, stateAccountDirect, raw); err != nil {
+		b.log.Warn().Err(err).Msg("failed to persist direct-chat account data")
+	}
 }
+
+const stateAccountDirect = "matrix.direct_rooms"
 
 func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
 	source := "sync"
 	if hasLiveEventContext(ctx) {
 		source = "transaction"
 	}
-	existing, err := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
-		"event_id = {:id}", map[string]any{"id": string(evt.ID)})
-	if err == nil {
-		status := existing.GetString(pb.FieldStatus)
-		if status == "done" || status == "skipped" {
-			return existing, false, nil
-		}
-		existing.Set(pb.FieldStatus, "processing")
-		existing.Set(pb.FieldAttempts, existing.GetInt(pb.FieldAttempts)+1)
-		if err := b.app.Save(existing); err != nil {
-			return nil, false, err
-		}
-		return existing, true, nil
-	}
-	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionInbox)
+	record, created, err := recordutil.FindOrNew(b.app, pb.CollectionInbox,
+		"event_id = {:id}", dbx.Params{"id": string(evt.ID)})
 	if err != nil {
 		return nil, false, err
 	}
-	rec = core.NewRecord(collection)
+	if !created {
+		status := record.GetString(pb.FieldStatus)
+		if status == "done" || status == "skipped" || status == "failed" {
+			return record, false, nil
+		}
+		attempts := record.GetInt(pb.FieldAttempts)
+		if attempts >= inboxMaxAttempts {
+			record.Set(pb.FieldStatus, "failed")
+			record.Set(pb.FieldLastError, "exceeded inbox processing attempt limit")
+			if saveErr := b.app.Save(record); saveErr != nil {
+				return nil, false, saveErr
+			}
+			return record, false, nil
+		}
+		record.Set(pb.FieldStatus, "processing")
+		record.Set(pb.FieldAttempts, attempts+1)
+		if err := b.app.Save(record); err != nil {
+			return nil, false, err
+		}
+		return record, true, nil
+	}
+	rec = record
 	rec.Set(pb.FieldEventID, string(evt.ID))
 	rec.Set(pb.FieldRoomID, string(evt.RoomID))
 	rec.Set(pb.FieldEventType, evt.Type.Type)
@@ -147,11 +183,8 @@ func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Recor
 	rec.Set(pb.FieldSource, source)
 	rec.Set(pb.FieldStatus, "processing")
 	rec.Set(pb.FieldAttempts, 1)
-	if raw, err := json.Marshal(evt); err == nil {
-		var obj any
-		if json.Unmarshal(raw, &obj) == nil {
-			rec.Set(pb.FieldRaw, obj)
-		}
+	if obj, err := recordutil.JSONValue(evt); err == nil {
+		rec.Set(pb.FieldRaw, obj)
 	}
 	if err := b.app.Save(rec); err != nil {
 		if existing, ferr := b.app.FindFirstRecordByFilter(pb.CollectionInbox,
@@ -209,7 +242,7 @@ func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Eve
 		StateKey:  stateKey,
 		Timestamp: time.UnixMilli(evt.Timestamp),
 		RoomType:  info.Kind(),
-		IsDM:      info.IsDirect || info.Kind() == pb.RoomTypeDM,
+		IsDM:      info.IsDM(),
 		Encrypted: info.Encrypted,
 		Content:   content,
 	})

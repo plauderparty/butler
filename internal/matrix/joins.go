@@ -102,8 +102,6 @@ func (q *JoinQueue) done(roomID id.RoomID) {
 	q.mu.Unlock()
 }
 
-func (q *JoinQueue) Wait() {}
-
 // JoinRoomNow joins a room directly and refreshes its state. Callers that need
 // rate limiting should enqueue through Enqueue instead.
 func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, reason, source string) error {
@@ -117,17 +115,21 @@ func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, r
 		return err
 	}
 	b.clearIntentionalLeave(roomID)
-	b.hydrateRoomState(ctx, roomID)
+	hydrateErr := b.hydrateRoomState(ctx, roomID)
 	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
-		info.Membership = event.MembershipJoin
-		info.OwnerKicked = false
-		info.BlockedReason = ""
+		if hydrateErr == nil {
+			info.Membership = event.MembershipJoin
+			info.OwnerKicked = false
+			info.BlockedReason = ""
+		} else {
+			info.BlockedReason = HydrationBlockedReason(hydrateErr)
+		}
 		if source != "" {
 			info.JoinSource = source
 		}
 	})
 	b.persistRoom(snap)
-	return nil
+	return hydrateErr
 }
 
 func (b *Bot) clearIntentionalLeave(roomID id.RoomID) {
@@ -173,14 +175,19 @@ func (b *Bot) InviteUser(ctx context.Context, roomID id.RoomID, userID id.UserID
 
 // RefreshRoomState fetches and folds the room state without issuing a join.
 // It is used after a homeserver-specific forced join for the bot itself.
-func (b *Bot) RefreshRoomState(ctx context.Context, roomID id.RoomID, source string) {
-	b.hydrateRoomState(ctx, roomID)
+func (b *Bot) RefreshRoomState(ctx context.Context, roomID id.RoomID, source string) error {
+	hydrateErr := b.hydrateRoomState(ctx, roomID)
 	b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
 		if source != "" {
 			info.JoinSource = source
 		}
-		if info.Membership != event.MembershipJoin {
-			info.Membership = event.MembershipJoin
+		if hydrateErr == nil {
+			if info.Membership != event.MembershipJoin {
+				info.Membership = event.MembershipJoin
+			}
+		} else {
+			info.BlockedReason = HydrationBlockedReason(hydrateErr)
 		}
 	})
+	return hydrateErr
 }

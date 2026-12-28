@@ -78,10 +78,8 @@ type RoomInfo struct {
 	Membership  event.Membership
 	PowerLevels *event.PowerLevelsEventContent
 
-	CreateKnown        bool
 	Creator            id.UserID
 	AdditionalCreators []id.UserID
-	CreatorPower       bool
 
 	MemberCount int
 
@@ -110,4 +108,22 @@ func (r *RoomInfo) Kind() string {
 		return pb.RoomTypeRoom
 	}
 	return r.Type
+}
+
+func (r *RoomInfo) IsSpace() bool { return r != nil && r.Kind() == pb.RoomTypeSpace }
+
+func (r *RoomInfo) IsDM() bool { return r != nil && (r.IsDirect || r.Kind() == pb.RoomTypeDM) }
+
+// DisplayName returns the best human-readable label for a room.
+func (r *RoomInfo) DisplayName() string {
+	if r == nil {
+		return ""
+	}
+	if r.Name != "" {
+		return r.Name
+	}
+	if r.Alias != "" {
+		return string(r.Alias)
+	}
+	return string(r.RoomID)
 }

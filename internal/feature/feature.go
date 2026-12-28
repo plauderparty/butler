@@ -15,6 +15,7 @@ import (
 	"sort"
 	"sync"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix/id"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
 )
@@ -87,22 +89,24 @@ type Host struct {
 func (h *Host) Bot() *matrix.Bot                { return h.bot }
 func (h *Host) Spaces() *spaces.Service         { return h.spaces }
 func (h *Host) ForcedJoin() *forcedjoin.Service { return h.forcedJoin }
-func (h *Host) Events() *events.Bus             { return h.bus }
 func (h *Host) Store() *Store                   { return h.store }
 
-func (h *Host) Subscribe(sub events.Subscription) func() {
+func (h *Host) Subscribe(sub events.Subscription) {
 	if sub.Name == "" {
 		sub.Name = h.key
 	}
-	return h.bus.Subscribe(sub)
+	h.bus.Subscribe(sub)
 }
 
 // OnStart registers a background worker. It is invoked once after Matrix and
 // the event bus are ready. Workers must return when ctx is cancelled.
 func (h *Host) OnStart(fn func(context.Context)) {
-	if fn != nil {
-		h.starters = append(h.starters, fn)
+	if fn == nil {
+		return
 	}
+	h.mu.Lock()
+	h.starters = append(h.starters, fn)
+	h.mu.Unlock()
 }
 
 func (h *Host) Command(spec CommandSpec) error {
@@ -116,6 +120,13 @@ func (h *Host) Command(spec CommandSpec) error {
 	}
 	if _, exists := h.commands[spec.Name]; exists {
 		return fmt.Errorf("feature %s: duplicate command %s", h.key, spec.Name)
+	}
+	if spec.Default {
+		for name, existing := range h.commands {
+			if existing.Default {
+				return fmt.Errorf("feature %s: commands %s and %s cannot both be the default", h.key, name, spec.Name)
+			}
+		}
 	}
 	h.commands[spec.Name] = spec
 	return nil
@@ -159,11 +170,15 @@ func (r *Registry) Add(f Feature) error {
 }
 
 func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Service, bus *events.Bus, store *Store) error {
-	r.mu.Lock()
+	r.mu.RLock()
 	keys := append([]string(nil), r.order...)
-	r.mu.Unlock()
+	features := make(map[string]Feature, len(r.features))
+	for key, f := range r.features {
+		features[key] = f
+	}
+	r.mu.RUnlock()
 	for _, key := range keys {
-		f := r.features[key]
+		f := features[key]
 		host := &Host{key: key, bot: bot, spaces: sp, forcedJoin: fj, bus: bus, store: store, commands: make(map[string]CommandSpec)}
 		if err := f.Register(host); err != nil {
 			return fmt.Errorf("register feature %s: %w", key, err)
@@ -290,28 +305,21 @@ func (s *Store) Get(featureKey string, targetType spaces.Kind, targetID id.RoomI
 }
 
 func (s *Store) Set(featureKey string, targetType spaces.Kind, targetID id.RoomID, enabled bool, cfg any, actor id.UserID) error {
-	rec, err := s.app.FindFirstRecordByFilter(pb.CollectionFeatureSettings,
+	rec, created, err := recordutil.FindOrNew(s.app, pb.CollectionFeatureSettings,
 		"feature = {:f} && target_type = {:t} && target_id = {:id}",
-		map[string]any{"f": featureKey, "t": string(targetType), "id": string(targetID)})
+		dbx.Params{"f": featureKey, "t": string(targetType), "id": string(targetID)})
 	if err != nil {
-		collection, cerr := s.app.FindCollectionByNameOrId(pb.CollectionFeatureSettings)
-		if cerr != nil {
-			return cerr
-		}
-		rec = core.NewRecord(collection)
+		return err
+	}
+	if created {
 		rec.Set(pb.FieldFeature, featureKey)
 		rec.Set(pb.FieldTargetType, string(targetType))
 		rec.Set(pb.FieldTargetID, string(targetID))
 	}
 	rec.Set(pb.FieldEnabled, enabled)
 	if cfg != nil {
-		raw, err := json.Marshal(cfg)
-		if err != nil {
+		if err := recordutil.SetJSON(rec, pb.FieldConfig, cfg); err != nil {
 			return err
-		}
-		var obj any
-		if json.Unmarshal(raw, &obj) == nil {
-			rec.Set(pb.FieldConfig, obj)
 		}
 	}
 	rec.Set(pb.FieldChangedBy, string(actor))
@@ -321,7 +329,7 @@ func (s *Store) Set(featureKey string, targetType spaces.Kind, targetID id.RoomI
 
 func (s *Store) List(featureKey string) ([]Setting, error) {
 	records, err := s.app.FindRecordsByFilter(pb.CollectionFeatureSettings,
-		"feature = {:f}", "", 1000, 0, map[string]any{"f": featureKey})
+		"feature = {:f}", "target_type,target_id", 1000, 0, map[string]any{"f": featureKey})
 	if err != nil {
 		return nil, err
 	}
@@ -364,4 +372,12 @@ func settingFromRecord(rec *core.Record) Setting {
 		st.ChangedAt = at.UTC().Format("2006-01-02 15:04 UTC")
 	}
 	return st
+}
+
+// DecodeConfig decodes a feature's stored JSON config into out.
+func (st Setting) DecodeConfig(out any) error {
+	if len(st.Config) == 0 {
+		return nil
+	}
+	return json.Unmarshal(st.Config, out)
 }

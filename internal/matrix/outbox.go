@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -19,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 const (
@@ -32,6 +34,7 @@ type Outbox struct {
 	bot  *Bot
 	log  zerolog.Logger
 	wake chan struct{}
+	wg   sync.WaitGroup
 }
 
 // NewOutbox creates the queue for a bot.
@@ -46,13 +49,9 @@ func NewOutbox(b *Bot) *Outbox {
 // Enqueue stores a message and wakes the sender. The returned transaction ID
 // identifies the row for auditing.
 func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string) (string, error) {
-	raw, err := json.Marshal(content)
+	obj, err := recordutil.JSONValue(content)
 	if err != nil {
 		return "", fmt.Errorf("encode outbox content: %w", err)
-	}
-	var obj any
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return "", fmt.Errorf("normalise outbox content: %w", err)
 	}
 
 	collection, err := o.bot.app.FindCollectionByNameOrId(pb.CollectionOutbox)
@@ -82,6 +81,7 @@ func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, orig
 
 // Run processes the queue until the context is cancelled.
 func (o *Outbox) Run(ctx context.Context) {
+	defer o.wg.Wait()
 	// Single-replica deployment: any row still marked "sending" is from a
 	// previous process that died mid-send and must be retried.
 	if _, err := o.bot.app.DB().NewQuery(
@@ -135,6 +135,11 @@ func (o *Outbox) dispatchDue(ctx context.Context) error {
 }
 
 func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
+	cli := o.bot.Client()
+	if cli == nil {
+		// Leave the row pending/failed and retry when the client reconnects.
+		return
+	}
 	rec.Set(pb.FieldStatus, pb.OutboxSending)
 	if err := o.bot.app.Save(rec); err != nil {
 		o.log.Warn().Err(err).Msg("failed to mark outbox row as sending")
@@ -148,13 +153,14 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	sendType := evtType
 	sendContent := content
 	if o.bot.IsEncrypted(roomID) {
-		if o.bot.Crypto() == nil {
-			o.fail(rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
+		crypto := o.bot.Crypto()
+		if crypto == nil {
+			o.fail(ctx, rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
 			return
 		}
-		encrypted, err := o.bot.Crypto().Encrypt(ctx, roomID, evtType, content)
+		encrypted, err := crypto.Encrypt(ctx, roomID, evtType, content)
 		if err != nil {
-			o.fail(rec, fmt.Errorf("encrypt message: %w", err), false)
+			o.fail(ctx, rec, fmt.Errorf("encrypt message: %w", err), false)
 			return
 		}
 		sendType = event.EventEncrypted
@@ -163,10 +169,10 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 
 	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	resp, err := o.bot.Client().SendMessageEvent(sendCtx, roomID, sendType, sendContent,
+	resp, err := cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
 		mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
 	if err != nil {
-		o.fail(rec, err, isPermanentSendError(err))
+		o.fail(ctx, rec, err, isPermanentSendError(err))
 		return
 	}
 
@@ -178,13 +184,17 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	}
 }
 
-func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
-	if isAuthError(err) {
+func (o *Outbox) fail(ctx context.Context, rec *core.Record, err error, permanent bool) {
+	if isAuthError(err) && o.bot.cfg.Matrix.E2EE {
 		// Appservice re-authentication is automatic. Do not consume delivery
 		// attempts or dead-letter messages while the token is being replaced.
-		if cli := o.bot.Client(); cli != nil && o.bot.cfg.Matrix.E2EE {
+		if cli := o.bot.Client(); cli != nil {
+			o.wg.Add(1)
 			go func() {
-				if rerr := o.bot.recoverAuth(context.Background(), cli); rerr != nil {
+				defer o.wg.Done()
+				retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				if rerr := o.bot.recoverAuth(retryCtx, cli); rerr != nil {
 					o.log.Warn().Err(rerr).Msg("appservice re-authentication failed")
 				}
 			}()
@@ -207,7 +217,9 @@ func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
 			Str("room_id", rec.GetString(pb.FieldRoomID)).
 			Int("attempts", attempts).
 			Msg("outbox message dead-lettered")
-		_ = o.bot.app.Save(rec)
+		if saveErr := o.bot.app.Save(rec); saveErr != nil {
+			o.log.Warn().Err(saveErr).Msg("failed to persist dead-lettered outbox row")
+		}
 		return
 	}
 

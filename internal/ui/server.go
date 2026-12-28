@@ -153,7 +153,7 @@ func (s *Server) handleHome(re *core.RequestEvent) error {
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
 	space, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
-	if !ok || space.Kind != "space" {
+	if !ok || space.Kind != pb.RoomTypeSpace {
 		return s.writeNotFound(re, "This community is not published or no longer listed.")
 	}
 	data := s.pageBase()
@@ -164,7 +164,8 @@ func (s *Server) handleCommunity(re *core.RequestEvent) error {
 }
 
 func (s *Server) handleRoom(re *core.RequestEvent) error {
-	room, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
+	snap := s.site.Current()
+	room, ok := publicsite.Lookup(snap, re.Request.PathValue("slug"))
 	if !ok || room.Kind == pb.RoomTypeSpace {
 		return s.writeNotFound(re, "This channel is not published or no longer listed.")
 	}
@@ -172,7 +173,7 @@ func (s *Server) handleRoom(re *core.RequestEvent) error {
 	data.Title = room.Name + " · Butler"
 	data.Description = room.Topic
 	data.Room = room
-	if parent, found := publicsite.Lookup(s.site.Current(), publicsite.Slug(room.ParentID)); found {
+	if parent, found := publicsite.Lookup(snap, publicsite.Slug(room.ParentID)); found {
 		data.Parent = parent
 	}
 	return s.writePage(re, "room", data, http.StatusOK, pageCacheTTL)

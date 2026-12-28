@@ -128,4 +128,8 @@ func TestDirectChatInviteRequiresOperatorOrOwner(t *testing.T) {
 	if hs.Leaves(dmStranger) == 0 {
 		t.Fatal("stranger direct-chat invite was not rejected")
 	}
+	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, Content: content})
+	if leaves := hs.Leaves(dmStranger); leaves != 1 {
+		t.Fatalf("repeat direct-chat invite was not cooled down: leaves=%d", leaves)
+	}
 }

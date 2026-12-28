@@ -45,22 +45,11 @@ type Handler func(context.Context, Event) error
 type Subscription struct {
 	Name    string
 	Kinds   []Kind
-	Rooms   []id.RoomID
-	Users   []id.UserID
 	Handler Handler
 }
 
 func (s Subscription) matches(evt Event) bool {
-	if len(s.Kinds) > 0 && !containsKind(s.Kinds, evt.Kind) {
-		return false
-	}
-	if len(s.Rooms) > 0 && !containsRoom(s.Rooms, evt.RoomID) {
-		return false
-	}
-	if len(s.Users) > 0 && !containsUser(s.Users, evt.Actor) {
-		return false
-	}
-	return true
+	return len(s.Kinds) == 0 || containsKind(s.Kinds, evt.Kind)
 }
 
 type delivery struct {
@@ -124,18 +113,10 @@ func (b *Bus) Stop() {
 	b.wg.Wait()
 }
 
-func (b *Bus) Subscribe(sub Subscription) func() {
+func (b *Bus) Subscribe(sub Subscription) {
 	b.mu.Lock()
 	b.subs = append(b.subs, sub)
-	idx := len(b.subs) - 1
 	b.mu.Unlock()
-	return func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if idx >= 0 && idx < len(b.subs) {
-			b.subs[idx].Handler = nil
-		}
-	}
 }
 
 func (b *Bus) Publish(ctx context.Context, evt Event) {
@@ -171,22 +152,6 @@ func (b *Bus) deliver(parent context.Context, d delivery) {
 func containsKind(list []Kind, v Kind) bool {
 	for _, k := range list {
 		if k == v {
-			return true
-		}
-	}
-	return false
-}
-func containsRoom(list []id.RoomID, v id.RoomID) bool {
-	for _, r := range list {
-		if r == v {
-			return true
-		}
-	}
-	return false
-}
-func containsUser(list []id.UserID, v id.UserID) bool {
-	for _, u := range list {
-		if u == v {
 			return true
 		}
 	}

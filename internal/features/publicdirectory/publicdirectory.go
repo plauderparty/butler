@@ -106,7 +106,10 @@ func (f *Feature) cmdList(_ context.Context, c *feature.CommandContext) (feature
 	if !f.host.Bot().Settings().DirectoryEnabled {
 		return feature.Response{}, errors.New("public directory is disabled on this server")
 	}
-	spaceID, ok := f.publishedParent(c.Target.ID)
+	spaceID, ok, err := f.publishedParent(c.Target.ID)
+	if err != nil {
+		return feature.Response{}, err
+	}
 	if !ok {
 		return feature.Response{}, errors.New("this channel is not in a Space with the public directory enabled")
 	}
@@ -125,13 +128,17 @@ func (f *Feature) cmdUnlist(_ context.Context, c *feature.CommandContext) (featu
 	return feature.Response{Text: fmt.Sprintf("Channel %s is hidden from the public directory.", c.Target.ID)}, nil
 }
 
-func (f *Feature) publishedParent(roomID id.RoomID) (id.RoomID, bool) {
+func (f *Feature) publishedParent(roomID id.RoomID) (id.RoomID, bool, error) {
 	for _, parentID := range f.host.Spaces().VerifiedParents(roomID) {
-		if st, ok, _ := f.host.Store().Get(Key, spaces.KindSpace, parentID); ok && st.Enabled {
-			return parentID, true
+		st, ok, err := f.host.Store().Get(Key, spaces.KindSpace, parentID)
+		if err != nil {
+			return "", false, err
+		}
+		if ok && st.Enabled {
+			return parentID, true, nil
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // Build implements publicsite.Provider.
@@ -146,27 +153,38 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 	snap := &publicsite.Snapshot{Spaces: make([]*publicsite.Entry, 0)}
 	seen := map[id.RoomID]bool{}
 	for _, st := range settings {
-		if st.TargetType != spaces.KindSpace || ctx.Err() != nil {
+		if st.TargetType != spaces.KindSpace {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		info, ok := f.host.Bot().RoomInfo(st.TargetID)
-		if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" || info.OwnerKicked {
+		if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked {
 			continue
 		}
 		entry := f.entryFromInfo(info)
 		entry.Listed = true
 		entry.Public = true
-		f.buildChildren(ctx, st.TargetID, entry, seen, 0)
+		if err := f.buildChildren(ctx, st.TargetID, entry, seen, 0); err != nil {
+			return nil, err
+		}
 		snap.Spaces = append(snap.Spaces, entry)
 	}
 	return snap, nil
 }
 
-func (f *Feature) buildChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, globalSeen map[id.RoomID]bool, depth int) {
-	if depth > 12 || ctx.Err() != nil {
-		return
+func (f *Feature) buildChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, globalSeen map[id.RoomID]bool, depth int) error {
+	if depth > 12 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: parentID})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	byParent := make(map[id.RoomID][]spaces.Node)
 	known := make(map[id.RoomID]bool)
 	for _, node := range nodes {
@@ -180,20 +198,25 @@ func (f *Feature) buildChildren(ctx context.Context, parentID id.RoomID, parent 
 			byParent[node.ParentID] = append(byParent[node.ParentID], node)
 		}
 	}
-	f.appendVerifiedChildren(ctx, parentID, parent, byParent, globalSeen, depth)
+	if err := f.appendVerifiedChildren(ctx, parentID, parent, byParent, globalSeen, depth); err != nil {
+		return err
+	}
 	// Public children of a joined Space may not be joined by Butler. Discover
 	// them through the standard hierarchy endpoint and list public metadata.
-	f.appendHierarchyChildren(ctx, parentID, parent, known, globalSeen, depth)
+	return f.appendHierarchyChildren(ctx, parentID, parent, known, globalSeen, depth)
 }
 
-func (f *Feature) appendVerifiedChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, byParent map[id.RoomID][]spaces.Node, globalSeen map[id.RoomID]bool, depth int) {
+func (f *Feature) appendVerifiedChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, byParent map[id.RoomID][]spaces.Node, globalSeen map[id.RoomID]bool, depth int) error {
 	children := byParent[parentID]
 	sort.Slice(children, func(i, j int) bool { return children[i].RoomID < children[j].RoomID })
 	for _, node := range children {
 		if !node.Joined || globalSeen[node.RoomID] {
 			continue
 		}
-		listed, manual := f.roomListed(node.RoomID, node.Info.JoinRule)
+		listed, manual, err := f.roomListed(node.RoomID, node.Info.JoinRule, parentID)
+		if err != nil {
+			return err
+		}
 		if !listed {
 			continue
 		}
@@ -211,22 +234,33 @@ func (f *Feature) appendVerifiedChildren(ctx context.Context, parentID id.RoomID
 		entry.ParentID = parentID
 		parent.Children = append(parent.Children, entry)
 		if node.Kind == spaces.KindSpace {
-			f.buildChildren(ctx, node.RoomID, entry, globalSeen, depth+1)
+			if err := f.buildChildren(ctx, node.RoomID, entry, globalSeen, depth+1); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (f *Feature) appendHierarchyChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, known map[id.RoomID]bool, globalSeen map[id.RoomID]bool, depth int) {
+func (f *Feature) appendHierarchyChildren(ctx context.Context, parentID id.RoomID, parent *publicsite.Entry, known map[id.RoomID]bool, globalSeen map[id.RoomID]bool, depth int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cli := f.host.Bot().Client()
 	if cli == nil || depth > 8 {
-		return
+		return nil
 	}
 	depthLimit := 1
 	from := ""
 	for page := 0; page < 20; page++ {
 		resp, err := cli.Hierarchy(ctx, parentID, &mautrix.ReqHierarchy{Limit: 200, MaxDepth: &depthLimit, From: from})
 		if err != nil || resp == nil {
-			return
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			// The optional hierarchy endpoint is best-effort; joined verified
+			// children are already included above.
+			return nil
 		}
 		for _, chunk := range resp.Rooms {
 			if chunk == nil || chunk.RoomID == "" || chunk.RoomID == parentID || known[chunk.RoomID] || globalSeen[chunk.RoomID] {
@@ -235,27 +269,30 @@ func (f *Feature) appendHierarchyChildren(ctx context.Context, parentID id.RoomI
 			if chunk.JoinRule != event.JoinRulePublic {
 				continue
 			}
-			if listed, manual := f.roomListed(chunk.RoomID, chunk.JoinRule); !listed {
+			listed, manual, err := f.roomListed(chunk.RoomID, chunk.JoinRule, parentID)
+			if err != nil {
+				return err
+			}
+			if !listed {
 				continue
-			} else {
-				globalSeen[chunk.RoomID] = true
-				entry := &publicsite.Entry{
-					RoomID: chunk.RoomID, Alias: chunk.CanonicalAlias, Name: chunk.Name, Topic: chunk.Topic,
-					Kind: pb.RoomTypeRoom, JoinRule: string(chunk.JoinRule), MemberCount: chunk.NumJoinedMembers,
-					Listed: true, Public: true, Manual: manual, ParentID: parentID,
-				}
-				if chunk.RoomType == event.RoomTypeSpace {
-					entry.Kind = pb.RoomTypeSpace
-				}
-				if entry.Name == "" {
-					entry.Name = string(entry.Alias)
-				}
-				if entry.Name == "" {
-					entry.Name = string(entry.RoomID)
-				}
-				parent.Children = append(parent.Children, entry)
-				if entry.Kind == pb.RoomTypeSpace {
-					f.appendHierarchyChildren(ctx, entry.RoomID, entry, nil, globalSeen, depth+1)
+			}
+			globalSeen[chunk.RoomID] = true
+			info := matrix.RoomInfo{
+				RoomID: chunk.RoomID, Alias: id.RoomAlias(chunk.CanonicalAlias), Name: chunk.Name, Topic: chunk.Topic,
+				JoinRule: chunk.JoinRule, MemberCount: chunk.NumJoinedMembers, Type: pb.RoomTypeRoom,
+			}
+			if chunk.RoomType == event.RoomTypeSpace {
+				info.Type = pb.RoomTypeSpace
+			}
+			entry := f.entryFromInfo(info)
+			entry.Listed = true
+			entry.Public = true
+			entry.Manual = manual
+			entry.ParentID = parentID
+			parent.Children = append(parent.Children, entry)
+			if entry.Kind == pb.RoomTypeSpace {
+				if err := f.appendHierarchyChildren(ctx, entry.RoomID, entry, nil, globalSeen, depth+1); err != nil {
+					return err
 				}
 			}
 		}
@@ -264,26 +301,35 @@ func (f *Feature) appendHierarchyChildren(ctx context.Context, parentID id.RoomI
 			break
 		}
 	}
+	return nil
 }
 
-func (f *Feature) roomListed(roomID id.RoomID, joinRule event.JoinRule) (listed, manual bool) {
-	st, ok, _ := f.host.Store().Get(Key, spaces.KindRoom, roomID)
-	if ok {
-		return st.Enabled, true
+func (f *Feature) roomListed(roomID id.RoomID, joinRule event.JoinRule, parentID id.RoomID) (listed, manual bool, err error) {
+	st, ok, err := f.host.Store().Get(Key, spaces.KindRoom, roomID)
+	if err != nil {
+		// Fail closed: a database error must not expose a hidden room.
+		return false, false, err
 	}
-	return joinRule == event.JoinRulePublic, false
+	if ok {
+		if !st.Enabled {
+			return false, false, nil
+		}
+		var cfg struct {
+			SpaceID string `json:"space_id"`
+		}
+		if err := st.DecodeConfig(&cfg); err != nil {
+			return false, false, err
+		}
+		if cfg.SpaceID == "" || cfg.SpaceID == string(parentID) {
+			return true, true, nil
+		}
+	}
+	return joinRule == event.JoinRulePublic, false, nil
 }
 
 func (f *Feature) entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
-	name := info.Name
-	if name == "" {
-		name = string(info.Alias)
-	}
-	if name == "" {
-		name = string(info.RoomID)
-	}
 	return &publicsite.Entry{
-		RoomID: info.RoomID, Alias: info.Alias, Name: name, Topic: info.Topic,
+		RoomID: info.RoomID, Alias: info.Alias, Name: info.DisplayName(), Topic: info.Topic,
 		Kind: info.Kind(), JoinRule: string(info.JoinRule), MemberCount: info.MemberCount,
 		CallCount: f.host.Bot().ActiveCallCount(info.RoomID, time.Now()),
 	}

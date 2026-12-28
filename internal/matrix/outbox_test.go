@@ -4,6 +4,7 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -44,7 +45,7 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		rooms:          map[id.RoomID]*RoomInfo{},
 		members:        map[id.RoomID]map[id.UserID]MemberState{},
 		roomIDs:        map[id.RoomID]string{},
-		counted:        map[id.RoomID]struct{}{},
+		pendingCount:   map[id.RoomID]struct{}{},
 		lastCountWrite: map[id.RoomID]time.Time{},
 		intentional:    map[id.RoomID]time.Time{},
 		userSeen:       map[string]string{},
@@ -170,6 +171,67 @@ func TestOutboxRetriesServerErrors(t *testing.T) {
 	}
 }
 
+// TestOutboxWaitsForReconnect verifies a pending row is not lost or sent while
+// the Matrix client is disconnected.
+func TestOutboxWaitsForReconnect(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$sent:example.org"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
+		MsgType: event.MsgText,
+		Body:    "hello",
+	}, "test"); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	cli := b.Client()
+	b.setClient(nil)
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch with nil client: %v", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("message was sent without a connected client")
+	}
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:r}", map[string]any{"r": string(roomID)})
+	if err != nil {
+		t.Fatalf("outbox record: %v", err)
+	}
+	if rec.GetString(pb.FieldStatus) != pb.OutboxPending {
+		t.Fatalf("status = %q, want pending", rec.GetString(pb.FieldStatus))
+	}
+	b.setClient(cli)
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch after reconnect: %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1", requests.Load())
+	}
+}
+
+func TestIsEncryptedFailsClosedForUnknownRooms(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	if !b.IsEncrypted("!unknown:example.org") {
+		t.Fatal("unknown room with E2EE unavailable must fail closed")
+	}
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	if b.IsEncrypted(roomID) {
+		t.Fatal("known unencrypted room was treated as encrypted")
+	}
+	blockedID := id.RoomID("!blocked:example.org")
+	b.rooms[blockedID] = &RoomInfo{RoomID: blockedID, Membership: event.MembershipJoin, BlockedReason: HydrationBlockedReason(errors.New("state unavailable"))}
+	if !b.IsEncrypted(blockedID) {
+		t.Fatal("hydration-blocked room must fail closed")
+	}
+}
+
 // TestInboxLedgerIsIdempotent makes sure a re-delivered event is processed once.
 func TestInboxLedgerIsIdempotent(t *testing.T) {
 	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
@@ -196,6 +258,28 @@ func TestInboxLedgerIsIdempotent(t *testing.T) {
 	}
 	if fresh {
 		t.Fatal("re-delivered event must not be processed twice")
+	}
+}
+
+func TestInboxProcessingRetriesAreCapped(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	evt := &event.Event{
+		ID:     "$poison:example.org",
+		RoomID: "!room:example.org",
+		Sender: "@alice:example.org",
+		Type:   event.EventMessage,
+		Content: event.Content{
+			Raw: map[string]any{"msgtype": "m.text", "body": "hi"},
+		},
+	}
+	evt.Type.Class = event.MessageEventType
+	for attempt := 1; attempt <= inboxMaxAttempts; attempt++ {
+		if _, fresh, err := b.claimEvent(context.Background(), evt); err != nil || !fresh {
+			t.Fatalf("attempt %d: fresh=%v err=%v", attempt, fresh, err)
+		}
+	}
+	if _, fresh, err := b.claimEvent(context.Background(), evt); err != nil || fresh {
+		t.Fatalf("over-limit attempt: fresh=%v err=%v", fresh, err)
 	}
 }
 

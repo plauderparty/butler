@@ -15,7 +15,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pb"
 )
 
 type Kind string
@@ -55,15 +54,61 @@ func (s *Service) TargetFor(roomID id.RoomID) (Target, bool) {
 	if !ok {
 		return Target{}, false
 	}
-	if info.Kind() == pb.RoomTypeSpace {
+	if info.IsSpace() {
 		return Target{Kind: KindSpace, ID: roomID}, true
 	}
 	return Target{Kind: KindRoom, ID: roomID}, true
 }
 
-func (s *Service) IsJoinedSpace(roomID id.RoomID) bool {
-	info, ok := s.bot.RoomInfo(roomID)
-	return ok && info.Membership == event.MembershipJoin && info.Kind() == pb.RoomTypeSpace
+// Child is one direct m.space.child reference of a Space.
+type Child struct {
+	RoomID     id.RoomID
+	Via        []string
+	Info       matrix.RoomInfo
+	Known      bool
+	Reciprocal bool
+}
+
+// Children returns the direct child references of a Space in deterministic
+// order. Reciprocal is true only when both the parent's m.space.child and the
+// child's m.space.parent declare each other with a via address.
+func (s *Service) Children(parentID id.RoomID) []Child {
+	parent, ok := s.bot.RoomInfo(parentID)
+	if !ok {
+		return nil
+	}
+	ids := make([]id.RoomID, 0, len(parent.SpaceChildren))
+	for childID := range parent.SpaceChildren {
+		ids = append(ids, childID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]Child, 0, len(ids))
+	for _, childID := range ids {
+		ref := parent.SpaceChildren[childID]
+		via := append([]string(nil), ref.Via...)
+		if len(via) == 0 {
+			via = []string{matrix.ServerName(childID)}
+		}
+		childInfo, known := s.bot.RoomInfo(childID)
+		child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}
+		if known {
+			child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
+		}
+		out = append(out, child)
+	}
+	return out
+}
+
+func reciprocal(childID id.RoomID, child matrix.RoomInfo, parentID id.RoomID, parent matrix.RoomInfo) bool {
+	if !parent.IsSpace() || parent.Membership != event.MembershipJoin {
+		return false
+	}
+	childParent, ok := child.SpaceParents[parentID]
+	if !ok || len(childParent.Via) == 0 {
+		return false
+	}
+	childRef, ok := parent.SpaceChildren[childID]
+	return ok && len(childRef.Via) > 0
 }
 
 // VerifiedParents returns parents that both declare the child and are declared
@@ -75,38 +120,15 @@ func (s *Service) VerifiedParents(roomID id.RoomID) []id.RoomID {
 		return nil
 	}
 	parents := make([]id.RoomID, 0)
-	for parentID, childParent := range child.SpaceParents {
-		if len(childParent.Via) == 0 {
-			continue
-		}
+	for parentID := range child.SpaceParents {
 		parent, ok := s.bot.RoomInfo(parentID)
-		if !ok || parent.Membership != event.MembershipJoin || parent.Kind() != pb.RoomTypeSpace {
-			continue
-		}
-		childRef, exists := parent.SpaceChildren[roomID]
-		if !exists || len(childRef.Via) == 0 {
+		if !ok || !reciprocal(roomID, child, parentID, parent) {
 			continue
 		}
 		parents = append(parents, parentID)
 	}
 	sort.Slice(parents, func(i, j int) bool { return parents[i] < parents[j] })
 	return parents
-}
-
-func (s *Service) isReciprocal(roomID, parentID id.RoomID) bool {
-	child, ok := s.bot.RoomInfo(roomID)
-	if !ok {
-		return false
-	}
-	if _, ok := child.SpaceParents[parentID]; !ok {
-		return false
-	}
-	parent, ok := s.bot.RoomInfo(parentID)
-	if !ok || parent.Membership != event.MembershipJoin {
-		return false
-	}
-	_, ok = parent.SpaceChildren[roomID]
-	return ok
 }
 
 // Role resolves the fixed contextual role of actor for a target. A channel
@@ -127,7 +149,7 @@ func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserI
 	if depth > 32 {
 		return access.Member
 	}
-	if info.Kind() != pb.RoomTypeSpace && s.hasDeclaredParent(roomID, info) {
+	if !info.IsSpace() && s.hasDeclaredParent(roomID, info) {
 		// A channel governed by a Space derives authority from verified parent
 		// Spaces only. The channel's own power levels and an unverified parent
 		// therefore fail closed.
@@ -147,7 +169,7 @@ func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserI
 	if s.joined(roomID, actor) {
 		best = access.RoomRole(info, actor)
 	}
-	if info.Kind() == pb.RoomTypeSpace {
+	if info.IsSpace() {
 		for _, parentID := range s.VerifiedParents(roomID) {
 			parent, ok := s.bot.RoomInfo(parentID)
 			if !ok {
@@ -166,7 +188,7 @@ func (s *Service) hasDeclaredParent(roomID id.RoomID, info matrix.RoomInfo) bool
 		return true
 	}
 	for _, candidate := range s.allRooms() {
-		if candidate.Kind() != pb.RoomTypeSpace || candidate.Membership != event.MembershipJoin {
+		if !candidate.IsSpace() || candidate.Membership != event.MembershipJoin {
 			continue
 		}
 		if _, ok := candidate.SpaceChildren[roomID]; ok {
@@ -193,7 +215,7 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 	if !ok {
 		return nil
 	}
-	if target.Kind == KindRoom || info.Kind() != pb.RoomTypeSpace {
+	if target.Kind == KindRoom || !info.IsSpace() {
 		return []Node{{RoomID: target.ID, Kind: KindRoom, Joined: info.Membership == event.MembershipJoin, Verified: true, Info: info}}
 	}
 	maxDepth := s.bot.Settings().SpaceMaxDepth
@@ -219,47 +241,31 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 		if cur.depth >= maxDepth {
 			continue
 		}
-		children := make([]id.RoomID, 0, len(cur.info.SpaceChildren))
-		for childID := range cur.info.SpaceChildren {
-			children = append(children, childID)
-		}
-		sort.Slice(children, func(i, j int) bool { return children[i] < children[j] })
-		for _, childID := range children {
+		for _, child := range s.Children(cur.id) {
+			childID := child.RoomID
 			if _, seen := visited[childID]; seen {
 				continue
 			}
 			visited[childID] = struct{}{}
-			ref := cur.info.SpaceChildren[childID]
-			via := append([]string(nil), ref.Via...)
-			if len(via) == 0 {
-				via = []string{matrix.ServerName(childID)}
-			}
-			childInfo, known := s.bot.RoomInfo(childID)
 			node := Node{
 				RoomID:   childID,
 				Kind:     KindRoom,
 				ParentID: cur.id,
-				Via:      via,
-				Joined:   known && childInfo.Membership == event.MembershipJoin,
-				Verified: known && s.isReciprocal(childID, cur.id),
-				Info:     childInfo,
+				Via:      child.Via,
+				Joined:   child.Known && child.Info.Membership == event.MembershipJoin,
+				Verified: child.Known && child.Reciprocal,
+				Info:     child.Info,
 			}
-			if known && childInfo.Kind() == pb.RoomTypeSpace {
+			if child.Known && child.Info.IsSpace() {
 				node.Kind = KindSpace
 			}
 			out = append(out, node)
-			if node.Kind == KindSpace && known && node.Joined && node.Verified {
-				queue = append(queue, queueItem{id: childID, depth: cur.depth + 1, info: childInfo})
+			if node.Kind == KindSpace && child.Known && node.Joined && node.Verified {
+				queue = append(queue, queueItem{id: childID, depth: cur.depth + 1, info: child.Info})
 			}
 		}
 	}
 	return out
-}
-
-// CanManage reports whether actor holds at least required on target.
-func (s *Service) CanManage(target Target, actor id.UserID, required access.Role) (access.Role, bool) {
-	role := s.Role(target, actor)
-	return role, role.AtLeast(required)
 }
 
 // OwnsAnyKnownTarget reports whether actor is an owner of any Space or room
@@ -278,7 +284,7 @@ func (s *Service) OwnsAnyKnownTarget(actor id.UserID) bool {
 		}
 		seen[info.RoomID] = struct{}{}
 		target := Target{Kind: KindRoom, ID: info.RoomID}
-		if info.Kind() == pb.RoomTypeSpace {
+		if info.IsSpace() {
 			target.Kind = KindSpace
 		}
 		if s.Role(target, actor) == access.Owner {
@@ -299,21 +305,5 @@ func (s *Service) allRooms() []matrix.RoomInfo {
 			out = append(out, info)
 		}
 	}
-	return out
-}
-
-// KnownTargetsFor lists bot-joined Spaces the actor owns. The command
-// framework may use it to offer choices in a direct chat.
-func (s *Service) OwnedSpaces(actor id.UserID) []matrix.RoomInfo {
-	out := make([]matrix.RoomInfo, 0)
-	for _, info := range s.allRooms() {
-		if info.Kind() != pb.RoomTypeSpace || info.Membership != event.MembershipJoin {
-			continue
-		}
-		if s.Role(Target{Kind: KindSpace, ID: info.RoomID}, actor) == access.Owner {
-			out = append(out, info)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].RoomID < out[j].RoomID })
 	return out
 }

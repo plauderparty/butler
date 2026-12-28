@@ -42,6 +42,8 @@ homeserver push/sync ──► appservice auth ──► state mirror + inbox le
 
 State is updated before events are published. Initial-sync history is never
 executed as commands. The inbox ledger makes re-delivered events idempotent.
+The sync cursor and filter ID are persisted, and a failed sync batch is retried
+without advancing the cursor.
 
 ## Permissions
 
@@ -68,9 +70,10 @@ for remote invitations.
 
 The provider is the `directory` feature. The server-wide switch and per-Space
 owner opt-in are both required. Public channels are included automatically;
-private/invite-only channels require an explicit override. Failed refreshes or
-stale snapshots expose nothing. Voice activity is a best-effort count of
-unexpired `m.call.member` states.
+private/invite-only channels require an explicit override tied to the published
+parent Space. Failed refreshes or stale snapshots expose nothing. The snapshot
+is bounded by `PUBLIC_DIRECTORY_MAX_ENTRIES`. Voice activity is a best-effort
+count of unexpired `m.call.member` states.
 
 ## Storage
 

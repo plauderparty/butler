@@ -23,7 +23,6 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -40,16 +39,15 @@ type Router struct {
 	bot      *matrix.Bot
 	spaces   *spaces.Service
 	registry *feature.Registry
-	store    *feature.Store
 	log      zerolog.Logger
 
 	mu      sync.Mutex
 	pending map[id.UserID]pendingCommand
 }
 
-func New(bot *matrix.Bot, sp *spaces.Service, registry *feature.Registry, store *feature.Store, log zerolog.Logger) *Router {
+func New(bot *matrix.Bot, sp *spaces.Service, registry *feature.Registry, log zerolog.Logger) *Router {
 	return &Router{
-		bot: bot, spaces: sp, registry: registry, store: store,
+		bot: bot, spaces: sp, registry: registry,
 		log:     log.With().Str("component", "commands").Logger(),
 		pending: make(map[id.UserID]pendingCommand),
 	}
@@ -65,7 +63,7 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	info, _ := r.bot.RoomInfo(evt.RoomID)
-	isDM := info.IsDirect || info.Kind() == pb.RoomTypeDM
+	isDM := info.IsDM()
 	body = strings.TrimSpace(body)
 
 	if strings.HasPrefix(body, "!butler") && (len(body) == len("!butler") || body[len("!butler")] == ' ' || body[len("!butler")] == '\n' || body[len("!butler")] == '\t') {
@@ -89,6 +87,12 @@ func messageBody(evt *event.Event) string {
 	if msgtype != "" && msgtype != "m.text" && msgtype != "m.notice" {
 		return ""
 	}
+	// An edit must never be interpreted as a fresh command.
+	if relates, ok := raw["m.relates_to"].(map[string]any); ok {
+		if relType, _ := relates["rel_type"].(string); relType == "m.replace" {
+			return ""
+		}
+	}
 	body, _ := raw["body"].(string)
 	return body
 }
@@ -96,7 +100,7 @@ func messageBody(evt *event.Event) string {
 func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool, text string) {
 	args := strings.Fields(text)
 	if len(args) == 0 || strings.EqualFold(args[0], "help") {
-		r.reply(ctx, evt, r.helpText(args))
+		r.reply(ctx, evt, r.helpText())
 		return
 	}
 	featureKey := strings.ToLower(args[0])
@@ -161,26 +165,27 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 			return
 		}
 		target := spaces.Target{Kind: spaces.KindRoom, ID: info.RoomID}
-		if info.Kind() == pb.RoomTypeSpace {
+		if info.IsSpace() {
 			target.Kind = spaces.KindSpace
 		}
 		r.execute(ctx, evt, manifest, spec, r.expand(ctx, target), rest)
 		return
 	}
 	r.setPending(evt.Sender, pendingCommand{feature: featureKey, command: command, args: rest, expires: time.Now().Add(pendingTTL)})
-	r.reply(ctx, evt, r.targetPrompt(evt.Sender, manifest.Name, spec.Targets))
+	r.reply(ctx, evt, r.targetPrompt(evt.Sender, manifest, spec.Targets))
 }
 
 func (r *Router) resolveDMReply(ctx context.Context, evt *event.Event, pending pendingCommand, text string) {
-	target, err := r.targetFromDMReply(ctx, evt.Sender, pending, strings.TrimSpace(text))
-	if err != nil {
-		r.setPending(evt.Sender, pending)
-		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a Space/room ID, alias, or listed number.")
-		return
-	}
 	spec, manifest, ok := r.registry.Command(pending.feature, pending.command)
 	if !ok {
 		r.reply(ctx, evt, "That command is no longer available.")
+		return
+	}
+	target, err := r.targetFromDMReply(ctx, evt.Sender, manifest, spec, strings.TrimSpace(text))
+	if err != nil {
+		pending.expires = time.Now().Add(pendingTTL)
+		r.setPending(evt.Sender, pending)
+		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a Space/room ID, alias, or listed number.")
 		return
 	}
 	r.execute(ctx, evt, manifest, spec, target, pending.args)
@@ -203,7 +208,7 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, manifest feature
 	info, _ := r.bot.RoomInfo(evt.RoomID)
 	cctx := &feature.CommandContext{
 		Bot: r.bot, Feature: manifest.Key, Actor: evt.Sender, Role: role,
-		SourceRoom: evt.RoomID, InDM: info.IsDirect || info.Kind() == pb.RoomTypeDM,
+		SourceRoom: evt.RoomID, InDM: info.IsDM(),
 		Target: target, Args: args,
 	}
 	resp, err := spec.Handler(ctx, cctx)
@@ -281,11 +286,14 @@ func (r *Router) resolveTarget(ctx context.Context, explicit explicitTarget) (fe
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
 	actual := spaces.KindRoom
-	if info.Kind() == pb.RoomTypeSpace {
+	if info.IsSpace() {
 		actual = spaces.KindSpace
 	}
 	if explicit.kind == spaces.KindSpace && actual != spaces.KindSpace {
 		return feature.Target{}, fmt.Errorf("%s is a room, not a Space", roomID)
+	}
+	if explicit.kind == spaces.KindRoom && actual != spaces.KindRoom {
+		return feature.Target{}, fmt.Errorf("%s is a Space, not a room", roomID)
 	}
 	return r.expand(ctx, spaces.Target{Kind: actual, ID: roomID}), nil
 }
@@ -321,24 +329,17 @@ func (r *Router) resolveRoomID(ctx context.Context, raw string) (id.RoomID, erro
 	return id.RoomID(raw), nil
 }
 
-func (r *Router) targetPrompt(actor id.UserID, name string, allowed []spaces.Kind) string {
-	candidates := r.candidates(actor, allowed)
+func (r *Router) targetPrompt(actor id.UserID, manifest feature.Manifest, allowed []spaces.Kind) string {
+	candidates := r.candidates(actor, allowed, manifest.Role)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s needs a target. Which Space or room should it apply to?\n", name)
+	fmt.Fprintf(&b, "%s needs a target. Which Space or room should it apply to?\n", manifest.Name)
 	if len(candidates) == 0 {
 		b.WriteString("Reply with a Space/room ID or #alias.")
 		return b.String()
 	}
 	b.WriteString("Reply with a number, ID, or #alias:\n")
 	for i, c := range candidates {
-		label := c.info.Name
-		if label == "" {
-			label = c.info.Alias.String()
-		}
-		if label == "" {
-			label = string(c.info.RoomID)
-		}
-		fmt.Fprintf(&b, "%d. %s (%s, %s)\n", i+1, label, c.kind, c.info.RoomID)
+		fmt.Fprintf(&b, "%d. %s (%s, %s)\n", i+1, c.info.DisplayName(), c.kind, c.info.RoomID)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -348,22 +349,22 @@ type candidate struct {
 	kind spaces.Kind
 }
 
-func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind) []candidate {
+func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind, required access.Role) []candidate {
 	seen := map[id.RoomID]bool{}
 	out := make([]candidate, 0)
 	for _, roomID := range r.bot.RoomIDs() {
 		info, ok := r.bot.RoomInfo(roomID)
-		if !ok || info.Membership != event.MembershipJoin || info.IsDirect || info.Kind() == pb.RoomTypeDM {
+		if !ok || info.Membership != event.MembershipJoin || info.IsDM() {
 			continue
 		}
 		kind := spaces.KindRoom
-		if info.Kind() == pb.RoomTypeSpace {
+		if info.IsSpace() {
 			kind = spaces.KindSpace
 		}
 		if len(allowed) > 0 && !targetAllowed(allowed, kind) {
 			continue
 		}
-		if r.spaces.Role(spaces.Target{Kind: kind, ID: info.RoomID}, actor) != access.Owner {
+		if !r.spaces.Role(spaces.Target{Kind: kind, ID: info.RoomID}, actor).AtLeast(required) {
 			continue
 		}
 		if seen[info.RoomID] {
@@ -384,12 +385,8 @@ func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind) []candidate 
 	return out
 }
 
-func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, pending pendingCommand, text string) (feature.Target, error) {
-	var allowed []spaces.Kind
-	if spec, _, ok := r.registry.Command(pending.feature, pending.command); ok {
-		allowed = spec.Targets
-	}
-	candidates := r.candidates(actor, allowed)
+func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, manifest feature.Manifest, spec feature.CommandSpec, text string) (feature.Target, error) {
+	candidates := r.candidates(actor, spec.Targets, manifest.Role)
 	if n, err := strconv.Atoi(text); err == nil && n >= 1 && n <= len(candidates) {
 		c := candidates[n-1]
 		return r.expand(ctx, spaces.Target{Kind: c.kind, ID: c.info.RoomID}), nil
@@ -406,7 +403,7 @@ func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, pending
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
 	kind := spaces.KindRoom
-	if info.Kind() == pb.RoomTypeSpace {
+	if info.IsSpace() {
 		kind = spaces.KindSpace
 	}
 	return r.expand(ctx, spaces.Target{Kind: kind, ID: roomID}), nil
@@ -421,7 +418,7 @@ func targetAllowed(allowed []spaces.Kind, kind spaces.Kind) bool {
 	return false
 }
 
-func (r *Router) helpText(args []string) string {
+func (r *Router) helpText() string {
 	var b strings.Builder
 	b.WriteString("Butler commands\nUsage: !butler <feature> <command> [--space <id|alias> | --room <id|alias>]\n\nFeatures:\n")
 	for _, m := range r.registry.Features() {

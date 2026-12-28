@@ -142,8 +142,9 @@ func AttachFakeClient(t *testing.T, bot *matrix.Bot, homeserverURL string) {
 // FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
 // feature tests. It records joins, invitations, forced joins and leaves.
 type FakeHomeserver struct {
-	Server         *httptest.Server
-	ForceAvailable bool
+	Server          *httptest.Server
+	ForceAvailable  bool
+	AdminJoinStatus int
 
 	mu         sync.Mutex
 	joins      map[id.RoomID]int
@@ -169,7 +170,13 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 		case strings.Contains(path, "/_synapse/admin/v1/join/"):
 			f.mu.Lock()
 			f.adminJoins++
+			status := f.AdminJoinStatus
 			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"errcode":"M_UNRECOGNIZED","error":"forced join unavailable"}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{}`))
 		case strings.Contains(path, "/join/"):
 			room := roomFromPath(path, "/join/")
@@ -218,6 +225,12 @@ func (f *FakeHomeserver) AdminJoins() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.adminJoins
+}
+
+func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
+	f.mu.Lock()
+	f.AdminJoinStatus = status
+	f.mu.Unlock()
 }
 
 func roomFromPath(path, marker string) id.RoomID {

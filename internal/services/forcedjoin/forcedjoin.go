@@ -26,6 +26,31 @@ var (
 	ErrUnsupported    = errors.New("homeserver does not support forced joins")
 )
 
+// IsCapabilityError reports whether err means forced joins cannot be used on
+// the configured homeserver.
+func IsCapabilityError(err error) bool {
+	return errors.Is(err, ErrNotServerAdmin) || errors.Is(err, ErrUnsupported)
+}
+
+func classifyAdminStatus(status int, err error) error {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return fmt.Errorf("%w: %v", ErrUnsupported, err)
+	default:
+		return err
+	}
+}
+
+func httpStatus(err error) int {
+	var httpErr mautrix.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Response == nil {
+		return 0
+	}
+	return httpErr.Response.StatusCode
+}
+
 type Service struct {
 	bot *matrix.Bot
 
@@ -75,18 +100,8 @@ func (s *Service) probe(ctx context.Context) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	var httpErr mautrix.HTTPError
-	if errors.As(err, &httpErr) {
-		status := 0
-		if httpErr.Response != nil {
-			status = httpErr.Response.StatusCode
-		}
-		switch status {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return false, fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
-		case http.StatusNotFound, http.StatusMethodNotAllowed:
-			return false, fmt.Errorf("%w: %v", ErrUnsupported, err)
-		}
+	if status := httpStatus(err); status != 0 {
+		return false, classifyAdminStatus(status, err)
 	}
 	return false, err
 }
@@ -111,18 +126,8 @@ func (s *Service) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id
 	if err == nil {
 		return nil
 	}
-	var httpErr mautrix.HTTPError
-	if errors.As(err, &httpErr) {
-		status := 0
-		if httpErr.Response != nil {
-			status = httpErr.Response.StatusCode
-		}
-		switch {
-		case status == http.StatusUnauthorized, status == http.StatusForbidden:
-			return fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
-		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
-			return fmt.Errorf("%w: %v", ErrUnsupported, err)
-		}
+	if status := httpStatus(err); status != 0 {
+		return classifyAdminStatus(status, err)
 	}
 	return err
 }

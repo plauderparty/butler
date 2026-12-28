@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -14,6 +15,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 type MemberUpdate struct {
@@ -29,12 +31,13 @@ var stateCallMember = event.Type{Type: "m.call.member", Class: event.StateEventT
 // applyStateGuarded folds one state event into the in-memory cache and mirrors
 // durable parts into PocketBase. Quarantined rooms are mirrored so state is
 // not lost, but no automation is triggered from here.
-func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
+func (b *Bot) applyStateGuarded(evt *event.Event) {
 	if evt.StateKey == nil {
 		return
 	}
 	stateKey := *evt.StateKey
 	dirty := false
+	tombstoneTarget := id.RoomID("")
 	snap := b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
 		info.LastEventAt = time.UnixMilli(evt.Timestamp)
 		switch evt.Type {
@@ -50,10 +53,11 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 					info.Type = pb.RoomTypeRoom
 				}
 			}
-			info.CreateKnown = true
 			info.Creator = content.Creator
 			info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
-			info.CreatorPower = content.SupportsCreatorPower()
+			if isHydrationBlocked(*info) {
+				info.BlockedReason = ""
+			}
 			if content.Predecessor != nil {
 				info.TombstoneOf = content.Predecessor.RoomID
 			}
@@ -72,6 +76,8 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 			info.Encrypted = true
 			if content.Algorithm != id.AlgorithmMegolmV1 {
 				info.BlockedReason = fmt.Sprintf("unsupported encryption algorithm %q", content.Algorithm)
+			} else if strings.HasPrefix(info.BlockedReason, "unsupported encryption algorithm") {
+				info.BlockedReason = ""
 			}
 			dirty = true
 		case event.StateJoinRules:
@@ -82,6 +88,7 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 			dirty = true
 		case event.StateTombstone:
 			info.UpgradedTo = evt.Content.AsTombstone().ReplacementRoom
+			tombstoneTarget = info.UpgradedTo
 			dirty = true
 		case event.StateSpaceChild:
 			if info.SpaceChildren == nil {
@@ -127,10 +134,6 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 			dirty = true
 		case event.StateMember:
 			content := evt.Content.AsMember()
-			if _, counted := b.counted[evt.RoomID]; !counted {
-				info.MemberCount = 0
-				b.counted[evt.RoomID] = struct{}{}
-			}
 			if b.members[evt.RoomID] == nil {
 				b.members[evt.RoomID] = make(map[id.UserID]MemberState)
 			}
@@ -158,6 +161,8 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 				if last := b.lastCountWrite[evt.RoomID]; time.Since(last) > 30*time.Second {
 					b.lastCountWrite[evt.RoomID] = time.Now()
 					dirty = true
+				} else {
+					b.pendingCount[evt.RoomID] = struct{}{}
 				}
 			}
 			if userID == b.UserID() {
@@ -168,7 +173,15 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 					if info.JoinSource == "" {
 						info.JoinSource = "other"
 					}
+					if info.BlockedReason == "banned from room" || info.BlockedReason == "not present in /joined_rooms at startup" {
+						info.BlockedReason = ""
+					}
 					if content.IsDirect {
+						info.IsDirect = true
+						info.Type = pb.RoomTypeDM
+					}
+				case event.MembershipInvite:
+					if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
 						info.IsDirect = true
 						info.Type = pb.RoomTypeDM
 					}
@@ -187,6 +200,9 @@ func (b *Bot) applyStateGuarded(_ context.Context, evt *event.Event, _ bool) {
 	}
 	if dirty {
 		b.persistRoom(snap)
+	}
+	if tombstoneTarget != "" {
+		b.migrateRoomReferences(evt.RoomID, tombstoneTarget)
 	}
 }
 
@@ -300,8 +316,18 @@ func (b *Bot) flushMembers(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			flush()
-			return
+			// Drain queued updates before the final flush so state changes are
+			// not lost on shutdown.
+			for {
+				select {
+				case u := <-b.memberCh:
+					batch = append(batch, u)
+				default:
+					flush()
+					b.flushPendingCounts()
+					return
+				}
+			}
 		case u := <-b.memberCh:
 			batch = append(batch, u)
 			if len(batch) >= 200 {
@@ -311,20 +337,39 @@ func (b *Bot) flushMembers(ctx context.Context) {
 			if len(batch) > 0 {
 				flush()
 			}
+			b.flushPendingCounts()
 		}
 	}
 }
 
-func (b *Bot) upsertMemberRecord(u MemberUpdate) error {
-	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionRoomMembers,
-		"room = {:room} && user_id = {:user}",
-		map[string]any{"room": string(u.RoomID), "user": string(u.UserID)})
-	if err != nil {
-		collection, cerr := b.app.FindCollectionByNameOrId(pb.CollectionRoomMembers)
-		if cerr != nil {
-			return cerr
+func (b *Bot) flushPendingCounts() {
+	now := time.Now()
+	b.roomsMu.Lock()
+	var snaps []RoomInfo
+	for roomID := range b.pendingCount {
+		if now.Sub(b.lastCountWrite[roomID]) < 30*time.Second {
+			continue
 		}
-		rec = core.NewRecord(collection)
+		delete(b.pendingCount, roomID)
+		b.lastCountWrite[roomID] = now
+		if info := b.rooms[roomID]; info != nil {
+			snaps = append(snaps, cloneRoomInfo(info))
+		}
+	}
+	b.roomsMu.Unlock()
+	for _, info := range snaps {
+		b.persistRoom(info)
+	}
+}
+
+func (b *Bot) upsertMemberRecord(u MemberUpdate) error {
+	rec, created, err := recordutil.FindOrNew(b.app, pb.CollectionRoomMembers,
+		"room = {:room} && user_id = {:user}",
+		dbx.Params{"room": string(u.RoomID), "user": string(u.UserID)})
+	if err != nil {
+		return err
+	}
+	if created {
 		rec.Set(pb.FieldRoom, string(u.RoomID))
 		rec.Set(pb.FieldUserID, string(u.UserID))
 	}
@@ -365,6 +410,14 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	rec.Set(pb.FieldJoinRule, string(info.JoinRule))
 	rec.Set(pb.FieldMembership, string(info.Membership))
 	rec.Set(pb.FieldBotPowerLevel, info.ActorPowerLevel(b.UserID()))
+	rec.Set(pb.FieldCreator, string(info.Creator))
+	setJSONFields(b, rec, map[string]any{
+		pb.FieldPowerLevels:        info.PowerLevels,
+		pb.FieldAdditionalCreators: info.AdditionalCreators,
+		pb.FieldSpaceChildren:      info.SpaceChildren,
+		pb.FieldSpaceParents:       info.SpaceParents,
+		pb.FieldCallMembers:        info.CallMembers,
+	})
 	rec.Set(pb.FieldMemberCount, info.MemberCount)
 	rec.Set(pb.FieldTombstoneOf, string(info.TombstoneOf))
 	rec.Set(pb.FieldUpgradedTo, string(info.UpgradedTo))
@@ -374,10 +427,6 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	if !info.LastEventAt.IsZero() {
 		rec.Set(pb.FieldLastEventAt, info.LastEventAt.UTC())
 	}
-	setJSONField(rec, pb.FieldPowerLevels, info.PowerLevels)
-	setJSONField(rec, pb.FieldSpaceChildren, info.SpaceChildren)
-	setJSONField(rec, pb.FieldSpaceParents, info.SpaceParents)
-	setJSONField(rec, pb.FieldCallMembers, info.CallMembers)
 	if err := b.app.Save(rec); err != nil {
 		b.log.Warn().Err(err).Str("room_id", string(info.RoomID)).Msg("failed to mirror room")
 		return
@@ -387,32 +436,71 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	b.roomsMu.Unlock()
 }
 
-func setJSONField(rec *core.Record, field string, value any) {
-	if value == nil {
-		return
-	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return
-	}
-	var obj any
-	if json.Unmarshal(raw, &obj) == nil {
-		rec.Set(field, obj)
+func setJSONFields(b *Bot, rec *core.Record, fields map[string]any) {
+	for field, value := range fields {
+		if err := recordutil.SetJSON(rec, field, value); err != nil {
+			b.log.Debug().Err(err).Str("field", field).Msg("failed to encode room JSON field")
+		}
 	}
 }
 
 func (b *Bot) loadRoomCache(_ context.Context) {
-	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionRooms)
+	roomCollection, err := b.app.FindCollectionByNameOrId(pb.CollectionRooms)
 	if err != nil {
 		return
 	}
-	records, err := b.app.FindAllRecords(collection)
+	roomRecords, err := b.app.FindAllRecords(roomCollection)
+	if err != nil {
+		b.log.Warn().Err(err).Msg("failed to load room cache")
+		return
+	}
+	memberCollection, err := b.app.FindCollectionByNameOrId(pb.CollectionRoomMembers)
 	if err != nil {
 		return
 	}
+	memberRecords, err := b.app.FindAllRecords(memberCollection)
+	if err != nil {
+		b.log.Warn().Err(err).Msg("failed to load member cache")
+		return
+	}
+
+	accountDirect := make(map[id.RoomID]struct{})
+	var directIDs []string
+	if ok, err := pb.GetState(b.app, stateAccountDirect, &directIDs); err != nil {
+		b.log.Warn().Err(err).Msg("failed to load direct-chat account data")
+	} else if ok {
+		for _, roomID := range directIDs {
+			if roomID != "" {
+				accountDirect[id.RoomID(roomID)] = struct{}{}
+			}
+		}
+	}
+
+	members := make(map[id.RoomID]map[id.UserID]MemberState)
+	for _, rec := range memberRecords {
+		roomID := id.RoomID(rec.GetString(pb.FieldRoom))
+		userID := id.UserID(rec.GetString(pb.FieldUserID))
+		if roomID == "" || userID == "" {
+			continue
+		}
+		if members[roomID] == nil {
+			members[roomID] = make(map[id.UserID]MemberState)
+		}
+		members[roomID][userID] = MemberState{
+			Membership:  event.Membership(rec.GetString(pb.FieldMembership)),
+			DisplayName: rec.GetString(pb.FieldDisplayName),
+		}
+	}
+
 	b.roomsMu.Lock()
+	if b.accountDirect == nil {
+		b.accountDirect = make(map[id.RoomID]struct{})
+	}
+	for roomID := range accountDirect {
+		b.accountDirect[roomID] = struct{}{}
+	}
 	roomCount := 0
-	for _, rec := range records {
+	for _, rec := range roomRecords {
 		roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
 		if roomID == "" {
 			continue
@@ -428,6 +516,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			Encrypted:     rec.GetBool(pb.FieldEncrypted),
 			JoinRule:      event.JoinRule(rec.GetString(pb.FieldJoinRule)),
 			Membership:    event.Membership(rec.GetString(pb.FieldMembership)),
+			Creator:       id.UserID(rec.GetString(pb.FieldCreator)),
 			MemberCount:   rec.GetInt(pb.FieldMemberCount),
 			TombstoneOf:   id.RoomID(rec.GetString(pb.FieldTombstoneOf)),
 			UpgradedTo:    id.RoomID(rec.GetString(pb.FieldUpgradedTo)),
@@ -439,10 +528,11 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
 			CallMembers:   make(map[id.UserID]CallMember),
 		}
-		decodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)
-		decodeJSON(rec, pb.FieldSpaceChildren, &info.SpaceChildren)
-		decodeJSON(rec, pb.FieldSpaceParents, &info.SpaceParents)
-		decodeJSON(rec, pb.FieldCallMembers, &info.CallMembers)
+		recordutil.DecodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)
+		recordutil.DecodeJSON(rec, pb.FieldAdditionalCreators, &info.AdditionalCreators)
+		recordutil.DecodeJSON(rec, pb.FieldSpaceChildren, &info.SpaceChildren)
+		recordutil.DecodeJSON(rec, pb.FieldSpaceParents, &info.SpaceParents)
+		recordutil.DecodeJSON(rec, pb.FieldCallMembers, &info.CallMembers)
 		if info.SpaceChildren == nil {
 			info.SpaceChildren = make(map[id.RoomID]SpaceChild)
 		}
@@ -452,6 +542,17 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 		if info.CallMembers == nil {
 			info.CallMembers = make(map[id.UserID]CallMember)
 		}
+		if b.members[roomID] == nil {
+			b.members[roomID] = make(map[id.UserID]MemberState)
+		}
+		for userID, state := range members[roomID] {
+			if _, exists := b.members[roomID][userID]; !exists {
+				b.members[roomID][userID] = state
+			}
+		}
+		if len(b.members[roomID]) > 0 {
+			info.MemberCount = countJoinedMembers(b.members[roomID])
+		}
 		b.rooms[roomID] = info
 		b.roomIDs[roomID] = rec.Id
 	}
@@ -459,16 +560,14 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 	b.log.Info().Int("rooms", roomCount).Msg("room cache loaded")
 }
 
-func decodeJSON(rec *core.Record, field string, out any) {
-	raw := rec.Get(field)
-	if raw == nil {
-		return
+func countJoinedMembers(members map[id.UserID]MemberState) int {
+	count := 0
+	for _, state := range members {
+		if state.Membership == event.MembershipJoin {
+			count++
+		}
 	}
-	data, err := json.Marshal(raw)
-	if err != nil {
-		return
-	}
-	_ = json.Unmarshal(data, out)
+	return count
 }
 
 func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
@@ -478,6 +577,7 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 	}
 	resp, err := cli.JoinedRooms(ctx)
 	if err != nil {
+		b.log.Warn().Err(err).Msg("failed to reconcile joined rooms")
 		return
 	}
 	joined := make(map[id.RoomID]struct{}, len(resp.JoinedRooms))
@@ -489,6 +589,9 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 				if info.JoinSource == "" {
 					info.JoinSource = "other"
 				}
+			}
+			if info.BlockedReason == "not present in /joined_rooms at startup" {
+				info.BlockedReason = ""
 			}
 		})
 		b.persistRoom(snap)
@@ -521,13 +624,14 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 	}
 	b.userSeen[string(u.UserID)] = fingerprint
 	b.usersMu.Unlock()
-	rec, err := b.app.FindFirstRecordByFilter(pb.CollectionUsers, "mxid = {:mxid}", map[string]any{"mxid": string(u.UserID)})
+	rec, created, err := recordutil.FindOrNew(b.app, pb.CollectionUsers, "mxid = {:mxid}", dbx.Params{"mxid": string(u.UserID)})
 	if err != nil {
-		collection, cerr := b.app.FindCollectionByNameOrId(pb.CollectionUsers)
-		if cerr != nil {
-			return cerr
-		}
-		rec = core.NewRecord(collection)
+		b.usersMu.Lock()
+		delete(b.userSeen, string(u.UserID))
+		b.usersMu.Unlock()
+		return err
+	}
+	if created {
 		rec.Set(pb.FieldMXID, string(u.UserID))
 	}
 	if u.DisplayName != "" {
@@ -547,6 +651,8 @@ func (b *Bot) upsertUserRecord(u MemberUpdate) error {
 // migrateRoomReferences moves durable outbox rows to an upgraded room. Feature
 // state is reconciled from live room state, so no feature tables are patched.
 func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
-	_, _ = b.app.DB().NewQuery("UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed', 'sending')").
-		Bind(dbx.Params{"new": string(newID), "old": string(oldID)}).Execute()
+	if _, err := b.app.DB().NewQuery("UPDATE bot_outbox SET room_id = {:new} WHERE room_id = {:old} AND status IN ('pending', 'failed', 'sending')").
+		Bind(dbx.Params{"new": string(newID), "old": string(oldID)}).Execute(); err != nil {
+		b.log.Warn().Err(err).Str("old_room_id", string(oldID)).Str("new_room_id", string(newID)).Msg("failed to migrate outbox rows to upgraded room")
+	}
 }

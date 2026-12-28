@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 // Settings is the typed view of the bot_settings singleton. Product features
@@ -44,15 +46,13 @@ func DefaultSettings(cfg *config.Config) Settings {
 }
 
 func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
-	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}", map[string]any{"id": SettingsRecordID})
-	if err == nil {
+	rec, created, err := recordutil.FindOrNew(app, CollectionSettings, "id = {:id}", dbx.Params{"id": SettingsRecordID})
+	if err != nil {
+		return nil, fmt.Errorf("load settings record: %w", err)
+	}
+	if !created {
 		return rec, nil
 	}
-	collection, err := app.FindCollectionByNameOrId(CollectionSettings)
-	if err != nil {
-		return nil, fmt.Errorf("load %s collection: %w", CollectionSettings, err)
-	}
-	rec = core.NewRecord(collection)
 	rec.Id = SettingsRecordID
 	applySettings(rec, DefaultSettings(cfg))
 	if err := app.Save(rec); err != nil {
@@ -62,11 +62,18 @@ func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
 }
 
 func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
+	if cfg == nil {
+		cfg = config.Defaults()
+	}
 	rec, err := app.FindFirstRecordByFilter(CollectionSettings, "id = {:id}", map[string]any{"id": SettingsRecordID})
 	if err != nil {
-		return DefaultSettings(cfg), nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return DefaultSettings(cfg), nil
+		}
+		return Settings{}, fmt.Errorf("load settings: %w", err)
 	}
-	s := DefaultSettings(cfg)
+	defaults := DefaultSettings(cfg)
+	s := defaults
 	s.JoinRate = rec.GetFloat(FieldJoinRate)
 	s.SpaceMaxDepth = rec.GetInt(FieldSpaceMaxDepth)
 	s.RetentionInboxDays = rec.GetInt(FieldRetentionInboxDays)
@@ -74,20 +81,23 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	s.DirectoryRefreshSeconds = rec.GetInt(FieldDirectoryRefresh)
 	s.DirectoryStaleSeconds = rec.GetInt(FieldDirectoryStale)
 	s.DirectoryMaxEntries = rec.GetInt(FieldDirectoryMaxEntries)
-	if s.JoinRate <= 0 {
-		s.JoinRate = cfg.Matrix.JoinRatePerSecond
+	if s.JoinRate <= 0 || s.JoinRate > 100 {
+		s.JoinRate = defaults.JoinRate
 	}
-	if s.SpaceMaxDepth <= 0 {
-		s.SpaceMaxDepth = cfg.Matrix.SpaceMaxDepth
+	if s.SpaceMaxDepth < 1 || s.SpaceMaxDepth > 64 {
+		s.SpaceMaxDepth = defaults.SpaceMaxDepth
 	}
-	if s.DirectoryRefreshSeconds <= 0 {
-		s.DirectoryRefreshSeconds = cfg.Directory.RefreshSeconds
+	if s.RetentionInboxDays < 0 {
+		s.RetentionInboxDays = defaults.RetentionInboxDays
+	}
+	if s.DirectoryRefreshSeconds < 5 || s.DirectoryRefreshSeconds > 86400 {
+		s.DirectoryRefreshSeconds = defaults.DirectoryRefreshSeconds
 	}
 	if s.DirectoryStaleSeconds < s.DirectoryRefreshSeconds {
 		s.DirectoryStaleSeconds = s.DirectoryRefreshSeconds
 	}
-	if s.DirectoryMaxEntries <= 0 {
-		s.DirectoryMaxEntries = cfg.Directory.MaxEntries
+	if s.DirectoryMaxEntries < 1 || s.DirectoryMaxEntries > 10000 {
+		s.DirectoryMaxEntries = defaults.DirectoryMaxEntries
 	}
 	return s, nil
 }
@@ -120,6 +130,9 @@ func (s Settings) Validate() error {
 	}
 	if s.SpaceMaxDepth < 1 || s.SpaceMaxDepth > 64 {
 		return fmt.Errorf("space_max_depth must be between 1 and 64")
+	}
+	if s.RetentionInboxDays < 0 {
+		return fmt.Errorf("retention_inbox_days must be >= 0")
 	}
 	if s.DirectoryRefreshSeconds < 5 || s.DirectoryRefreshSeconds > 86400 {
 		return fmt.Errorf("directory_refresh_seconds must be between 5 and 86400")
@@ -154,13 +167,11 @@ func GetState(app core.App, key string, out any) (bool, error) {
 }
 
 func SetState(app core.App, key string, value any) error {
-	rec, err := app.FindFirstRecordByFilter(CollectionState, "key = {:key}", map[string]any{"key": key})
+	rec, created, err := recordutil.FindOrNew(app, CollectionState, "key = {:key}", dbx.Params{"key": key})
 	if err != nil {
-		collection, cerr := app.FindCollectionByNameOrId(CollectionState)
-		if cerr != nil {
-			return fmt.Errorf("load %s collection: %w", CollectionState, cerr)
-		}
-		rec = core.NewRecord(collection)
+		return fmt.Errorf("load state collection: %w", err)
+	}
+	if created {
 		rec.Set(FieldStateKey, key)
 	}
 	rec.Set(FieldStateValue, value)

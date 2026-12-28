@@ -57,6 +57,7 @@ type Service struct {
 	log       zerolog.Logger
 
 	txnCache *mautrixas.TransactionIDCache
+	txnMu    sync.Mutex
 
 	handlerMu     sync.RWMutex
 	handler       TransactionHandler
@@ -379,6 +380,10 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
+	// Transactions must be processed in order and a concurrent duplicate must
+	// not enter dispatch while the first copy is still running.
+	s.txnMu.Lock()
+	defer s.txnMu.Unlock()
 	if s.txnCache.IsProcessed(txnID) {
 		exhttp.WriteEmptyJSONResponse(w, http.StatusOK)
 		s.log.Debug().Str("transaction_id", txnID).Msg("ignoring duplicate appservice transaction")
@@ -406,7 +411,8 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 		if ctx == nil {
 			ctx = r.Context()
 		}
-		if err := handler(s.log.WithContext(ctx), &txn); err != nil {
+		handlerCtx := s.log.WithContext(ctx)
+		if err := handler(handlerCtx, &txn); err != nil {
 			s.log.Error().Err(err).Str("transaction_id", txnID).Msg("failed to process appservice transaction")
 			mautrix.MUnknown.WithMessage("Failed to process transaction").Write(w)
 			return

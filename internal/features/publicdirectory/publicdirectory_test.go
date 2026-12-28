@@ -109,6 +109,51 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	}
 }
 
+func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	root2 := id.RoomID("!space2:test")
+	testsupport.Room(t, fx.fx.Bot, root2, "Second Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, root2, fx.private, true)
+	if err := fx.f.host.Store().Set(Key, spaces.KindSpace, root2, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.f.host.Store().Set(Key, spaces.KindRoom, fx.private, true,
+		map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := fx.f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicsite.SortAndIndex(snap)
+	var rootEntry, root2Entry *publicsite.Entry
+	for _, space := range snap.Spaces {
+		switch space.RoomID {
+		case fx.root:
+			rootEntry = space
+		case root2:
+			root2Entry = space
+		}
+	}
+	if rootEntry == nil || root2Entry == nil {
+		t.Fatalf("published spaces missing: %+v", snap.Spaces)
+	}
+	foundManual := false
+	for _, child := range rootEntry.Children {
+		if child.RoomID == fx.private && child.Listed && child.Manual {
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("manual listing missing from intended Space: %+v", rootEntry.Children)
+	}
+	for _, child := range root2Entry.Children {
+		if child.RoomID == fx.private {
+			t.Fatal("manual listing leaked into another published Space")
+		}
+	}
+}
+
 func TestEnableCommandRequiresGlobalSwitch(t *testing.T) {
 	fx := newFixture(t, false)
 	target := feature.Target{Kind: spaces.KindSpace, ID: fx.root}

@@ -8,12 +8,12 @@ package botfollow
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
+	"errors"
 	"fmt"
-	"sort"
 	"time"
 
-	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -23,6 +23,7 @@ import (
 	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -81,25 +82,11 @@ func (f *Feature) Wake() {
 }
 
 func (f *Feature) run(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	initial := time.NewTimer(time.Second)
-	defer initial.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-initial.C:
-		case <-ticker.C:
-		case <-f.wake:
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(300 * time.Millisecond):
-			}
-		}
-		f.reconcile(ctx)
-	}
+	feature.RunWatcher(ctx, f.wake, feature.WatcherOptions{
+		Interval: time.Minute,
+		Initial:  time.Second,
+		Debounce: 300 * time.Millisecond,
+	}, f.reconcile)
 }
 
 func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -135,7 +122,10 @@ func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (fea
 	if available {
 		capability = "forced joins available (Tuwunel)"
 	}
-	records, _ := f.recordsForSpace(c.Target.ID)
+	records, err := f.recordsForSpace(c.Target.ID)
+	if err != nil {
+		return feature.Response{}, err
+	}
 	claimed := 0
 	for _, rec := range records {
 		if rec.claimed {
@@ -155,6 +145,7 @@ func capErrText(err error) string {
 func (f *Feature) reconcile(ctx context.Context) {
 	settings, err := f.host.Store().Enabled(Key)
 	if err != nil {
+		f.log.Warn().Err(err).Msg("failed to load bot-follow settings")
 		return
 	}
 	available, _ := f.host.ForcedJoin().Availability(ctx)
@@ -168,10 +159,14 @@ func (f *Feature) reconcile(ctx context.Context) {
 
 func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedAvailable bool) {
 	info, ok := f.host.Bot().RoomInfo(spaceID)
-	if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" || info.OwnerKicked {
+	if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked {
 		return
 	}
-	existing, _ := f.recordsForSpace(spaceID)
+	existing, err := f.recordsForSpace(spaceID)
+	if err != nil {
+		f.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("failed to load bot-follow records")
+		return
+	}
 	records := make(map[id.RoomID]followRecord, len(existing))
 	for _, rec := range existing {
 		records[rec.roomID] = rec
@@ -195,33 +190,25 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			continue
 		}
 		parent, ok := f.host.Bot().RoomInfo(cur.id)
-		if !ok || parent.Membership != event.MembershipJoin || parent.Kind() != "space" {
+		if !ok || parent.Membership != event.MembershipJoin || !parent.IsSpace() {
 			continue
 		}
-		children := make([]id.RoomID, 0, len(parent.SpaceChildren))
-		for childID := range parent.SpaceChildren {
-			children = append(children, childID)
-		}
-		sort.Slice(children, func(i, j int) bool { return children[i] < children[j] })
-		for _, childID := range children {
+		for _, ref := range f.host.Spaces().Children(cur.id) {
+			childID := ref.RoomID
 			if visited[childID] {
 				continue
 			}
 			visited[childID] = true
 			seen[childID] = true
-			ref := parent.SpaceChildren[childID]
-			via := append([]string(nil), ref.Via...)
-			if len(via) == 0 {
-				via = []string{matrix.ServerName(childID)}
-			}
-			child, known := f.host.Bot().RoomInfo(childID)
-			reciprocal := known && hasParent(child, cur.id)
-			rec, hadRecord := records[childID]
+			child := ref.Info
+			known := ref.Known
+			reciprocal := ref.Reciprocal
+			rec := records[childID]
 			if known && child.Membership == event.MembershipJoin {
-				if child.Kind() == pb.RoomTypeSpace && !reciprocal {
+				if child.IsSpace() && !reciprocal {
 					complete = false
 				}
-				if !reciprocal && (child.Kind() == pb.RoomTypeSpace || (child.JoinRule != event.JoinRulePublic && child.JoinRule != event.JoinRuleRestricted)) {
+				if !reciprocal && (child.IsSpace() || (child.JoinRule != event.JoinRulePublic && child.JoinRule != event.JoinRuleRestricted)) {
 					// Privileged management of non-public rooms and sub-Spaces
 					// requires a reciprocal link so a Space cannot claim an
 					// unrelated room.
@@ -233,9 +220,8 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 					continue
 				}
 				claimed := rec.claimed || child.JoinSource == matrix.JoinSourceFeatureBotFollow
-				_ = hadRecord
-				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowClaimed, claimed)
-				if child.Kind() == pb.RoomTypeSpace {
+				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowClaimed, claimed)
+				if child.IsSpace() {
 					queue = append(queue, item{id: childID, depth: cur.depth + 1})
 				}
 				continue
@@ -249,24 +235,24 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 				}
 				continue
 			}
-			if child.Kind() == pb.RoomTypeSpace && !reciprocal {
+			if child.IsSpace() && !reciprocal {
 				complete = false
 			}
-			if joinableRule(child.JoinRule) && (child.Kind() == pb.RoomTypeRoom || reciprocal) {
-				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowNeedsInvite, rec.claimed)
-				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: via, Reason: "bot space follow", Source: matrix.JoinSourceFeatureBotFollow})
+			if joinableRule(child.JoinRule) && (!child.IsSpace() || reciprocal) {
+				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowNeedsInvite, rec.claimed)
+				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: ref.Via, Reason: "bot space follow", Source: matrix.JoinSourceFeatureBotFollow})
 			} else if forcedAvailable && reciprocal && f.forcedJoinBot(ctx, childID) {
 				if refreshed, ok := f.host.Bot().RoomInfo(childID); ok && refreshed.Membership == event.MembershipJoin {
-					f.upsertRecord(spaceID, childID, refreshed.Kind() == pb.RoomTypeSpace, via, pb.FollowClaimed, true)
-					if refreshed.Kind() == pb.RoomTypeSpace {
+					f.upsertRecord(spaceID, childID, refreshed.IsSpace(), ref.Via, pb.FollowClaimed, true)
+					if refreshed.IsSpace() {
 						queue = append(queue, item{id: childID, depth: cur.depth + 1})
 					}
 				}
 			} else {
-				if child.Kind() == pb.RoomTypeSpace {
+				if child.IsSpace() {
 					complete = false
 				}
-				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowNeedsInvite, rec.claimed)
+				f.upsertRecord(spaceID, childID, child.IsSpace(), ref.Via, pb.FollowNeedsInvite, rec.claimed)
 			}
 		}
 	}
@@ -298,7 +284,10 @@ func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) bool {
 		f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("forced bot join failed")
 		return false
 	}
-	f.host.Bot().RefreshRoomState(ctx, roomID, matrix.JoinSourceFeatureBotFollow)
+	if err := f.host.Bot().RefreshRoomState(ctx, roomID, matrix.JoinSourceFeatureBotFollow); err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to refresh state after forced bot join")
+		return false
+	}
 	return true
 }
 
@@ -329,8 +318,12 @@ func (f *Feature) referencedByAnotherSpace(excludeSpace, roomID id.RoomID) bool 
 			enabled[st.TargetID] = true
 		}
 	}
-	records, _ := f.host.Bot().App().FindRecordsByFilter(pb.CollectionBotFollow,
+	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionBotFollow,
 		"room_id = {:room}", "", 1000, 0, map[string]any{"room": string(roomID)})
+	if err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to check other bot-follow spaces")
+		return true
+	}
 	for _, rec := range records {
 		spaceID := id.RoomID(rec.GetString(pb.FieldFollowSpaceID))
 		if spaceID == excludeSpace || !enabled[spaceID] || !rec.GetBool(pb.FieldFollowClaimed) {
@@ -362,8 +355,11 @@ func (f *Feature) recordsForSpace(spaceID id.RoomID) ([]followRecord, error) {
 
 func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 	rec, err := f.host.Bot().App().FindFirstRecordByFilter(pb.CollectionBotFollow,
-		"space_id = {:s} && room_id = {:r}", map[string]any{"s": string(spaceID), "r": string(roomID)})
+		"space_id = {:s} && room_id = {:r}", dbx.Params{"s": string(spaceID), "r": string(roomID)})
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to load bot-follow record")
+		}
 		return followRecord{}, false
 	}
 	return followRecord{recID: rec.Id, roomID: roomID, claimed: rec.GetBool(pb.FieldFollowClaimed)}, true
@@ -371,28 +367,26 @@ func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 
 func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, isSpace bool, via []string, status string, claimed bool) {
 	app := f.host.Bot().App()
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionBotFollow,
-		"space_id = {:s} && room_id = {:r}", map[string]any{"s": string(spaceID), "r": string(roomID)})
+	rec, created, err := recordutil.FindOrNew(app, pb.CollectionBotFollow,
+		"space_id = {:s} && room_id = {:r}", dbx.Params{"s": string(spaceID), "r": string(roomID)})
 	if err != nil {
-		collection, cerr := app.FindCollectionByNameOrId(pb.CollectionBotFollow)
-		if cerr != nil {
-			return
-		}
-		rec = core.NewRecord(collection)
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to load bot-follow record")
+		return
+	}
+	if created {
 		rec.Set(pb.FieldFollowSpaceID, string(spaceID))
 		rec.Set(pb.FieldFollowRoomID, string(roomID))
 	}
 	rec.Set(pb.FieldFollowIsSpace, isSpace)
-	if raw, err := json.Marshal(via); err == nil {
-		var obj any
-		if json.Unmarshal(raw, &obj) == nil {
-			rec.Set(pb.FieldFollowVia, obj)
-		}
+	if err := recordutil.SetJSON(rec, pb.FieldFollowVia, via); err != nil {
+		f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to encode bot-follow via")
 	}
 	rec.Set(pb.FieldFollowStatus, status)
 	rec.Set(pb.FieldFollowClaimed, claimed)
 	rec.Set(pb.FieldFollowUpdated, time.Now().UTC())
-	_ = app.Save(rec)
+	if err := app.Save(rec); err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to save bot-follow record")
+	}
 }
 
 func (f *Feature) deleteRecord(rec followRecord) {
@@ -401,14 +395,12 @@ func (f *Feature) deleteRecord(rec followRecord) {
 	}
 	app := f.host.Bot().App()
 	row, err := app.FindRecordById(pb.CollectionBotFollow, rec.recID)
-	if err == nil {
-		_ = app.Delete(row)
+	if err != nil {
+		return
 	}
-}
-
-func hasParent(info matrix.RoomInfo, parentID id.RoomID) bool {
-	parent, ok := info.SpaceParents[parentID]
-	return ok && len(parent.Via) > 0
+	if err := app.Delete(row); err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(rec.roomID)).Msg("failed to delete bot-follow record")
+	}
 }
 
 func joinableRule(rule event.JoinRule) bool {

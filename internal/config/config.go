@@ -153,12 +153,15 @@ func Defaults() *Config {
 // without contacting the homeserver.
 func Load() (*Config, error) {
 	cfg := Defaults()
+	var err error
 	cfg.Runtime.Env = envString("BUTLER_ENV", cfg.Runtime.Env)
 	cfg.Runtime.LogLevel = strings.ToLower(envString("BUTLER_LOG_LEVEL", cfg.Runtime.LogLevel))
 	cfg.Runtime.DataDir = envString("PB_DATA_DIR", cfg.Runtime.DataDir)
 	cfg.Runtime.HTTPAddr = envString("PB_HTTP_ADDR", cfg.Runtime.HTTPAddr)
 	cfg.Runtime.SettingsKey = os.Getenv("PB_SETTINGS_ENCRYPTION_ENV")
-	cfg.Retention.InboxDays = envInt("RETENTION_INBOX_DAYS", cfg.Retention.InboxDays)
+	if cfg.Retention.InboxDays, err = envInt("RETENTION_INBOX_DAYS", cfg.Retention.InboxDays); err != nil {
+		return nil, err
+	}
 
 	cfg.Matrix.HomeserverURL = strings.TrimRight(envString("MATRIX_HOMESERVER_URL", cfg.Matrix.HomeserverURL), "/")
 	cfg.Matrix.ServerName = strings.TrimSpace(envString("MATRIX_SERVER_NAME", cfg.Matrix.ServerName))
@@ -168,8 +171,8 @@ func Load() (*Config, error) {
 	cfg.Matrix.AppserviceURL = envString("MATRIX_APPSERVICE_URL", cfg.Matrix.AppserviceURL)
 	cfg.Matrix.AppserviceEventMode = strings.ToLower(envString("MATRIX_APPSERVICE_EVENT_MODE", cfg.Matrix.AppserviceEventMode))
 	if raw := envString("MATRIX_APPSERVICE_SOCKET_MODE", ""); raw != "" {
-		mode, err := strconv.ParseUint(raw, 8, 32)
-		if err != nil || mode < 0o600 || mode > 0o777 {
+		mode, parseErr := strconv.ParseUint(raw, 8, 32)
+		if parseErr != nil || mode < 0o600 || mode > 0o777 {
 			return nil, fmt.Errorf("MATRIX_APPSERVICE_SOCKET_MODE must be an octal permission mode between 0600 and 0777, got %q", raw)
 		}
 		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
@@ -181,22 +184,42 @@ func Load() (*Config, error) {
 	if dir := strings.TrimSpace(os.Getenv("MATRIX_AVATAR_DIR")); dir != "" {
 		cfg.Matrix.AvatarDir = dir
 	}
-	cfg.Matrix.AvatarSyncInterval = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval)
+	if cfg.Matrix.AvatarSyncInterval, err = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval); err != nil {
+		return nil, err
+	}
 	cfg.Matrix.Presence = strings.ToLower(envString("MATRIX_PRESENCE", cfg.Matrix.Presence))
 	cfg.Matrix.StatusMsg = envString("MATRIX_STATUS_MSG", cfg.Matrix.StatusMsg)
 	cfg.Matrix.ProfileSyncMode = strings.ToLower(envString("MATRIX_PROFILE_SYNC_MODE", cfg.Matrix.ProfileSyncMode))
-	cfg.Matrix.E2EE = envBool("MATRIX_E2EE_ENABLED", cfg.Matrix.E2EE)
-	cfg.Matrix.RequireE2EE = envBool("MATRIX_E2EE_REQUIRED", cfg.Matrix.RequireE2EE)
-	cfg.Matrix.SpaceMaxDepth = envInt("MATRIX_SPACE_MAX_DEPTH", cfg.Matrix.SpaceMaxDepth)
-	cfg.Matrix.JoinRatePerSecond = envFloat("MATRIX_JOIN_RATE_PER_SECOND", cfg.Matrix.JoinRatePerSecond)
-	cfg.Matrix.SyncTimeout = envDuration("MATRIX_SYNC_TIMEOUT", cfg.Matrix.SyncTimeout)
+	if cfg.Matrix.E2EE, err = envBool("MATRIX_E2EE_ENABLED", cfg.Matrix.E2EE); err != nil {
+		return nil, err
+	}
+	if cfg.Matrix.RequireE2EE, err = envBool("MATRIX_E2EE_REQUIRED", cfg.Matrix.RequireE2EE); err != nil {
+		return nil, err
+	}
+	if cfg.Matrix.SpaceMaxDepth, err = envInt("MATRIX_SPACE_MAX_DEPTH", cfg.Matrix.SpaceMaxDepth); err != nil {
+		return nil, err
+	}
+	if cfg.Matrix.JoinRatePerSecond, err = envFloat("MATRIX_JOIN_RATE_PER_SECOND", cfg.Matrix.JoinRatePerSecond); err != nil {
+		return nil, err
+	}
+	if cfg.Matrix.SyncTimeout, err = envDuration("MATRIX_SYNC_TIMEOUT", cfg.Matrix.SyncTimeout); err != nil {
+		return nil, err
+	}
 
 	cfg.Bot.OwnerMXIDs = envList("OWNER_MXIDS")
 
-	cfg.Directory.Enabled = envBool("PUBLIC_DIRECTORY_ENABLED", cfg.Directory.Enabled)
-	cfg.Directory.RefreshSeconds = envInt("PUBLIC_DIRECTORY_REFRESH_SECONDS", cfg.Directory.RefreshSeconds)
-	cfg.Directory.StaleSeconds = envInt("PUBLIC_DIRECTORY_STALE_SECONDS", cfg.Directory.StaleSeconds)
-	cfg.Directory.MaxEntries = envInt("PUBLIC_DIRECTORY_MAX_ENTRIES", cfg.Directory.MaxEntries)
+	if cfg.Directory.Enabled, err = envBool("PUBLIC_DIRECTORY_ENABLED", cfg.Directory.Enabled); err != nil {
+		return nil, err
+	}
+	if cfg.Directory.RefreshSeconds, err = envInt("PUBLIC_DIRECTORY_REFRESH_SECONDS", cfg.Directory.RefreshSeconds); err != nil {
+		return nil, err
+	}
+	if cfg.Directory.StaleSeconds, err = envInt("PUBLIC_DIRECTORY_STALE_SECONDS", cfg.Directory.StaleSeconds); err != nil {
+		return nil, err
+	}
+	if cfg.Directory.MaxEntries, err = envInt("PUBLIC_DIRECTORY_MAX_ENTRIES", cfg.Directory.MaxEntries); err != nil {
+		return nil, err
+	}
 
 	if raw := os.Getenv("MATRIX_CRYPTO_PICKLE_KEY"); raw != "" {
 		key, err := decodeKey(raw)
@@ -263,11 +286,11 @@ func (m *Matrix) validateIdentity() error {
 	}
 	switch u.Scheme {
 	case "unix":
-		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
+		if u.Host != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
 			return fmt.Errorf("MATRIX_HOMESERVER_URL unix URL must use unix:///absolute/path.sock, got %q", m.HomeserverURL)
 		}
 	case "http", "https":
-		if u.Host == "" {
+		if u.Host == "" || u.User != nil {
 			return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
 		}
 	default:
@@ -282,8 +305,8 @@ func (m *Matrix) validateIdentity() error {
 	if m.DeviceID == "" {
 		return errors.New("MATRIX_DEVICE_ID is required; it is the stable bot identity")
 	}
-	if len(m.PickleKey) == 0 {
-		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required (generate one with: openssl rand -base64 32); it protects E2EE state")
+	if m.E2EE && len(m.PickleKey) == 0 {
+		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required when E2EE is enabled (generate one with: openssl rand -base64 32); it protects E2EE state")
 	}
 	return nil
 }
@@ -292,7 +315,7 @@ func (r *Runtime) validate() error {
 	switch r.LogLevel {
 	case "trace", "debug", "info", "warn", "error", "fatal", "panic", "disabled":
 	default:
-		return fmt.Errorf("BUTLER_LOG_LEVEL must be one of trace|debug|info|warn|error, got %q", r.LogLevel)
+		return fmt.Errorf("BUTLER_LOG_LEVEL must be one of trace|debug|info|warn|error|fatal|panic|disabled, got %q", r.LogLevel)
 	}
 	if r.DataDir == "" {
 		return errors.New("PB_DATA_DIR must not be empty")
@@ -402,52 +425,52 @@ func envString(key, def string) string {
 	return def
 }
 
-func envBool(key string, def bool) bool {
+func envBool(key string, def bool) (bool, error) {
 	v, ok := os.LookupEnv(key)
 	if !ok {
-		return def
+		return def, nil
 	}
 	b, err := strconv.ParseBool(strings.TrimSpace(v))
 	if err != nil {
-		return def
+		return false, fmt.Errorf("%s must be a boolean: %w", key, err)
 	}
-	return b
+	return b, nil
 }
 
-func envInt(key string, def int) int {
+func envInt(key string, def int) (int, error) {
 	v, ok := os.LookupEnv(key)
 	if !ok {
-		return def
+		return def, nil
 	}
 	i, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil {
-		return def
+		return 0, fmt.Errorf("%s must be an integer: %w", key, err)
 	}
-	return i
+	return i, nil
 }
 
-func envFloat(key string, def float64) float64 {
+func envFloat(key string, def float64) (float64, error) {
 	v, ok := os.LookupEnv(key)
 	if !ok {
-		return def
+		return def, nil
 	}
 	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 	if err != nil {
-		return def
+		return 0, fmt.Errorf("%s must be a number: %w", key, err)
 	}
-	return f
+	return f, nil
 }
 
-func envDuration(key string, def time.Duration) time.Duration {
+func envDuration(key string, def time.Duration) (time.Duration, error) {
 	v, ok := os.LookupEnv(key)
 	if !ok {
-		return def
+		return def, nil
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(v))
 	if err != nil {
-		return def
+		return 0, fmt.Errorf("%s must be a duration: %w", key, err)
 	}
-	return d
+	return d, nil
 }
 
 func envList(key string) []string {

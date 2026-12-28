@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -136,7 +138,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 	if len(c.Args) == 0 {
 		cache := f.spaceCache(ctx, c.Target.ID)
 		members := f.eligibleMembers(cache)
-		f.enqueueSpaceCache(ctx, c.Target.ID, cache)
+		f.enqueueSpaceCache(c.Target.ID, cache)
 		f.Wake()
 		return feature.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
 			c.Target.ID, len(cache.targets), len(members))}, nil
@@ -169,6 +171,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 			failed++
 			break
 		}
+		alreadyInvited := false
 		if state, known := f.host.Bot().Member(roomID, userID); known {
 			switch state.Membership {
 			case event.MembershipJoin:
@@ -182,13 +185,14 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 					already++
 					continue
 				}
+				alreadyInvited = true
 			}
 		}
 		if canForce {
 			if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err == nil {
 				forcedJoined++
 				continue
-			} else if isCapabilityError(err) {
+			} else if forcedjoin.IsCapabilityError(err) {
 				f.host.ForcedJoin().Invalidate()
 				canForce = false
 				capErr = err
@@ -197,6 +201,10 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 				lastErr = err
 				continue
 			}
+		}
+		if alreadyInvited {
+			already++
+			continue
 		}
 		if err := f.host.Bot().InviteUser(joinCtx, roomID, userID, "Member-follow join"); err != nil {
 			failed++
@@ -235,50 +243,67 @@ func normalizeUserID(raw, botServer string) (id.UserID, bool) {
 	}
 	if idx := strings.Index(raw, ":"); idx >= 0 {
 		local, server := raw[:idx], raw[idx+1:]
-		if local == "" || server == "" || strings.Contains(server, " ") {
+		if local == "" || server == "" || strings.Contains(local, "@") || strings.Contains(server, " ") {
 			return "", false
 		}
 		return id.UserID("@" + local + ":" + server), true
 	}
-	if botServer == "" {
+	if raw == "" || strings.Contains(raw, "@") || botServer == "" {
 		return "", false
 	}
 	return id.UserID("@" + raw + ":" + botServer), true
 }
 
 func (f *Feature) run(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	initial := time.NewTimer(time.Second)
-	defer initial.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-initial.C:
-		case <-ticker.C:
-		case <-f.wake:
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(300 * time.Millisecond):
-			}
-		}
-		f.reconcile(ctx)
-		f.processJobs(ctx)
-	}
+	feature.RunWatcher(ctx, f.wake, feature.WatcherOptions{
+		Interval: 15 * time.Second,
+		Initial:  time.Second,
+		Debounce: 300 * time.Millisecond,
+	}, func(cycleCtx context.Context) {
+		f.reconcile(cycleCtx)
+		f.processJobs(cycleCtx)
+	})
 }
 
 func (f *Feature) reconcile(ctx context.Context) {
 	settings, err := f.host.Store().Enabled(Key)
 	if err != nil {
+		f.log.Warn().Err(err).Msg("failed to load member-follow settings")
 		return
 	}
+	enabled := make(map[id.RoomID]bool)
+	caches := make(map[id.RoomID]*spaceCache)
 	for _, st := range settings {
-		if st.TargetType != spaces.KindSpace || ctx.Err() != nil {
+		if st.TargetType != spaces.KindSpace {
 			continue
 		}
-		f.enqueueSpace(ctx, st.TargetID)
+		enabled[st.TargetID] = true
+		if ctx.Err() != nil {
+			return
+		}
+		cache := f.spaceCache(ctx, st.TargetID)
+		caches[st.TargetID] = cache
+		f.enqueueSpaceCache(st.TargetID, cache)
+	}
+	f.cleanupJobs(enabled, caches)
+}
+
+func (f *Feature) cleanupJobs(enabled map[id.RoomID]bool, caches map[id.RoomID]*spaceCache) {
+	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionMemberJobs, "", "", 10000, 0)
+	if err != nil {
+		f.log.Debug().Err(err).Msg("failed to load member jobs for cleanup")
+		return
+	}
+	for _, job := range records {
+		spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
+		roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
+		userID := id.UserID(job.GetString(pb.FieldJobUserID))
+		cache, ok := caches[spaceID]
+		if !enabled[spaceID] || !ok || !cache.targets[roomID] || !f.memberOfSpaceTree(userID, cache) {
+			if err := f.host.Bot().App().Delete(job); err != nil {
+				f.log.Debug().Err(err).Str("job_id", job.Id).Msg("failed to delete stale member job")
+			}
+		}
 	}
 }
 
@@ -337,46 +362,55 @@ func (f *Feature) memberOfSpaceTree(userID id.UserID, cache *spaceCache) bool {
 	return false
 }
 
-func (f *Feature) enqueueSpace(ctx context.Context, spaceID id.RoomID) {
-	info, ok := f.host.Bot().RoomInfo(spaceID)
-	if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" {
-		return
-	}
-	f.enqueueSpaceCache(ctx, spaceID, f.spaceCache(ctx, spaceID))
-}
-
-func (f *Feature) enqueueSpaceCache(_ context.Context, spaceID id.RoomID, cache *spaceCache) {
+func (f *Feature) enqueueSpaceCache(spaceID id.RoomID, cache *spaceCache) {
 	targets := make([]id.RoomID, 0, len(cache.targets))
 	for roomID := range cache.targets {
 		targets = append(targets, roomID)
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
-	for _, userID := range f.eligibleMembers(cache) {
+	members := f.eligibleMembers(cache)
+	existing := make(map[roomUser]struct{})
+	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionMemberJobs,
+		"space_id = {:s}", "", 10000, 0, dbx.Params{"s": string(spaceID)})
+	if err != nil {
+		f.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("failed to load member jobs")
+		return
+	}
+	for _, rec := range records {
+		existing[roomUser{
+			room: id.RoomID(rec.GetString(pb.FieldJobRoomID)),
+			user: id.UserID(rec.GetString(pb.FieldJobUserID)),
+		}] = struct{}{}
+	}
+	for _, userID := range members {
 		for _, roomID := range targets {
-			f.ensureJob(spaceID, roomID, userID)
+			if _, exists := existing[roomUser{room: roomID, user: userID}]; exists {
+				continue
+			}
+			// Existing membership outcomes are resolved before creating durable work.
+			if state, ok := f.host.Bot().Member(roomID, userID); ok {
+				switch state.Membership {
+				case event.MembershipJoin, event.MembershipBan, event.MembershipLeave, event.MembershipKnock, event.MembershipInvite:
+					continue
+				}
+			}
+			f.createJob(spaceID, roomID, userID)
 		}
 	}
 }
 
-func (f *Feature) ensureJob(spaceID, roomID id.RoomID, userID id.UserID) {
+type roomUser struct {
+	room id.RoomID
+	user id.UserID
+}
+
+func (f *Feature) createJob(spaceID, roomID id.RoomID, userID id.UserID) {
 	app := f.host.Bot().App()
-	if _, err := app.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"space_id = {:s} && room_id = {:r} && user_id = {:u}",
-		map[string]any{"s": string(spaceID), "r": string(roomID), "u": string(userID)}); err == nil {
-		return
-	}
-	// Existing membership outcomes are resolved before creating durable work.
-	if state, ok := f.host.Bot().Member(roomID, userID); ok {
-		switch state.Membership {
-		case event.MembershipJoin, event.MembershipBan, event.MembershipLeave, event.MembershipKnock, event.MembershipInvite:
-			return
-		}
-	}
 	collection, err := app.FindCollectionByNameOrId(pb.CollectionMemberJobs)
 	if err != nil {
 		return
 	}
-	rec := newRecord(collection)
+	rec := core.NewRecord(collection)
 	rec.Set(pb.FieldJobSpaceID, string(spaceID))
 	rec.Set(pb.FieldJobRoomID, string(roomID))
 	rec.Set(pb.FieldJobUserID, string(userID))
@@ -394,6 +428,7 @@ func (f *Feature) processJobs(ctx context.Context) {
 		"status = {:pending} || status = {:failed}", "next_attempt_at", 500, 0,
 		map[string]any{"pending": pb.JobPending, "failed": pb.JobFailed})
 	if err != nil {
+		f.log.Warn().Err(err).Msg("failed to load member jobs")
 		return
 	}
 	due := records[:0]
@@ -412,21 +447,24 @@ func (f *Feature) processJobs(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		f.processJob(ctx, job, available, capErr, treeCache)
+		f.processJob(ctx, job, &available, &capErr, treeCache)
 	}
 }
 
-func (f *Feature) processJob(ctx context.Context, job *coreRecord, available bool, capErr error, treeCache map[id.RoomID]*spaceCache) {
+func (f *Feature) processJob(ctx context.Context, job *core.Record, available *bool, capErr *error, treeCache map[id.RoomID]*spaceCache) {
 	app := f.host.Bot().App()
 	spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
 	roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
 	userID := id.UserID(job.GetString(pb.FieldJobUserID))
-	enabled := false
-	if st, ok, _ := f.host.Store().Get(Key, spaces.KindSpace, spaceID); ok && st.Enabled {
-		enabled = true
+	st, stOK, stErr := f.host.Store().Get(Key, spaces.KindSpace, spaceID)
+	if stErr != nil {
+		f.retryJob(job, "", stErr)
+		return
 	}
-	if !enabled {
-		f.deferJob(job, time.Hour)
+	if !stOK || !st.Enabled {
+		if err := app.Delete(job); err != nil {
+			f.log.Debug().Err(err).Str("job_id", job.Id).Msg("failed to delete disabled member job")
+		}
 		return
 	}
 	cache, cached := treeCache[spaceID]
@@ -435,7 +473,9 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 		treeCache[spaceID] = cache
 	}
 	if !f.memberOfSpaceTree(userID, cache) {
-		_ = app.Delete(job)
+		if err := app.Delete(job); err != nil {
+			f.log.Debug().Err(err).Str("job_id", job.Id).Msg("failed to delete ineligible member job")
+		}
 		return
 	}
 	if f.host.Bot().IsQuarantined(roomID) {
@@ -447,6 +487,7 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 		f.deferJob(job, time.Hour)
 		return
 	}
+	alreadyInvited := false
 	if state, known := f.host.Bot().Member(roomID, userID); known {
 		switch state.Membership {
 		case event.MembershipJoin:
@@ -456,40 +497,48 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 			f.finishJob(job, pb.JobSkipped, "user is not eligible: "+string(state.Membership), "")
 			return
 		case event.MembershipInvite:
-			if available && f.localUser(userID) {
-				// A forced join can convert an existing invite. Otherwise leave
-				// the pending invitation untouched.
-			} else {
-				f.finishJob(job, pb.JobSkipped, "user already has an invite", "invite")
-				return
-			}
+			alreadyInvited = true
 		}
 	}
-	if available && f.localUser(userID) {
-		if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID); err != nil {
+	if *available && f.localUser(userID) {
+		err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID)
+		if err == nil {
+			f.finishJob(job, pb.JobDone, "", "forced")
+			return
+		}
+		if !forcedjoin.IsCapabilityError(err) {
 			f.retryJob(job, "forced", err)
 			return
 		}
-		f.finishJob(job, pb.JobDone, "", "forced")
+		f.host.ForcedJoin().Invalidate()
+		*available = false
+		*capErr = err
+		if alreadyInvited {
+			f.finishJob(job, pb.JobSkipped, "user already has an invite", "invite")
+			return
+		}
+	}
+	if alreadyInvited {
+		f.finishJob(job, pb.JobSkipped, "user already has an invite", "invite")
 		return
 	}
 	if err := f.host.Bot().InviteUser(ctx, roomID, userID, "Space member enrollment"); err != nil {
 		f.retryJob(job, "invite", err)
 		return
 	}
-	if !available && capErr != nil {
+	if !*available && *capErr != nil {
 		f.log.Debug().Str("space_id", string(spaceID)).Msg("member follow using invite fallback")
 	}
 	f.finishJob(job, pb.JobDone, "", "invite")
 }
 
-func (f *Feature) retryJob(job *coreRecord, mode string, err error) {
+func (f *Feature) retryJob(job *core.Record, mode string, err error) {
 	attempts := job.GetInt(pb.FieldAttempts) + 1
 	job.Set(pb.FieldAttempts, attempts)
 	job.Set(pb.FieldLastError, err.Error())
 	job.Set(pb.FieldJobMode, mode)
 	// Capability loss should be re-probed, not cached for the full TTL.
-	if isCapabilityError(err) {
+	if forcedjoin.IsCapabilityError(err) {
 		f.host.ForcedJoin().Invalidate()
 	}
 	if attempts >= maxAttempts {
@@ -507,12 +556,7 @@ func (f *Feature) retryJob(job *coreRecord, mode string, err error) {
 	}
 }
 
-func isCapabilityError(err error) bool {
-	return strings.Contains(err.Error(), forcedjoin.ErrNotServerAdmin.Error()) ||
-		strings.Contains(err.Error(), forcedjoin.ErrUnsupported.Error())
-}
-
-func (f *Feature) finishJob(job *coreRecord, status, reason, mode string) {
+func (f *Feature) finishJob(job *core.Record, status, reason, mode string) {
 	job.Set(pb.FieldStatus, status)
 	job.Set(pb.FieldLastError, reason)
 	if mode != "" {
@@ -523,7 +567,7 @@ func (f *Feature) finishJob(job *coreRecord, status, reason, mode string) {
 	}
 }
 
-func (f *Feature) deferJob(job *coreRecord, delay time.Duration) {
+func (f *Feature) deferJob(job *core.Record, delay time.Duration) {
 	job.Set(pb.FieldNextAttemptAt, time.Now().Add(delay).UTC())
 	if err := f.host.Bot().App().Save(job); err != nil {
 		f.log.Warn().Err(err).Msg("failed to defer member follow job")

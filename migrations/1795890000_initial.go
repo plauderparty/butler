@@ -42,7 +42,6 @@ func upInitial(app core.App) error {
 	users.Fields.Add(
 		text(pb.FieldMXID, true),
 		text(pb.FieldDisplayName, false),
-		text(pb.FieldAvatarURL, false),
 		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
 		date(pb.FieldLastSeen),
 	)
@@ -64,6 +63,8 @@ func upInitial(app core.App) error {
 		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
 		integer(pb.FieldBotPowerLevel),
 		jsonField(pb.FieldPowerLevels),
+		text(pb.FieldCreator, false),
+		jsonField(pb.FieldAdditionalCreators),
 		integer(pb.FieldMemberCount),
 		jsonField(pb.FieldSpaceChildren),
 		jsonField(pb.FieldSpaceParents),
@@ -102,7 +103,7 @@ func upInitial(app core.App) error {
 		text(pb.FieldSender, false),
 		integer(pb.FieldOriginServerTS),
 		jsonField(pb.FieldRaw),
-		selectOne(pb.FieldSource, "sync", "transaction", "replay"),
+		selectOne(pb.FieldSource, "sync", "transaction"),
 		selectOne(pb.FieldStatus, "pending", "processing", "done", "skipped", "failed"),
 		integer(pb.FieldAttempts),
 		text(pb.FieldLastError, false),
@@ -195,7 +196,7 @@ func upInitial(app core.App) error {
 		text(pb.FieldFollowRoomID, true),
 		boolean(pb.FieldFollowIsSpace),
 		jsonField(pb.FieldFollowVia),
-		selectOne(pb.FieldFollowStatus, pb.FollowClaimed, pb.FollowNeedsInvite, pb.FollowLeft),
+		selectOne(pb.FieldFollowStatus, pb.FollowClaimed, pb.FollowNeedsInvite),
 		boolean(pb.FieldFollowClaimed),
 		date(pb.FieldFollowUpdated),
 	)

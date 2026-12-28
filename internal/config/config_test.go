@@ -28,3 +28,20 @@ func TestLoadParsesDirectorySwitch(t *testing.T) {
 		t.Fatal("directory switch not parsed")
 	}
 }
+
+func TestLoadRejectsMalformedScalarValues(t *testing.T) {
+	for key, value := range map[string]string{
+		"PUBLIC_DIRECTORY_ENABLED":    "sometimes",
+		"RETENTION_INBOX_DAYS":        "many",
+		"MATRIX_JOIN_RATE_PER_SECOND": "fast",
+		"MATRIX_AVATAR_SYNC_INTERVAL": "later",
+		"MATRIX_SPACE_MAX_DEPTH":      "deep",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected %s=%q to fail validation", key, value)
+			}
+		})
+	}
+}

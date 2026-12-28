@@ -19,6 +19,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 )
 
 type Entry struct {
@@ -140,41 +141,58 @@ func (s *Service) run(ctx context.Context) {
 func (s *Service) refreshIfDue(ctx context.Context) {
 	settings := s.bot.Settings()
 	if !settings.DirectoryEnabled {
-		s.publish(&Snapshot{Available: false, Error: "public directory is disabled"})
+		s.publishUnavailable("public directory is disabled")
 		return
 	}
-	s.mu.Lock()
-	last := s.lastSuccess
-	refreshing := s.refreshing
-	dirty := s.dirty
-	s.dirty = false
-	s.mu.Unlock()
-	if refreshing || s.provider == nil {
+	if !s.startRefresh(settings, true) {
 		return
 	}
-	due := last.IsZero() || time.Since(last) >= time.Duration(settings.DirectoryRefreshSeconds)*time.Second
-	if !due && !dirty {
-		return
-	}
-	_ = s.Refresh(ctx)
+	_ = s.executeRefresh(ctx)
 }
 
 func (s *Service) Refresh(ctx context.Context) error {
-	s.mu.Lock()
-	if s.refreshing {
-		s.mu.Unlock()
+	settings := s.bot.Settings()
+	if !settings.DirectoryEnabled {
+		s.publishUnavailable("public directory is disabled")
 		return nil
 	}
+	if s.provider == nil {
+		s.publishUnavailable("public directory provider unavailable")
+		return nil
+	}
+	if !s.startRefresh(settings, false) {
+		return nil
+	}
+	return s.executeRefresh(ctx)
+}
+
+func (s *Service) startRefresh(settings pb.Settings, checkDue bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshing || s.provider == nil {
+		return false
+	}
+	if checkDue {
+		due := s.lastSuccess.IsZero() || time.Since(s.lastSuccess) >= time.Duration(settings.DirectoryRefreshSeconds)*time.Second
+		if !due && !s.dirty {
+			return false
+		}
+	}
+	s.dirty = false
 	s.refreshing = true
 	s.lastAttempt = time.Now()
-	s.mu.Unlock()
+	return true
+}
+
+func (s *Service) executeRefresh(ctx context.Context) error {
 	defer func() {
 		s.mu.Lock()
 		s.refreshing = false
 		s.mu.Unlock()
 	}()
-	if s.provider == nil || !s.bot.Settings().DirectoryEnabled {
-		s.publish(&Snapshot{Available: false, Error: "public directory is disabled"})
+	settings := s.bot.Settings()
+	if s.provider == nil || !settings.DirectoryEnabled {
+		s.publishUnavailable("public directory is disabled")
 		return nil
 	}
 	buildCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -183,11 +201,36 @@ func (s *Service) Refresh(ctx context.Context) error {
 	if err != nil {
 		return s.fail(err)
 	}
+	limitSnapshot(snap, settings.DirectoryMaxEntries)
 	SortAndIndex(snap)
 	snap.FetchedAt = time.Now()
 	snap.Available = true
 	s.publish(snap)
 	return nil
+}
+
+func limitSnapshot(snap *Snapshot, maxEntries int) {
+	if snap == nil || maxEntries <= 0 {
+		return
+	}
+	count := 0
+	var keep func([]*Entry) []*Entry
+	keep = func(entries []*Entry) []*Entry {
+		out := make([]*Entry, 0, len(entries))
+		for _, entry := range entries {
+			if entry == nil {
+				continue
+			}
+			if count >= maxEntries {
+				break
+			}
+			count++
+			entry.Children = keep(entry.Children)
+			out = append(out, entry)
+		}
+		return out
+	}
+	snap.Spaces = keep(snap.Spaces)
 }
 
 func (s *Service) publish(snap *Snapshot) {
@@ -206,16 +249,25 @@ func (s *Service) publish(snap *Snapshot) {
 	}
 }
 
-func (s *Service) fail(err error) error {
-	s.log.Warn().Err(err).Msg("public directory refresh failed")
+func (s *Service) publishUnavailable(message string) {
 	s.mu.Lock()
-	s.lastError = err.Error()
-	s.snap = &Snapshot{Available: false, Error: err.Error()}
+	if s.snap != nil && !s.snap.Available && s.snap.Error == message {
+		s.lastError = message
+		s.mu.Unlock()
+		return
+	}
+	s.lastError = message
+	s.snap = &Snapshot{Available: false, Error: message}
 	onChange := s.onChange
 	s.mu.Unlock()
 	if onChange != nil {
 		onChange()
 	}
+}
+
+func (s *Service) fail(err error) error {
+	s.log.Warn().Err(err).Msg("public directory refresh failed")
+	s.publishUnavailable(err.Error())
 	return err
 }
 
@@ -279,10 +331,10 @@ func Enrich(e *Entry) {
 	e.MatrixURL = "https://matrix.to/#/" + string(e.RoomID)
 	e.Initial = initial(e.Name)
 	switch e.Kind {
-	case "space":
+	case pb.RoomTypeSpace:
 		e.KindLabel = "Space"
 		e.IconClass = "fa-solid fa-people-group"
-	case "call":
+	case pb.RoomTypeCall:
 		e.KindLabel = "Voice / call"
 		e.IconClass = "fa-solid fa-phone"
 	default:
@@ -307,22 +359,27 @@ func SortAndIndex(snap *Snapshot) {
 				e.ChannelCount++
 			}
 		}
+		sortEntries(e.Children)
 		snap.ByID[e.RoomID] = e
 		snap.BySlug[e.Slug] = e
 	}
 	for _, space := range snap.Spaces {
 		index(space)
-		sort.Slice(space.Children, func(i, j int) bool {
-			if space.Children[i].Kind != space.Children[j].Kind {
-				return space.Children[i].Kind < space.Children[j].Kind
-			}
-			return strings.ToLower(space.Children[i].Name) < strings.ToLower(space.Children[j].Name)
-		})
 	}
-	sort.Slice(snap.Spaces, func(i, j int) bool {
-		return strings.ToLower(snap.Spaces[i].Name) < strings.ToLower(snap.Spaces[j].Name)
-	})
+	sortEntries(snap.Spaces)
 	snap.Total = len(snap.ByID)
+}
+
+func sortEntries(entries []*Entry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Kind != entries[j].Kind {
+			return entries[i].Kind < entries[j].Kind
+		}
+		if a, b := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name); a != b {
+			return a < b
+		}
+		return entries[i].RoomID < entries[j].RoomID
+	})
 }
 
 func Lookup(snap *Snapshot, slug string) (*Entry, bool) {

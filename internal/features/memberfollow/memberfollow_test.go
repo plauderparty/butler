@@ -4,6 +4,7 @@ package memberfollow
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -246,6 +247,44 @@ func TestMemberFollowJoinCommandWithoutUserQueuesEveryone(t *testing.T) {
 	}
 }
 
+func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.hs.SetAdminJoinStatus(http.StatusNotFound)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("job missing: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "invite" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	}
+	if fx.hs.Invites(fx.channel) != 1 {
+		t.Fatalf("invite fallback did not run: invites=%d", fx.hs.Invites(fx.channel))
+	}
+}
+
+func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
+	fx := newFixture(t, false)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	_, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("job missing before cleanup: %v", err)
+	}
+	testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(fx.channel), map[string]any{})
+	fx.f.reconcile(context.Background())
+	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)}); err == nil {
+		t.Fatal("removed target job was not cleaned up")
+	}
+}
+
 func TestNormalizeUserID(t *testing.T) {
 	cases := []struct {
 		raw, server, want string
@@ -258,6 +297,7 @@ func TestNormalizeUserID(t *testing.T) {
 		{"", "plauder.party", "", false},
 		{"@", "plauder.party", "", false},
 		{"kalle:", "plauder.party", "", false},
+		{"ka@lle", "plauder.party", "", false},
 	}
 	for _, tc := range cases {
 		got, ok := normalizeUserID(tc.raw, tc.server)

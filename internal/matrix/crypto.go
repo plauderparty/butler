@@ -25,6 +25,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 			return fmt.Errorf("E2EE is required but disabled")
 		}
 		b.log.Warn().Msg("E2EE disabled by configuration")
+		b.setCrypto(nil)
 		_ = b.saveCryptoStatus(ctx, nil, "")
 		return nil
 	}
@@ -43,11 +44,13 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 			Msg("failed to decrypt event")
 	}
 	if err := helper.Init(ctx); err != nil {
+		_ = helper.Close()
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
 			"initialise crypto as appservice device: %w (hint: if this device was logged out or deleted on the homeserver, "+
 				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
 	}
 	if cli.DeviceID != id.DeviceID(b.cfg.Matrix.DeviceID) {
+		_ = helper.Close()
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
 			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
 			cli.DeviceID, b.cfg.Matrix.DeviceID))
@@ -63,9 +66,8 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 		b.processor.On(event.StateHistoryVisibility, mach.HandleHistoryVisibility)
 		b.processor.On(event.EventEncrypted, helper.HandleEncrypted)
 	}
-	b.crypto = helper
+	b.setCrypto(helper)
 	cli.Crypto = helper
-	b.cryptoReady.Store(true)
 
 	if err := b.saveCryptoStatus(ctx, helper, ""); err != nil {
 		b.log.Warn().Err(err).Msg("failed to persist crypto status")
@@ -80,8 +82,7 @@ func (b *Bot) cryptoFailure(ctx context.Context, cli *mautrix.Client, err error)
 	if cli != nil {
 		cli.Crypto = nil
 	}
-	b.crypto = nil
-	b.cryptoReady.Store(false)
+	b.setCrypto(nil)
 	_ = b.saveCryptoStatus(ctx, nil, err.Error())
 	if b.cfg.Matrix.RequireE2EE {
 		return err
@@ -120,18 +121,21 @@ func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoH
 // driven by the crypto state store so it stays correct after restarts.
 func (b *Bot) IsEncrypted(roomID id.RoomID) bool {
 	b.roomsMu.RLock()
-	cached := false
-	if info, ok := b.rooms[roomID]; ok {
-		cached = info.Encrypted
-	}
+	info, known := b.rooms[roomID]
+	encrypted := known && info != nil && (info.Encrypted || isHydrationBlocked(*info))
 	b.roomsMu.RUnlock()
-	if cached {
+	if encrypted {
 		return true
 	}
-	if b.crypto == nil {
-		return false
+	crypto := b.Crypto()
+	if crypto == nil {
+		// Without E2EE we can only trust a known unencrypted room. An unknown
+		// room fails closed instead of risking a plaintext send.
+		return !known
 	}
-	enc, err := b.crypto.Machine().StateStore.IsEncrypted(context.Background(), roomID)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	enc, err := crypto.Machine().StateStore.IsEncrypted(ctx, roomID)
 	if err != nil {
 		// Fail closed: an unreadable state store must never turn an unknown room
 		// into a plaintext send.

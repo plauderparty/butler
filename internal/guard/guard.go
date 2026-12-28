@@ -20,7 +20,6 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -37,23 +36,30 @@ type Service struct {
 	invites chan events.Event
 	wg      sync.WaitGroup
 
-	mu        sync.Mutex
-	cooldowns map[cooldownKey]time.Time
-	now       func() time.Time
-	kickDelay time.Duration
+	mu            sync.Mutex
+	cooldowns     map[cooldownKey]time.Time
+	rejoinPending map[id.RoomID]struct{}
+	ctx           context.Context
+	now           func() time.Time
+	kickDelay     time.Duration
 }
 
 func New(bot *matrix.Bot, sp *spaces.Service, bus *events.Bus, log zerolog.Logger) *Service {
 	return &Service{
 		bot: bot, spaces: sp, bus: bus,
-		log:       log.With().Str("component", "guard").Logger(),
-		invites:   make(chan events.Event, 64),
-		cooldowns: make(map[cooldownKey]time.Time),
-		now:       time.Now,
+		log:           log.With().Str("component", "guard").Logger(),
+		invites:       make(chan events.Event, 64),
+		cooldowns:     make(map[cooldownKey]time.Time),
+		rejoinPending: make(map[id.RoomID]struct{}),
+		now:           time.Now,
+		kickDelay:     2 * time.Second,
 	}
 }
 
 func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
 	s.bus.Subscribe(events.Subscription{
 		Name:  "guard",
 		Kinds: []events.Kind{events.KindInvite, events.KindMember},
@@ -93,12 +99,12 @@ func (s *Service) processInvite(ctx context.Context, evt events.Event) {
 	if roomID == "" || inviter == "" || inviter == s.bot.UserID() {
 		return
 	}
-	if s.isDMInvite(evt) {
-		s.handleDMInvite(ctx, evt)
-		return
-	}
 	if s.cooling(roomID, inviter) {
 		s.log.Debug().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("invite suppressed by verification cooldown")
+		return
+	}
+	if s.isDMInvite(evt) {
+		s.handleDMInvite(ctx, evt)
 		return
 	}
 	if info, ok := s.bot.RoomInfo(roomID); ok && info.Membership == event.MembershipJoin {
@@ -148,6 +154,7 @@ func (s *Service) handleDMInvite(ctx context.Context, evt events.Event) {
 		leaveCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		_ = s.bot.LeaveRoom(leaveCtx, roomID, "direct-chat invite rejected: no operator or owner relationship")
 		cancel()
+		s.setCooldown(roomID, inviter)
 		return
 	}
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -177,7 +184,7 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 		return
 	}
 	target := spaces.Target{Kind: spaces.KindRoom, ID: roomID}
-	if info.Kind() == pb.RoomTypeSpace {
+	if info.IsSpace() {
 		target.Kind = spaces.KindSpace
 	}
 	role := s.spaces.Role(target, evt.Actor)
@@ -194,15 +201,47 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 		return
 	}
 	// Non-owner kicks are unauthorised. Rejoin if the room allows it.
+	s.scheduleRejoin(roomID)
+}
+
+func (s *Service) scheduleRejoin(roomID id.RoomID) {
+	s.mu.Lock()
+	if _, exists := s.rejoinPending[roomID]; exists {
+		s.mu.Unlock()
+		return
+	}
+	s.rejoinPending[roomID] = struct{}{}
+	ctx := s.ctx
+	s.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	delay := s.kickDelay
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	s.wg.Add(1)
 	go func() {
-		time.Sleep(s.kickDelay)
+		defer s.wg.Done()
+		defer func() {
+			s.mu.Lock()
+			delete(s.rejoinPending, roomID)
+			s.mu.Unlock()
+		}()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 		info, ok := s.bot.RoomInfo(roomID)
 		if !ok || info.OwnerKicked || info.Membership == event.MembershipJoin || s.bot.WasIntentionalLeave(roomID) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		if err := s.bot.JoinRoomNow(ctx, roomID, nil, "rejoining after unauthorised kick", matrix.JoinSourceRejoin); err != nil {
+		if err := s.bot.JoinRoomNow(joinCtx, roomID, nil, "rejoining after unauthorised kick", matrix.JoinSourceRejoin); err != nil {
 			s.log.Info().Err(err).Str("room_id", string(roomID)).Msg("rejoin after non-owner kick failed")
 		}
 	}()
@@ -246,8 +285,16 @@ func (s *Service) cooling(roomID id.RoomID, inviter id.UserID) bool {
 
 func (s *Service) setCooldown(roomID id.RoomID, inviter id.UserID) {
 	s.mu.Lock()
-	s.cooldowns[cooldownKey{roomID, inviter}] = s.now().Add(time.Hour)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if len(s.cooldowns) > 256 {
+		for key, until := range s.cooldowns {
+			if !now.Before(until) {
+				delete(s.cooldowns, key)
+			}
+		}
+	}
+	s.cooldowns[cooldownKey{roomID, inviter}] = now.Add(time.Hour)
 }
 
 func contentString(raw json.RawMessage, key string) string {

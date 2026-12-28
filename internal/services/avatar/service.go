@@ -29,6 +29,7 @@ const stateAvatarManaged = "matrix.avatar.managed"
 type Service struct {
 	bot    *matrix.Bot
 	log    zerolog.Logger
+	mode   string
 	rec    *avatarreconciler.Reconciler
 	wake   chan struct{}
 	notice *notifier
@@ -38,7 +39,7 @@ func New(bot *matrix.Bot, log zerolog.Logger) *Service {
 	log = log.With().Str("component", "avatar").Logger()
 	interval := bot.Config().Matrix.AvatarSyncInterval
 	s := &Service{
-		bot: bot, log: log, wake: make(chan struct{}, 1),
+		bot: bot, log: log, mode: bot.Config().Matrix.ProfileSyncMode, wake: make(chan struct{}, 1),
 		notice: &notifier{log: log},
 	}
 	s.rec = avatarreconciler.NewReconciler(
@@ -60,13 +61,12 @@ func (s *Service) Connected(context.Context) {
 
 // Run performs the periodic or one-shot synchronization until ctx is cancelled.
 func (s *Service) Run(ctx context.Context) {
-	mode := s.bot.Config().Matrix.ProfileSyncMode
-	if mode == config.ProfileSyncOff {
+	if s.mode == config.ProfileSyncOff {
 		<-ctx.Done()
 		return
 	}
 	var ticks <-chan time.Time
-	if mode == config.ProfileSyncEnv {
+	if s.mode == config.ProfileSyncEnv {
 		ticker := time.NewTicker(s.bot.Config().Matrix.AvatarSyncInterval)
 		defer ticker.Stop()
 		ticks = ticker.C
@@ -78,7 +78,15 @@ func (s *Service) Run(ctx context.Context) {
 		case <-s.wake:
 		case <-ticks:
 		}
-		result, err := s.rec.Sync(ctx)
+		var (
+			result avatarreconciler.Result
+			err    error
+		)
+		if s.mode == config.ProfileSyncOnce {
+			result, err = s.rec.SyncSnapshot(ctx)
+		} else {
+			result, err = s.rec.Sync(ctx)
+		}
 		s.notice.report(result, err)
 	}
 }

@@ -38,6 +38,9 @@ func Register(deps Deps) func(http.ResponseWriter, *http.Request) {
 		}
 		if deps.Bot != nil {
 			resp.AppserviceConnected = deps.Bot.Connected()
+			if !deps.Bot.AppserviceStatus().ListenerReady {
+				resp.Status = "degraded"
+			}
 		}
 		if deps.Site != nil {
 			resp.PublicDirectoryAvailable = deps.Site.Status().Available

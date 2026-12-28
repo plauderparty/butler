@@ -106,17 +106,17 @@ func (a *App) bindHooks() {
 			return nil
 		},
 	})
-	newHook := func(reloadSettings bool) *hook.Handler[*core.RecordEvent] {
+	newHook := func() *hook.Handler[*core.RecordEvent] {
 		return &hook.Handler[*core.RecordEvent]{
 			Func: func(e *core.RecordEvent) error {
-				a.onRecordChange(e, reloadSettings)
+				a.onRecordChange(e)
 				return e.Next()
 			},
 		}
 	}
-	a.PB.OnRecordAfterCreateSuccess().Bind(newHook(true))
-	a.PB.OnRecordAfterUpdateSuccess().Bind(newHook(true))
-	a.PB.OnRecordAfterDeleteSuccess().Bind(newHook(false))
+	a.PB.OnRecordAfterCreateSuccess().Bind(newHook())
+	a.PB.OnRecordAfterUpdateSuccess().Bind(newHook())
+	a.PB.OnRecordAfterDeleteSuccess().Bind(newHook())
 }
 
 func (a *App) start(pbApp core.App) error {
@@ -172,7 +172,7 @@ func (a *App) start(pbApp core.App) error {
 	a.site.SetProvider(pd)
 	a.site.Subscribe(a.bus)
 
-	a.commands = commands.New(bot, a.spaces, a.registry, a.store, a.log)
+	a.commands = commands.New(bot, a.spaces, a.registry, a.log)
 	bot.SetSink(a.commands)
 	a.guard = guard.New(bot, a.spaces, a.bus, a.log)
 
@@ -206,6 +206,9 @@ func (a *App) shutdown() {
 		if a.cancel != nil {
 			a.cancel()
 		}
+		if a.bus != nil {
+			a.bus.Stop()
+		}
 		if a.bot != nil {
 			a.bot.Stop()
 		}
@@ -219,9 +222,6 @@ func (a *App) shutdown() {
 			a.site.Wait()
 		}
 		a.serviceWG.Wait()
-		if a.bus != nil {
-			a.bus.Stop()
-		}
 		if a.mdb != nil {
 			if err := a.mdb.Close(); err != nil {
 				a.log.Warn().Err(err).Msg("closing database")
@@ -230,14 +230,16 @@ func (a *App) shutdown() {
 	})
 }
 
-func (a *App) onRecordChange(e *core.RecordEvent, reloadSettings bool) {
+func (a *App) onRecordChange(e *core.RecordEvent) {
 	if e.Record == nil {
 		return
 	}
 	switch e.Record.Collection().Name {
 	case pb.CollectionSettings:
-		if reloadSettings && a.bot != nil {
-			_ = a.bot.ReloadSettings()
+		if a.bot != nil {
+			if err := a.bot.ReloadSettings(); err != nil {
+				a.log.Warn().Err(err).Msg("failed to reload settings")
+			}
 		}
 		if a.site != nil {
 			a.site.Trigger()
@@ -262,8 +264,14 @@ func (a *App) cleanup(pbApp core.App) {
 		Bind(dbx.Params{"cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("inbox retention cleanup failed")
 	}
-	_, _ = pbApp.DB().NewQuery("DELETE FROM bot_outbox WHERE status IN ({:sent}, {:dead}) AND created < {:cutoff}").
-		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": pb.FilterDate(cutoff)}).Execute()
+	if _, err := pbApp.DB().NewQuery("DELETE FROM bot_outbox WHERE status IN ({:sent}, {:dead}) AND created < {:cutoff}").
+		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
+		a.log.Warn().Err(err).Msg("outbox retention cleanup failed")
+	}
+	if _, err := pbApp.DB().NewQuery("DELETE FROM member_follow_jobs WHERE status IN ({:done}, {:skipped}) AND updated < {:cutoff}").
+		Bind(dbx.Params{"done": pb.JobDone, "skipped": pb.JobSkipped, "cutoff": pb.FilterDate(cutoff)}).Execute(); err != nil {
+		a.log.Warn().Err(err).Msg("member job retention cleanup failed")
+	}
 }
 
 func (a *App) Run() error {

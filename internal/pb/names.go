@@ -45,33 +45,34 @@ const (
 const (
 	FieldMXID        = "mxid"
 	FieldDisplayName = "display_name"
-	FieldAvatarURL   = "avatar_url"
 	FieldMembership  = "membership"
 	FieldLastSeen    = "last_seen"
 )
 
 // matrix_rooms fields.
 const (
-	FieldRoomID        = "room_id"
-	FieldAlias         = "alias"
-	FieldName          = "name"
-	FieldTopic         = "topic"
-	FieldRoomType      = "room_type"
-	FieldIsDirect      = "is_direct"
-	FieldEncrypted     = "encrypted"
-	FieldJoinRule      = "join_rule"
-	FieldBotPowerLevel = "bot_power_level"
-	FieldPowerLevels   = "power_levels"
-	FieldMemberCount   = "member_count"
-	FieldSpaceChildren = "space_children"
-	FieldSpaceParents  = "space_parents"
-	FieldCallMembers   = "call_members"
-	FieldJoinSource    = "join_source"
-	FieldBlockedReason = "join_blocked_reason"
-	FieldTombstoneOf   = "tombstone_of"
-	FieldUpgradedTo    = "upgraded_to"
-	FieldOwnerKicked   = "owner_kicked"
-	FieldLastEventAt   = "last_event_at"
+	FieldRoomID             = "room_id"
+	FieldAlias              = "alias"
+	FieldName               = "name"
+	FieldTopic              = "topic"
+	FieldRoomType           = "room_type"
+	FieldIsDirect           = "is_direct"
+	FieldEncrypted          = "encrypted"
+	FieldJoinRule           = "join_rule"
+	FieldBotPowerLevel      = "bot_power_level"
+	FieldPowerLevels        = "power_levels"
+	FieldCreator            = "creator"
+	FieldAdditionalCreators = "additional_creators"
+	FieldMemberCount        = "member_count"
+	FieldSpaceChildren      = "space_children"
+	FieldSpaceParents       = "space_parents"
+	FieldCallMembers        = "call_members"
+	FieldJoinSource         = "join_source"
+	FieldBlockedReason      = "join_blocked_reason"
+	FieldTombstoneOf        = "tombstone_of"
+	FieldUpgradedTo         = "upgraded_to"
+	FieldOwnerKicked        = "owner_kicked"
+	FieldLastEventAt        = "last_event_at"
 )
 
 // room_members fields.
@@ -163,7 +164,6 @@ const (
 const (
 	FollowClaimed     = "claimed"
 	FollowNeedsInvite = "needs_invite"
-	FollowLeft        = "left"
 )
 
 const (
