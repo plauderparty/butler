@@ -36,13 +36,8 @@ fi
 # Dockerfiles and Compose files cannot include versions.env. Keep the defaults
 # they need to support standalone builds tied to the canonical values here.
 dockerfile_go="$(awk -F= '/^ARG GO_IMAGE=/{print $2; exit}' Dockerfile)"
-dockerfile_alpine="$(awk -F= '/^ARG ALPINE_IMAGE=/{print $2; exit}' Dockerfile)"
 if [[ "$dockerfile_go" != "$GO_IMAGE" ]]; then
 	echo "error: Dockerfile GO_IMAGE ($dockerfile_go) does not match versions.env ($GO_IMAGE)" >&2
-	fail=1
-fi
-if [[ "$dockerfile_alpine" != "$ALPINE_IMAGE" ]]; then
-	echo "error: Dockerfile ALPINE_IMAGE ($dockerfile_alpine) does not match versions.env ($ALPINE_IMAGE)" >&2
 	fail=1
 fi
 

@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 
 ARG GO_IMAGE=golang:1.27.4-alpine3.23
-ARG ALPINE_IMAGE=alpine:3.23
 
 # ---------------------------------------------------------------------------
 # Build
