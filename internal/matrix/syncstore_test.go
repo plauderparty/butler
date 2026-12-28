@@ -10,6 +10,8 @@ import (
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/pb"
 )
 
 func TestPersistentSyncStoreSurvivesRestart(t *testing.T) {
@@ -33,6 +35,38 @@ func TestPersistentSyncStoreSurvivesRestart(t *testing.T) {
 				t.Fatalf("LoadFilterID = %q, %v", filter, err)
 			}
 		})
+	}
+}
+
+func TestPersistentSyncStoreRepairsLegacyNormalizedState(t *testing.T) {
+	b, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	userID := id.UserID("@butler:example.org")
+	ctx := context.Background()
+	filterKey := stateSyncFilterIDPrefix + string(userID)
+	nextBatchKey := stateSyncNextBatchPrefix + string(userID)
+
+	// These are the shapes left behind when an older build let PocketBase
+	// normalize JSON-like strings while saving filter IDs and sync tokens.
+	if err := pb.SetState(b.app, filterKey, int64(123)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pb.SetState(b.app, nextBatchKey, true); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newPersistentSyncStore(b.app)
+	if filterID, err := store.LoadFilterID(ctx, userID); err != nil || filterID != "123" {
+		t.Fatalf("LoadFilterID = %q, %v", filterID, err)
+	}
+	if token, err := store.LoadNextBatch(ctx, userID); err != nil || token != "true" {
+		t.Fatalf("LoadNextBatch = %q, %v", token, err)
+	}
+
+	for key, want := range map[string]string{filterKey: "123", nextBatchKey: "true"} {
+		var repaired string
+		if ok, err := pb.GetState(b.app, key, &repaired); err != nil || !ok || repaired != want {
+			t.Fatalf("state %q was not repaired: %q, %v, %v", key, repaired, ok, err)
+		}
 	}
 }
 

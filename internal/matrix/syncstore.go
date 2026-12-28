@@ -3,7 +3,10 @@
 package matrix
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"maunium.net/go/mautrix"
@@ -45,9 +48,26 @@ func (s *persistentSyncStore) SaveNextBatch(_ context.Context, userID id.UserID,
 }
 
 func (s *persistentSyncStore) load(key string) (string, error) {
-	var value string
-	if _, err := pb.GetState(s.app, key, &value); err != nil {
+	var raw json.RawMessage
+	ok, err := pb.GetState(s.app, key, &raw)
+	if err != nil {
 		return "", err
+	}
+	if !ok || len(raw) == 0 {
+		return "", nil
+	}
+
+	var value string
+	if err := json.Unmarshal(raw, &value); err == nil {
+		return value, nil
+	}
+
+	// Older builds let PocketBase normalize string state values that looked
+	// like JSON (for example numeric filter IDs or "true") into JSON scalars.
+	// Recover their literal text and rewrite the row in the current format.
+	value = string(bytes.TrimSpace(raw))
+	if err := pb.SetState(s.app, key, value); err != nil {
+		return "", fmt.Errorf("repair sync state %q: %w", key, err)
 	}
 	return value, nil
 }
