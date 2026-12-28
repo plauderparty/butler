@@ -23,6 +23,8 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixid"
+	"github.com/plauderparty/butler/internal/richtext"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -94,7 +96,9 @@ func messageBody(evt *event.Event) string {
 		}
 	}
 	body, _ := raw["body"].(string)
-	return body
+	format, _ := raw["format"].(string)
+	formatted, _ := raw["formatted_body"].(string)
+	return richtext.Text(body, format, formatted)
 }
 
 func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool, text string) {
@@ -182,7 +186,7 @@ func (r *Router) resolveDMReply(ctx context.Context, evt *event.Event, pending p
 	if err != nil {
 		pending.expires = time.Now().Add(pendingTTL)
 		r.setPending(evt.Sender, pending)
-		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a Space/room ID, alias, or listed number.")
+		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a Space/room ID, #alias:server, or listed number.")
 		return
 	}
 	r.execute(ctx, evt, manifest, spec, target, pending.args)
@@ -303,24 +307,36 @@ func (r *Router) resolveRoomID(ctx context.Context, raw string) (id.RoomID, erro
 	if raw == "" {
 		return "", errors.New("empty target")
 	}
-	if strings.HasPrefix(raw, "#") {
+	identifier, ok := matrixid.Parse(raw)
+	if !ok {
+		switch raw[0] {
+		case '#':
+			return "", fmt.Errorf("invalid room alias %q: use #alias:server", raw)
+		case '!':
+			return "", fmt.Errorf("invalid room ID %q: use !id:server", raw)
+		default:
+			return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
+		}
+	}
+	switch identifier.Kind {
+	case matrixid.KindRoomAlias:
 		cli := r.bot.Client()
 		if cli == nil {
 			return "", errors.New("matrix client is not connected")
 		}
-		resp, err := cli.ResolveAlias(ctx, id.RoomAlias(raw))
+		resp, err := cli.ResolveAlias(ctx, id.RoomAlias(identifier.Raw))
 		if err != nil {
-			return "", fmt.Errorf("resolve alias %s: %w", raw, err)
+			return "", fmt.Errorf("resolve alias %s: %w", identifier.Raw, err)
 		}
 		if resp == nil || resp.RoomID == "" {
-			return "", fmt.Errorf("alias %s did not resolve", raw)
+			return "", fmt.Errorf("alias %s did not resolve", identifier.Raw)
 		}
 		return resp.RoomID, nil
+	case matrixid.KindRoomID:
+		return id.RoomID(identifier.Raw), nil
+	default:
+		return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
 	}
-	if !strings.HasPrefix(raw, "!") {
-		return "", fmt.Errorf("expected a room/Space ID or #alias, got %q", raw)
-	}
-	return id.RoomID(raw), nil
 }
 
 func (r *Router) targetPrompt(actor id.UserID, manifest feature.Manifest, allowed []spaces.Kind) string {
@@ -328,10 +344,10 @@ func (r *Router) targetPrompt(actor id.UserID, manifest feature.Manifest, allowe
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s needs a target. Which Space or room should it apply to?\n", manifest.Name)
 	if len(candidates) == 0 {
-		b.WriteString("Reply with a Space/room ID or #alias.")
+		b.WriteString("Reply with a Space/room ID or #alias:server.")
 		return b.String()
 	}
-	b.WriteString("Reply with a number, ID, or #alias:\n")
+	b.WriteString("Reply with a number, ID, or #alias:server:\n")
 	for i, c := range candidates {
 		fmt.Fprintf(&b, "%d. %s (%s, %s)\n", i+1, c.info.DisplayName(), c.kind, c.info.RoomID)
 	}
@@ -412,6 +428,7 @@ func (r *Router) helpText() string {
 		fmt.Fprintf(&b, "- %s: %s (requires %s)\n", m.Key, m.Description, m.Role.String())
 	}
 	b.WriteString("\nIn a Space chat the current Space and its whole subtree is the default target. In a channel chat only that channel is the default. In a direct chat Butler asks for the target.")
+	b.WriteString("\nAliases must include their server (#alias:server). Matrix room and user mentions from rich-text clients are resolved through their link targets.")
 	return b.String()
 }
 

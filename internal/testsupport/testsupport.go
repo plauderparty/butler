@@ -157,16 +157,31 @@ type FakeHomeserver struct {
 	joins      map[id.RoomID]int
 	leaves     map[id.RoomID]int
 	invites    map[id.RoomID]int
+	aliases    map[id.RoomAlias]id.RoomID
 	adminJoins int
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	t.Helper()
-	f := &FakeHomeserver{joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{}}
+	f := &FakeHomeserver{
+		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
+		aliases: map[id.RoomAlias]id.RoomID{},
+	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		switch {
+		case strings.HasPrefix(path, "/_matrix/client/v3/directory/room/"):
+			alias := id.RoomAlias(strings.TrimPrefix(path, "/_matrix/client/v3/directory/room/"))
+			f.mu.Lock()
+			room, ok := f.aliases[alias]
+			f.mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"Room alias not found"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room, "servers": []string{"test"}})
 		case strings.Contains(path, "/_synapse/admin/v2/users"):
 			if !f.ForceAvailable {
 				w.WriteHeader(http.StatusNotFound)
@@ -237,6 +252,12 @@ func (f *FakeHomeserver) AdminJoins() int {
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
 	f.mu.Lock()
 	f.AdminJoinStatus = status
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) SetAlias(alias id.RoomAlias, room id.RoomID) {
+	f.mu.Lock()
+	f.aliases[alias] = room
 	f.mu.Unlock()
 }
 

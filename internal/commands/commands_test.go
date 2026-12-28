@@ -76,7 +76,11 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) message(t *testing.T, room id.RoomID, sender id.UserID, body string) {
 	t.Helper()
-	raw := map[string]any{"msgtype": "m.text", "body": body}
+	h.messageContent(t, room, sender, map[string]any{"msgtype": "m.text", "body": body})
+}
+
+func (h *harness) messageContent(t *testing.T, room id.RoomID, sender id.UserID, raw map[string]any) {
+	t.Helper()
 	evt := &event.Event{
 		ID: id.EventID("$msg-" + time.Now().Format("150405.000000000")), RoomID: room, Sender: sender,
 		Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
@@ -222,6 +226,84 @@ func TestMessageEditsAndInvalidTargetFlagsAreIgnored(t *testing.T) {
 	h.message(t, "!channel:test", owner, "!butler probe show --room !space:test")
 	if len(h.probe.calls) != 0 {
 		t.Fatal("a Space was accepted through --room")
+	}
+}
+
+func TestFormattedMatrixMentionResolvesTargetAndUser(t *testing.T) {
+	h := newHarness(t)
+	root, _, owner, _ := setupSpace(t, h)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.SetAlias("#kandru:plauder.party", root)
+	testsupport.AttachFakeClient(t, h.fx.Bot, hs.Server.URL)
+
+	h.messageContent(t, root, owner, map[string]any{
+		"msgtype":        "m.text",
+		"body":           "!butler probe show --space #Kandru.Network",
+		"format":         "org.matrix.custom.html",
+		"formatted_body": `!butler probe show --space <a href="matrix:r/kandru:plauder.party">#Kandru.Network</a>`,
+	})
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != root {
+		t.Fatalf("formatted alias target failed: calls=%+v reply=%s", h.probe.calls, h.lastReply(t, root))
+	}
+
+	h.messageContent(t, root, owner, map[string]any{
+		"msgtype":        "m.text",
+		"body":           "!butler probe Kalle",
+		"format":         "org.matrix.custom.html",
+		"formatted_body": `!butler probe <a href="matrix:u/kalle:plauder.party">Kalle</a>`,
+	})
+	if len(h.probe.defaultCalls) != 1 || len(h.probe.defaultCalls[0].Args) != 1 || h.probe.defaultCalls[0].Args[0] != "@kalle:plauder.party" {
+		t.Fatalf("formatted user mention failed: calls=%+v reply=%s", h.probe.defaultCalls, h.lastReply(t, root))
+	}
+}
+
+func TestFormattedMatrixMentionResolvesDMReply(t *testing.T) {
+	h := newHarness(t)
+	root, _, owner, _ := setupSpace(t, h)
+	dm := id.RoomID("!dm:test")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.SetAlias("#kandru:plauder.party", root)
+	testsupport.AttachFakeClient(t, h.fx.Bot, hs.Server.URL)
+
+	h.message(t, dm, owner, "!butler probe show")
+	if len(h.probe.calls) != 0 {
+		t.Fatal("DM command without target must prompt")
+	}
+	h.messageContent(t, dm, owner, map[string]any{
+		"msgtype":        "m.text",
+		"body":           "#Kandru.Network",
+		"format":         "org.matrix.custom.html",
+		"formatted_body": `<a href="matrix:r/kandru:plauder.party">#Kandru.Network</a>`,
+	})
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != root {
+		t.Fatalf("formatted DM reply failed: calls=%+v reply=%s", h.probe.calls, h.lastReply(t, dm))
+	}
+}
+
+func TestMalformedTargetsAreRejectedLocally(t *testing.T) {
+	h := newHarness(t)
+	root, _, owner, _ := setupSpace(t, h)
+	hs := testsupport.NewFakeHomeserver(t)
+	testsupport.AttachFakeClient(t, h.fx.Bot, hs.Server.URL)
+
+	h.message(t, root, owner, "!butler probe show --space #Kandru.Network")
+	if len(h.probe.calls) != 0 {
+		t.Fatal("malformed alias must not execute")
+	}
+	reply := h.lastReply(t, root)
+	if !contains(reply, "invalid room alias") || !contains(reply, "#alias:server") {
+		t.Fatalf("reply = %q", reply)
+	}
+
+	h.message(t, root, owner, "!butler probe show --room !space")
+	if len(h.probe.calls) != 0 {
+		t.Fatal("malformed room ID must not execute")
+	}
+	reply = h.lastReply(t, root)
+	if !contains(reply, "invalid room ID") || !contains(reply, "!id:server") {
+		t.Fatalf("reply = %q", reply)
 	}
 }
 

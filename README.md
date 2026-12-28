@@ -28,7 +28,7 @@ Fixed hierarchy: `owner > admin > moderator > member` (creator or PL 100 / 50 / 
 !butler directory list|unlist [--room <id|alias>]
 ```
 
-Space chat targets that Space + verified subtree; channel targets that channel; `--space`/`--room` override; DM prompts for target unless passed.
+Space chat targets that Space + verified subtree; channel targets that channel; `--space`/`--room` override; DM prompts for target unless passed. Targets accept full `!id:server` room IDs or `#alias:server` aliases. Rich-text Matrix room and user mentions (such as Sable's clickable room pills) are resolved from their `matrix:` or `matrix.to` link targets rather than their visible labels; bare aliases without a server are rejected with a usage hint.
 
 `member-follow` reports forced-join or invite mode and includes the enabled Space + verified sub-Spaces. Without a user it queues all eligible members; `<user>` joins one user into every verified channel/sub-Space under the target Space without requiring Space membership (`kalle` -> `@kalle:<bot server>`, explicit remote server preserved). Bans/explicit leaves are skipped; Tuwunel forced joins apply to local users, invitations otherwise/remote. Private channels on non-Tuwunel homeservers need an owner invite for `bot-follow`.
 

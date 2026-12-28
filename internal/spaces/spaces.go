@@ -15,6 +15,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/pb"
 )
 
@@ -93,7 +94,7 @@ func (s *Service) Children(parentID id.RoomID) []Child {
 		ref := parent.SpaceChildren[childID]
 		via := append([]string(nil), ref.Via...)
 		if len(via) == 0 {
-			via = []string{matrix.ServerName(childID)}
+			via = []string{matrixid.ServerName(string(childID))}
 		}
 		childInfo, known := s.bot.RoomInfo(childID)
 		child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}

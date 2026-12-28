@@ -284,25 +284,3 @@ func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 		t.Fatal("removed target job was not cleaned up")
 	}
 }
-
-func TestNormalizeUserID(t *testing.T) {
-	cases := []struct {
-		raw, server, want string
-		ok                bool
-	}{
-		{"kalle", "plauder.party", "@kalle:plauder.party", true},
-		{"@kalle", "plauder.party", "@kalle:plauder.party", true},
-		{"@kalle:plauder.party", "ignored", "@kalle:plauder.party", true},
-		{"kalle:other.org", "plauder.party", "@kalle:other.org", true},
-		{"", "plauder.party", "", false},
-		{"@", "plauder.party", "", false},
-		{"kalle:", "plauder.party", "", false},
-		{"ka@lle", "plauder.party", "", false},
-	}
-	for _, tc := range cases {
-		got, ok := normalizeUserID(tc.raw, tc.server)
-		if ok != tc.ok || string(got) != tc.want {
-			t.Errorf("normalizeUserID(%q, %q) = %q, %v; want %q, %v", tc.raw, tc.server, got, ok, tc.want, tc.ok)
-		}
-	}
-}

@@ -23,7 +23,7 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/feature"
-	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -143,7 +143,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		return feature.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
 			c.Target.ID, len(cache.targets), len(members))}, nil
 	}
-	userID, ok := normalizeUserID(c.Args[0], matrix.ServerName(f.host.Bot().UserID()))
+	userID, ok := matrixid.NormalizeUserID(c.Args[0], matrixid.ServerName(string(f.host.Bot().UserID())))
 	if !ok {
 		return feature.Response{}, fmt.Errorf("%q is not a valid user ID or localpart", strings.TrimSpace(c.Args[0]))
 	}
@@ -225,29 +225,6 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		text += "\nLast error: " + lastErr.Error()
 	}
 	return feature.Response{Text: text}, nil
-}
-
-// normalizeUserID accepts a full MXID, an @localpart with the bot's server,
-// or a bare localpart. When the server is omitted, the bot's homeserver is
-// used. A different explicit server is preserved so remote members who joined
-// the Space can also be invited.
-func normalizeUserID(raw, botServer string) (id.UserID, bool) {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "@")
-	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
-		return "", false
-	}
-	if idx := strings.Index(raw, ":"); idx >= 0 {
-		local, server := raw[:idx], raw[idx+1:]
-		if local == "" || server == "" || strings.Contains(local, "@") || strings.Contains(server, " ") {
-			return "", false
-		}
-		return id.UserID("@" + local + ":" + server), true
-	}
-	if raw == "" || strings.Contains(raw, "@") || botServer == "" {
-		return "", false
-	}
-	return id.UserID("@" + raw + ":" + botServer), true
 }
 
 func (f *Feature) run(ctx context.Context) {
@@ -575,5 +552,6 @@ func (f *Feature) deferJob(job *core.Record, delay time.Duration) {
 }
 
 func (f *Feature) localUser(userID id.UserID) bool {
-	return matrix.ServerName(userID) != "" && matrix.ServerName(userID) == matrix.ServerName(f.host.Bot().UserID())
+	server := matrixid.ServerName(string(userID))
+	return server != "" && server == matrixid.ServerName(string(f.host.Bot().UserID()))
 }

@@ -51,28 +51,6 @@ const (
 	unsupportedEncryptionPrefix   = "unsupported encryption algorithm"
 )
 
-// ServerName extracts the homeserver domain from a Matrix identifier. It is
-// shared by authority, join and feature code.
-func ServerName(idLike any) string {
-	s := ""
-	switch v := idLike.(type) {
-	case id.RoomID:
-		s = string(v)
-	case id.UserID:
-		s = string(v)
-	case id.RoomAlias:
-		s = string(v)
-	case string:
-		s = v
-	}
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return s[i+1:]
-		}
-	}
-	return ""
-}
-
 // RoomInfo is the in-memory mirror of room state.
 type RoomInfo struct {
 	RoomID      id.RoomID
