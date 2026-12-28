@@ -71,6 +71,13 @@ func NewBot(t *testing.T) *Fixture {
 
 func State(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, stateKey string, content map[string]any) {
 	t.Helper()
+	StateFrom(t, bot, roomID, typ, stateKey, id.UserID("@seed:test"), content)
+}
+
+// StateFrom seeds a state event with an explicit sender. Matrix room
+// creation uses the event sender as the room creator.
+func StateFrom(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, stateKey string, sender id.UserID, content map[string]any) {
+	t.Helper()
 	if typ.Class == 0 {
 		typ.Class = event.StateEventType
 	}
@@ -78,7 +85,7 @@ func State(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, stat
 	evt := &event.Event{
 		ID:        id.EventID("$seed-" + typ.Type + "-" + stateKey + "-" + string(roomID)),
 		RoomID:    roomID,
-		Sender:    id.UserID("@seed:test"),
+		Sender:    sender,
 		StateKey:  &key,
 		Type:      typ,
 		Timestamp: time.Now().UnixMilli(),
@@ -95,11 +102,11 @@ func State(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, stat
 
 func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind string, joinRule event.JoinRule, creator id.UserID, users map[id.UserID]int) {
 	t.Helper()
-	ct := map[string]any{"creator": string(creator), "room_version": "10"}
+	ct := map[string]any{"room_version": "10"}
 	if kind == "space" {
 		ct["type"] = "m.space"
 	}
-	State(t, bot, roomID, event.StateCreate, "", ct)
+	StateFrom(t, bot, roomID, event.StateCreate, "", creator, ct)
 	State(t, bot, roomID, event.StateRoomName, "", map[string]any{"name": name})
 	State(t, bot, roomID, event.StateJoinRules, "", map[string]any{"join_rule": string(joinRule)})
 	plUsers := map[string]any{}

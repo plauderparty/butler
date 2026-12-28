@@ -380,7 +380,7 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 		mautrix.MInvalidParam.WithMessage("Missing transaction ID").Write(w)
 		return
 	}
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	// Transactions must be processed in order and a concurrent duplicate must
 	// not enter dispatch while the first copy is still running.
 	s.txnMu.Lock()

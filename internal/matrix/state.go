@@ -53,7 +53,7 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 					info.Type = pb.RoomTypeRoom
 				}
 			}
-			info.Creator = content.Creator
+			info.Creator = evt.Sender
 			info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
 			if isHydrationBlocked(*info) {
 				info.BlockedReason = ""

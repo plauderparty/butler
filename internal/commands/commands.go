@@ -280,7 +280,7 @@ func (r *Router) resolveTarget(ctx context.Context, explicit explicitTarget) (fe
 		return feature.Target{}, fmt.Errorf("%s is not known to Butler", roomID)
 	}
 	if info.Membership != event.MembershipJoin {
-		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
+		return feature.Target{}, fmt.Errorf("butler is not joined to %s", roomID)
 	}
 	actual := spaces.KindFor(info)
 	if explicit.kind == spaces.KindSpace && actual != spaces.KindSpace {
@@ -391,7 +391,7 @@ func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, manifes
 		return feature.Target{}, fmt.Errorf("%s is not known to Butler", roomID)
 	}
 	if info.Membership != event.MembershipJoin {
-		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
+		return feature.Target{}, fmt.Errorf("butler is not joined to %s", roomID)
 	}
 	return r.expand(ctx, spaces.Target{Kind: spaces.KindFor(info), ID: roomID}), nil
 }

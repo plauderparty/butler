@@ -133,7 +133,7 @@ func (s *DirectorySource) Scan(ctx context.Context) (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, fmt.Errorf("open avatar %q: %w", name, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	limit := s.MaxBytes
 	if limit <= 0 {

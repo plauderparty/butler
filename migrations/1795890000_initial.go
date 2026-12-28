@@ -148,9 +148,8 @@ func upInitial(app core.App) error {
 	if err := createCollection(app, crypto); err != nil {
 		return err
 	}
-	cryptoRec, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID)
-	if err != nil {
-		cryptoRec = core.NewRecord(crypto)
+	if _, err := app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID); err != nil {
+		cryptoRec := core.NewRecord(crypto)
 		cryptoRec.Id = pb.CryptoStatusRecordID
 		if err := app.Save(cryptoRec); err != nil {
 			return err
