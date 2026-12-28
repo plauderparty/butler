@@ -36,6 +36,8 @@ Space chat targets that Space + verified subtree; channel targets that channel; 
 
 Off by default; requires `PUBLIC_DIRECTORY_ENABLED=true` and owner `!butler directory enable`. Public channels are auto-listed; private/invite-only channels require `!butler directory list`. Failed/stale refresh hides content. Read-only, fail-closed; exposes only cached metadata/activity counts (no message content, identifiers or tokens).
 
+The website at `/` always shows Butler's Overview, with the directory state and a table of published communities when available. `/status` publishes only an operational/degraded summary and coarse affected areas, never raw diagnostics. English and German are supported under `/en/…` and `/de/…`; unprefixed routes negotiate from `Accept-Language` and fall back to English. The language chooser, footer communities and localised Plauder.Party imprint/privacy links stay within the selected language.
+
 ## Run and deploy
 
 - Config: `.env.example`, `internal/config/config.go`. Set `MATRIX_SERVER_NAME`; generate `MATRIX_CRYPTO_PICKLE_KEY` with `openssl rand -base64 32`; runtime MXID `@<sender_localpart>:<MATRIX_SERVER_NAME>`. Never change `MATRIX_DEVICE_ID` or pickle key after first start.
