@@ -174,7 +174,11 @@ func SetState(app core.App, key string, value any) error {
 	if created {
 		rec.Set(FieldStateKey, key)
 	}
-	rec.Set(FieldStateValue, value)
+	if value == nil {
+		rec.SetRaw(FieldStateValue, types.JSONRaw("null"))
+	} else if err := recordutil.SetJSON(rec, FieldStateValue, value); err != nil {
+		return fmt.Errorf("encode state %q: %w", key, err)
+	}
 	if err := app.Save(rec); err != nil {
 		return fmt.Errorf("save state %q: %w", key, err)
 	}

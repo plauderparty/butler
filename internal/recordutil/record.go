@@ -12,32 +12,22 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 )
 
-// JSONValue converts a Go value into the generic JSON shape PocketBase stores
-// in JSON fields.
-func JSONValue(value any) (any, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // SetJSON stores value in a JSON field. A nil value leaves the field untouched.
+// It writes the encoded bytes directly so PocketBase's JSON field does not
+// normalize plain strings that look like JSON (for example numeric filter IDs
+// or the literals "true" and "null") into non-string JSON values.
 func SetJSON(rec *core.Record, field string, value any) error {
 	if value == nil {
 		return nil
 	}
-	converted, err := JSONValue(value)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	rec.Set(field, converted)
+	rec.SetRaw(field, types.JSONRaw(raw))
 	return nil
 }
 

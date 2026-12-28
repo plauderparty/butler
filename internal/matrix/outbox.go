@@ -49,11 +49,6 @@ func NewOutbox(b *Bot) *Outbox {
 // Enqueue stores a message and wakes the sender. The returned transaction ID
 // identifies the row for auditing.
 func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string) (string, error) {
-	obj, err := recordutil.JSONValue(content)
-	if err != nil {
-		return "", fmt.Errorf("encode outbox content: %w", err)
-	}
-
 	collection, err := o.bot.app.FindCollectionByNameOrId(pb.CollectionOutbox)
 	if err != nil {
 		return "", fmt.Errorf("outbox collection: %w", err)
@@ -62,7 +57,9 @@ func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, orig
 	rec := core.NewRecord(collection)
 	rec.Set(pb.FieldRoomID, string(roomID))
 	rec.Set(pb.FieldEventType, evtType.Type)
-	rec.Set(pb.FieldContent, obj)
+	if err := recordutil.SetJSON(rec, pb.FieldContent, content); err != nil {
+		return "", fmt.Errorf("encode outbox content: %w", err)
+	}
 	rec.Set(pb.FieldTxnID, txnID)
 	rec.Set(pb.FieldStatus, pb.OutboxPending)
 	rec.Set(pb.FieldAttempts, 0)
