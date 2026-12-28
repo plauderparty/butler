@@ -183,10 +183,7 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 	if info.OwnerKicked {
 		return
 	}
-	target := spaces.Target{Kind: spaces.KindRoom, ID: roomID}
-	if info.IsSpace() {
-		target.Kind = spaces.KindSpace
-	}
+	target := spaces.Target{Kind: spaces.KindFor(info), ID: roomID}
 	role := s.spaces.Role(target, evt.Actor)
 	if role.AtLeast(access.Owner) {
 		s.bot.UpdateRoomMeta(roomID, func(info *matrix.RoomInfo) {

@@ -164,10 +164,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 			r.reply(ctx, evt, "I am not joined to this room, so I cannot determine a target. Use --space or --room explicitly.")
 			return
 		}
-		target := spaces.Target{Kind: spaces.KindRoom, ID: info.RoomID}
-		if info.IsSpace() {
-			target.Kind = spaces.KindSpace
-		}
+		target := spaces.Target{Kind: spaces.KindFor(info), ID: info.RoomID}
 		r.execute(ctx, evt, manifest, spec, r.expand(ctx, target), rest)
 		return
 	}
@@ -285,10 +282,7 @@ func (r *Router) resolveTarget(ctx context.Context, explicit explicitTarget) (fe
 	if info.Membership != event.MembershipJoin {
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
-	actual := spaces.KindRoom
-	if info.IsSpace() {
-		actual = spaces.KindSpace
-	}
+	actual := spaces.KindFor(info)
 	if explicit.kind == spaces.KindSpace && actual != spaces.KindSpace {
 		return feature.Target{}, fmt.Errorf("%s is a room, not a Space", roomID)
 	}
@@ -357,10 +351,7 @@ func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind, required acc
 		if !ok || info.Membership != event.MembershipJoin || info.IsDM() {
 			continue
 		}
-		kind := spaces.KindRoom
-		if info.IsSpace() {
-			kind = spaces.KindSpace
-		}
+		kind := spaces.KindFor(info)
 		if len(allowed) > 0 && !targetAllowed(allowed, kind) {
 			continue
 		}
@@ -402,11 +393,7 @@ func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, manifes
 	if info.Membership != event.MembershipJoin {
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
-	kind := spaces.KindRoom
-	if info.IsSpace() {
-		kind = spaces.KindSpace
-	}
-	return r.expand(ctx, spaces.Target{Kind: kind, ID: roomID}), nil
+	return r.expand(ctx, spaces.Target{Kind: spaces.KindFor(info), ID: roomID}), nil
 }
 
 func targetAllowed(allowed []spaces.Kind, kind spaces.Kind) bool {

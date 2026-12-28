@@ -151,14 +151,10 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		return feature.Response{}, fmt.Errorf("cannot join Butler itself")
 	}
 	cache := f.spaceCache(ctx, c.Target.ID)
-	if len(cache.targets) == 0 {
+	targets := cache.sortedTargets()
+	if len(targets) == 0 {
 		return feature.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", c.Target.ID)
 	}
-	targets := make([]id.RoomID, 0, len(cache.targets))
-	for roomID := range cache.targets {
-		targets = append(targets, roomID)
-	}
-	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
 	available, capErr := f.host.ForcedJoin().Availability(ctx)
 	canForce := available && f.localUser(userID)
 	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -314,6 +310,15 @@ type spaceCache struct {
 	spaces  []id.RoomID
 }
 
+func (c *spaceCache) sortedTargets() []id.RoomID {
+	targets := make([]id.RoomID, 0, len(c.targets))
+	for roomID := range c.targets {
+		targets = append(targets, roomID)
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+	return targets
+}
+
 func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache {
 	c := &spaceCache{targets: make(map[id.RoomID]bool)}
 	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
@@ -337,12 +342,10 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 func (f *Feature) eligibleMembers(cache *spaceCache) []id.UserID {
 	seen := make(map[id.UserID]bool)
 	out := make([]id.UserID, 0)
+	botID := f.host.Bot().UserID()
 	for _, spaceID := range cache.spaces {
 		for _, userID := range f.host.Bot().JoinedMembers(spaceID) {
-			if userID == f.host.Bot().UserID() || seen[userID] {
-				continue
-			}
-			if state, ok := f.host.Bot().Member(spaceID, userID); !ok || state.Membership != event.MembershipJoin {
+			if userID == botID || seen[userID] {
 				continue
 			}
 			seen[userID] = true
@@ -363,11 +366,7 @@ func (f *Feature) memberOfSpaceTree(userID id.UserID, cache *spaceCache) bool {
 }
 
 func (f *Feature) enqueueSpaceCache(spaceID id.RoomID, cache *spaceCache) {
-	targets := make([]id.RoomID, 0, len(cache.targets))
-	for roomID := range cache.targets {
-		targets = append(targets, roomID)
-	}
-	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+	targets := cache.sortedTargets()
 	members := f.eligibleMembers(cache)
 	existing := make(map[roomUser]struct{})
 	records, err := f.host.Bot().App().FindRecordsByFilter(pb.CollectionMemberJobs,

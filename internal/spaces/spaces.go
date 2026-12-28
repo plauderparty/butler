@@ -49,16 +49,21 @@ func New(bot *matrix.Bot, log zerolog.Logger) *Service {
 	return &Service{bot: bot, log: log.With().Str("component", "spaces").Logger()}
 }
 
+// KindFor maps room metadata to its contextual target kind.
+func KindFor(info matrix.RoomInfo) Kind {
+	if info.IsSpace() {
+		return KindSpace
+	}
+	return KindRoom
+}
+
 // TargetFor determines whether a room is a Space or a regular channel.
 func (s *Service) TargetFor(roomID id.RoomID) (Target, bool) {
 	info, ok := s.bot.RoomInfo(roomID)
 	if !ok {
 		return Target{}, false
 	}
-	if info.IsSpace() {
-		return Target{Kind: KindSpace, ID: roomID}, true
-	}
-	return Target{Kind: KindRoom, ID: roomID}, true
+	return Target{Kind: KindFor(info), ID: roomID}, true
 }
 
 // Child is one direct m.space.child reference of a Space.
@@ -282,10 +287,7 @@ func (s *Service) OwnsAnyKnownTarget(actor id.UserID) bool {
 			continue
 		}
 		seen[info.RoomID] = struct{}{}
-		target := Target{Kind: KindRoom, ID: info.RoomID}
-		if info.IsSpace() {
-			target.Kind = KindSpace
-		}
+		target := Target{Kind: KindFor(info), ID: info.RoomID}
 		if s.Role(target, actor) == access.Owner {
 			return true
 		}
