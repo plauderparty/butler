@@ -88,13 +88,7 @@ fmt-check: ## Fail if sources are not formatted
 
 lint: ## Run golangci-lint
 	@mkdir -p .cache
-	$(DOCKER) run --rm \
-		-u $(shell id -u):$(shell id -g) \
-		-e HOME=/tmp -e GOTOOLCHAIN=local \
-		-e GOMODCACHE=/src/.cache/gomod -e GOCACHE=/src/.cache/gobuild-lint \
-		-v $(CURDIR):/src -w /src \
-		golangci/golangci-lint:$(GOLANGCI_LINT_VERSION) \
-		golangci-lint run --build-tags goolm --timeout 10m
+	$(DOCKER_GO) sh scripts/lint.sh
 
 vuln: ## Run govulncheck
 	@mkdir -p .cache

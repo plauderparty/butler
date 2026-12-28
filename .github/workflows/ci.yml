@@ -1,13 +1,15 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -67,9 +69,8 @@ jobs:
             -v "$PWD":/src -w /src \
             -v butler-go-mod:/go/pkg/mod \
             -v butler-go-lint:/root/.cache/go-build \
-            -e GOTOOLCHAIN=local \
-            "golangci/golangci-lint:${GOLANGCI_LINT_VERSION}" \
-            golangci-lint run --build-tags goolm --timeout 10m
+            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
+            "$GO_IMAGE" sh scripts/lint.sh
 
   vuln:
     name: vulnerabilities
