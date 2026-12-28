@@ -55,9 +55,12 @@ parent is declared; unknown/unverified parents fail closed.
 All per-Space features default to disabled. An Owner enables them through a
 command; a Space target applies to the verified subtree. `bot-follow` tracks
 which rooms it joined through the feature so removal/deletion leaves only
-managed rooms. `member-follow` uses durable per-user jobs, respects explicit
+managed rooms. `member-follow` uses durable per-user jobs, includes members of
+the enabled Space and every verified sub-Space, respects explicit
 leaves/bans/kicks, and uses Tuwunel forced joins when available or invitations
-otherwise. The effective mode is always reported.
+otherwise. The effective mode is always reported. Its Owner-only `test` command
+can force-join one specified local user into every verified channel/sub-Space
+under a target Space.
 
 ## Public directory
 

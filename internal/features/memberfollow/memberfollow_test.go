@@ -128,3 +128,91 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	log := zerolog.Nop()
+	reg := feature.NewRegistry()
+	f := New()
+	if err := reg.Add(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterAll(fx.Bot, spaces.New(fx.Bot, log), forcedjoin.New(fx.Bot), events.New(log, 16), feature.NewStore(fx.App)); err != nil {
+		t.Fatal(err)
+	}
+	owner := id.UserID("@owner:test")
+	alice := id.UserID("@alice:test")
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!sub:test")
+	channel := id.RoomID("!channel:test")
+	// Alice joins only the sub-Space, not the parent Space.
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100, alice: 0})
+	testsupport.Room(t, fx.Bot, channel, "Sibling channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Child(t, fx.Bot, root, sub, true)
+	testsupport.Child(t, fx.Bot, root, channel, true)
+	if err := f.host.Store().Set(Key, spaces.KindSpace, root, true, nil, owner); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(context.Background())
+	f.processJobs(context.Background())
+	job, err := fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(channel), "u": string(alice)})
+	if err != nil {
+		t.Fatalf("sub-Space-only member did not receive a sibling channel job: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "invite" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	}
+}
+
+func TestMemberFollowTestCommandForceJoinsSpecifiedUser(t *testing.T) {
+	fx := newFixture(t, true)
+	user := id.UserID("@testuser:test")
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{string(user)},
+	}
+	resp, err := fx.f.cmdTest(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Force-joined: 1") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 1 {
+		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
+	}
+}
+
+func TestMemberFollowTestCommandRespectsBansAndAvailability(t *testing.T) {
+	fx := newFixture(t, false)
+	user := id.UserID("@testuser:test")
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{string(user)},
+	}
+	if _, err := fx.f.cmdTest(context.Background(), ctx); err == nil {
+		t.Fatal("test command succeeded without forced-join capability")
+	}
+
+	forced := newFixture(t, true)
+	testsupport.Member(t, forced.fx.Bot, forced.channel, user, "ban")
+	ctx.Target = feature.Target{Kind: spaces.KindSpace, ID: forced.root}
+	ctx.Args = []string{string(user)}
+	resp, err := forced.f.cmdTest(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Skipped (banned/left): 1") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if forced.hs.AdminJoins() != 0 {
+		t.Fatal("banned user was force-joined")
+	}
+}

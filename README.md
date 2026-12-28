@@ -21,7 +21,7 @@ Built-in features:
 |---|---|---|---|
 | Invite/kick guard | always on | Owner | Only the target Owner may invite Butler. Owner kicks are honoured; non-owner kicks are rejoined unless banned. |
 | `bot-follow` | off | Owner | Keep Butler joined to channels and sub-Spaces of an enabled Space; leave removed/deleted managed rooms. |
-| `member-follow` | off | Owner | Add current and future Space members to verified channels/sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere. |
+| `member-follow` | off | Owner | Add current and future members of a Space and its sub-Spaces to verified channels/sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere. |
 | `directory` | off | Owner | Publish a Space and its public channels with member and best-effort call activity. Private channels require explicit listing. |
 
 Per the development policy there are no incremental migrations. The baseline
@@ -47,6 +47,7 @@ Every feature registers commands under the framework-owned `!butler` prefix:
 !butler help
 !butler bot-follow enable|disable|status [--space <id|alias>]
 !butler member-follow enable|disable|status [--space <id|alias>]
+!butler member-follow test <user-mxid> [--space <id|alias>]
 !butler directory enable|disable|status [--space <id|alias>]
 !butler directory list|unlist [--room <id|alias>]
 ```
@@ -59,6 +60,11 @@ Every feature registers commands under the framework-owned `!butler` prefix:
 
 Enabling `member-follow` reports the effective mode: forced join on Tuwunel
 with its admin join capability, otherwise invite-only where users must accept.
+Membership is evaluated across the enabled Space and all verified sub-Spaces,
+so a user who only joined a sub-Space is included. `member-follow test <mxid>`
+is an Owner-only test action that force-joins one specified local user into
+every verified channel/sub-Space under the target Space; it requires Tuwunel
+forced-join capability and still skips bans and explicit leaves.
 Private channels on non-Tuwunel homeservers also require an owner invite for
 `bot-follow`.
 

@@ -10,6 +10,7 @@ package memberfollow
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
 		Key:         Key,
 		Name:        "Space member follow",
-		Description: "Add Space members to all verified channels and sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
+		Description: "Add members of a Space and its sub-Spaces to verified channels/sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
 		Role:        access.Owner,
 	}
 }
@@ -65,6 +66,12 @@ func (f *Feature) Register(host *feature.Host) error {
 	if err := host.Command(feature.CommandSpec{
 		Name: "disable", Usage: "!butler member-follow disable [--space <id|alias>]", Summary: "Stop enrolling members (existing memberships stay)",
 		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdDisable,
+	}); err != nil {
+		return err
+	}
+	if err := host.Command(feature.CommandSpec{
+		Name: "test", Usage: "!butler member-follow test <user-mxid> [--space <id|alias>]", Summary: "Test force-joining one local user into every verified channel/sub-Space",
+		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdTest,
 	}); err != nil {
 		return err
 	}
@@ -116,6 +123,88 @@ func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (fea
 	return feature.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", c.Target.ID, ok && st.Enabled, f.modeText(available, capErr))}, nil
 }
 
+// cmdTest force-joins one specified local user into every verified channel and
+// sub-Space under the target Space. It is intentionally a test action: the user
+// does not need to be a Space member, but target bans/explicit leaves are still
+// respected. It requires the Tuwunel forced-join capability.
+func (f *Feature) cmdTest(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if len(c.Args) != 1 {
+		return feature.Response{}, fmt.Errorf("usage: !butler member-follow test <user-mxid>")
+	}
+	raw := strings.TrimSpace(c.Args[0])
+	userID := id.UserID(raw)
+	if !validMXID(raw) {
+		return feature.Response{}, fmt.Errorf("%q is not a Matrix user ID", raw)
+	}
+	if userID == f.host.Bot().UserID() {
+		return feature.Response{}, fmt.Errorf("cannot test-join Butler itself")
+	}
+	if !f.localUser(userID) {
+		return feature.Response{}, fmt.Errorf("test force-join only supports local users; %s is remote", userID)
+	}
+	available, capErr := f.host.ForcedJoin().Availability(ctx)
+	if !available {
+		if capErr != nil {
+			return feature.Response{}, fmt.Errorf("forced-join capability is unavailable: %w", capErr)
+		}
+		return feature.Response{}, fmt.Errorf("forced-join capability is unavailable")
+	}
+	cache := f.spaceCache(ctx, c.Target.ID)
+	if len(cache.targets) == 0 {
+		return feature.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", c.Target.ID)
+	}
+	targets := make([]id.RoomID, 0, len(cache.targets))
+	for roomID := range cache.targets {
+		targets = append(targets, roomID)
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	joined, already, skipped, failed := 0, 0, 0, 0
+	var lastErr error
+	for _, roomID := range targets {
+		if joinCtx.Err() != nil {
+			lastErr = joinCtx.Err()
+			failed++
+			break
+		}
+		if state, known := f.host.Bot().Member(roomID, userID); known {
+			switch state.Membership {
+			case event.MembershipJoin:
+				already++
+				continue
+			case event.MembershipBan, event.MembershipLeave, event.MembershipKnock:
+				skipped++
+				continue
+			}
+		}
+		if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err != nil {
+			failed++
+			lastErr = err
+			if isCapabilityError(err) {
+				f.host.ForcedJoin().Invalidate()
+				break
+			}
+			continue
+		}
+		joined++
+	}
+	text := fmt.Sprintf("Test force-join for %s in %s\nTargets: %d\nForce-joined: %d\nAlready joined: %d\nSkipped (banned/left): %d\nFailed: %d",
+		userID, c.Target.ID, len(targets), joined, already, skipped, failed)
+	if lastErr != nil {
+		text += "\nLast error: " + lastErr.Error()
+	}
+	return feature.Response{Text: text}, nil
+}
+
+func validMXID(raw string) bool {
+	if !strings.HasPrefix(raw, "@") {
+		return false
+	}
+	idx := strings.LastIndex(raw, ":")
+	return idx > 1 && idx < len(raw)-1
+}
+
 func (f *Feature) run(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -152,25 +241,75 @@ func (f *Feature) reconcile(ctx context.Context) {
 	}
 }
 
+// spaceCache is the verified subtree of an enabled Space: all joined
+// sub-Spaces whose joined members are eligible, and all verified target rooms.
+type spaceCache struct {
+	targets map[id.RoomID]bool
+	spaces  []id.RoomID
+}
+
+func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache {
+	c := &spaceCache{targets: make(map[id.RoomID]bool)}
+	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
+	for _, node := range nodes {
+		if !node.Verified || !node.Joined {
+			continue
+		}
+		if node.Kind == spaces.KindSpace {
+			c.spaces = append(c.spaces, node.RoomID)
+		}
+		if node.RoomID != spaceID {
+			c.targets[node.RoomID] = true
+		}
+	}
+	return c
+}
+
+// eligibleMembers returns the union of joined members from the root Space and
+// every verified sub-Space. A user who only joined a sub-Space is therefore an
+// eligible member of the parent feature as well.
+func (f *Feature) eligibleMembers(cache *spaceCache) []id.UserID {
+	seen := make(map[id.UserID]bool)
+	out := make([]id.UserID, 0)
+	for _, spaceID := range cache.spaces {
+		for _, userID := range f.host.Bot().JoinedMembers(spaceID) {
+			if userID == f.host.Bot().UserID() || seen[userID] {
+				continue
+			}
+			if state, ok := f.host.Bot().Member(spaceID, userID); !ok || state.Membership != event.MembershipJoin {
+				continue
+			}
+			seen[userID] = true
+			out = append(out, userID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (f *Feature) memberOfSpaceTree(userID id.UserID, cache *spaceCache) bool {
+	for _, spaceID := range cache.spaces {
+		if state, ok := f.host.Bot().Member(spaceID, userID); ok && state.Membership == event.MembershipJoin {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Feature) enqueueSpace(ctx context.Context, spaceID id.RoomID) {
 	info, ok := f.host.Bot().RoomInfo(spaceID)
 	if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" {
 		return
 	}
-	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
-	members := f.host.Bot().JoinedMembers(spaceID)
-	for _, userID := range members {
-		if userID == f.host.Bot().UserID() {
-			continue
-		}
-		if state, ok := f.host.Bot().Member(spaceID, userID); !ok || state.Membership != event.MembershipJoin {
-			continue
-		}
-		for _, node := range nodes {
-			if node.RoomID == spaceID || !node.Joined || !node.Verified {
-				continue
-			}
-			f.ensureJob(spaceID, node.RoomID, userID)
+	cache := f.spaceCache(ctx, spaceID)
+	targets := make([]id.RoomID, 0, len(cache.targets))
+	for roomID := range cache.targets {
+		targets = append(targets, roomID)
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i] < targets[j] })
+	for _, userID := range f.eligibleMembers(cache) {
+		for _, roomID := range targets {
+			f.ensureJob(spaceID, roomID, userID)
 		}
 	}
 }
@@ -224,7 +363,7 @@ func (f *Feature) processJobs(ctx context.Context) {
 		return
 	}
 	available, capErr := f.host.ForcedJoin().Availability(ctx)
-	treeCache := make(map[id.RoomID]map[id.RoomID]bool)
+	treeCache := make(map[id.RoomID]*spaceCache)
 	for _, job := range records {
 		if ctx.Err() != nil {
 			return
@@ -233,7 +372,7 @@ func (f *Feature) processJobs(ctx context.Context) {
 	}
 }
 
-func (f *Feature) processJob(ctx context.Context, job *coreRecord, available bool, capErr error, treeCache map[id.RoomID]map[id.RoomID]bool) {
+func (f *Feature) processJob(ctx context.Context, job *coreRecord, available bool, capErr error, treeCache map[id.RoomID]*spaceCache) {
 	app := f.host.Bot().App()
 	spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
 	roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
@@ -246,7 +385,12 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 		f.deferJob(job, time.Hour)
 		return
 	}
-	if state, ok := f.host.Bot().Member(spaceID, userID); !ok || state.Membership != event.MembershipJoin {
+	cache, cached := treeCache[spaceID]
+	if !cached {
+		cache = f.spaceCache(ctx, spaceID)
+		treeCache[spaceID] = cache
+	}
+	if !f.memberOfSpaceTree(userID, cache) {
 		_ = app.Delete(job)
 		return
 	}
@@ -254,18 +398,8 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 		f.deferJob(job, time.Minute)
 		return
 	}
-	targets, cached := treeCache[spaceID]
-	if !cached {
-		targets = make(map[id.RoomID]bool)
-		for _, node := range f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID}) {
-			if node.Verified && node.Joined && node.RoomID != spaceID {
-				targets[node.RoomID] = true
-			}
-		}
-		treeCache[spaceID] = targets
-	}
 	targetInfo, targetOK := f.host.Bot().RoomInfo(roomID)
-	if !targetOK || !targets[roomID] || targetInfo.Membership != event.MembershipJoin {
+	if !targetOK || !cache.targets[roomID] || targetInfo.Membership != event.MembershipJoin {
 		f.deferJob(job, time.Hour)
 		return
 	}
