@@ -3,125 +3,172 @@ name: release
 on:
   push:
     branches: [main]
+    paths: [VERSION]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
-  group: release
+  group: release-main
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: build image and release
+  source:
+    name: resolve release source
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      build_date: ${{ steps.source.outputs.build_date }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Validate version
-        id: version
+          persist-credentials: false
+      - name: Resolve version and immutable commit
+        id: source
         run: |
-          bash scripts/release-check.sh
           version="$(tr -d '[:space:]' < VERSION)"
-          major="${version%%.*}"
-          rest="${version#*.}"
-          minor="${rest%%.*}"
-          image="$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          {
-            echo "version=$version"
-            echo "major=$major"
-            echo "minor=$minor"
-            echo "image=$image"
-            echo "commit=$(git rev-parse --short HEAD)"
-            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } >> "$GITHUB_OUTPUT"
-          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "tag $version already exists, skipping release"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          resolved="$(bash scripts/release.sh resolve-source "$version")"
+          printf '%s\n' "$resolved"
+          printf '%s\n' "$resolved" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: publish release and image
+    needs: source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.source.outputs.version }}
+      SOURCE_SHA: ${{ needs.source.outputs.source_sha }}
+      BUILD_DATE: ${{ needs.source.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Resolve image reference
+        run: |
+          image="$(bash scripts/release.sh image-ref)"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "REGISTRY=${image%%/*}" >> "$GITHUB_ENV"
+
+      - name: Inspect release state
+        id: inspect
+        run: |
+          state="$(bash scripts/release.sh state "$VERSION" "$SOURCE_SHA")"
+          printf '%s\n' "$state"
+          printf '%s\n' "$state" >> "$GITHUB_OUTPUT"
+          if [[ "$(printf '%s\n' "$state" | sed -n 's/^mode=//p')" == conflict ]]; then
+            echo "::error::$(printf '%s\n' "$state" | sed -n 's/^reason=//p')"
+            exit 1
           fi
 
-      - name: Test before publishing
-        if: steps.version.outputs.exists == 'false'
-        run: |
-          docker run --rm \
-            -v "$PWD":/src -w /src \
-            -v butler-go-mod:/go/pkg/mod \
-            -v butler-go-build:/root/.cache/go-build \
-            -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
-            golang:1.27.4-alpine3.23 \
-            go test -tags goolm -count=1 ./...
+      - name: Validate version allocation
+        if: steps.inspect.outputs.mode == 'new'
+        run: bash scripts/release.sh validate-version "$VERSION" "$SOURCE_SHA" new
 
-      - name: Set up QEMU
-        if: steps.version.outputs.exists == 'false'
-        uses: docker/setup-qemu-action@v4
+      - name: Record source tag
+        if: steps.inspect.outputs.tag_state == 'absent'
+        run: |
+          git tag "$VERSION" "$SOURCE_SHA"
+          git push origin "refs/tags/$VERSION"
 
       - name: Set up Buildx
-        if: steps.version.outputs.exists == 'false'
-        uses: docker/setup-buildx-action@v4.4.1
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: steps.version.outputs.exists == 'false'
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
+          registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image metadata
-        if: steps.version.outputs.exists == 'false'
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ steps.version.outputs.image }}
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=${{ steps.version.outputs.major }}.${{ steps.version.outputs.minor }}
-            type=raw,value=${{ steps.version.outputs.major }}
-            type=raw,value=latest
-
-      - name: Build and push
-        if: steps.version.outputs.exists == 'false'
-        id: build
-        uses: docker/build-push-action@v7.4.0
+      - name: Build and push immutable version image
+        if: steps.inspect.outputs.image_state == 'absent'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ steps.version.outputs.version }}
-            COMMIT=${{ steps.version.outputs.commit }}
-            BUILD_DATE=${{ steps.version.outputs.build_date }}
-          provenance: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          provenance: mode=max
           sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ env.SOURCE_SHA }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
 
-      - name: Create tag and GitHub release
-        if: steps.version.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify immutable version image
+        id: image
         run: |
-          version="${{ steps.version.outputs.version }}"
-          git tag "$version"
-          git push origin "$version"
-          gh release create "$version" \
-            --title "$version" \
-            --generate-notes \
-            --verify-tag \
-            --notes "Container image: \`${{ steps.version.outputs.image }}:$version\` (amd64, arm64)."
+          out="$(bash scripts/release.sh inspect-image "$VERSION" "$SOURCE_SHA" "$VERSION")"
+          printf '%s\n' "$out"
+          [[ "$(printf '%s\n' "$out" | sed -n 's/^image_state=//p')" == valid ]] ||
+            { echo "version image failed verification"; exit 1; }
+          digest="$(printf '%s\n' "$out" | sed -n 's/^image_digest=//p')"
+          [[ "$digest" == sha256:* ]] || { echo "version image has no digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Prune old image tags
-        if: steps.version.outputs.exists == 'false'
+      - name: Create GitHub release
+        if: steps.inspect.outputs.release_state == 'absent'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLY: "1"
-          KEEP: "4"
-        run: bash scripts/prune-releases.sh
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          notes="$(mktemp)"
+          trap 'rm -f "$notes"' EXIT
+          bash scripts/release.sh notes "$VERSION" "$SOURCE_SHA" "$DIGEST" "$notes"
+          if ! gh release create "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$VERSION" \
+            --notes-file "$notes"; then
+            state="$(bash scripts/release.sh state "$VERSION" "$SOURCE_SHA")"
+            printf '%s\n' "$state"
+            [[ "$(printf '%s\n' "$state" | sed -n 's/^mode=//p')" == complete ]] || exit 1
+          fi
+
+      - name: Promote latest for the newest release
+        id: latest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          eligibility="$(bash scripts/release.sh latest-eligible "$VERSION")"
+          printf '%s\n' "$eligibility"
+          eligible="$(printf '%s\n' "$eligibility" | sed -n 's/^latest_eligible=//p')"
+          if [[ "$eligible" == true ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          fi
+          echo "latest_eligible=$eligible" >> "$GITHUB_OUTPUT"
+
+      - name: Verify complete release
+        env:
+          LATEST_ELIGIBLE: ${{ steps.latest.outputs.latest_eligible }}
+        run: |
+          state="$(bash scripts/release.sh state "$VERSION" "$SOURCE_SHA")"
+          printf '%s\n' "$state"
+          [[ "$(printf '%s\n' "$state" | sed -n 's/^mode=//p')" == complete ]] ||
+            { echo "release did not reach the complete state"; exit 1; }
+          if [[ "$LATEST_ELIGIBLE" == true ]]; then
+            latest_out="$(bash scripts/release.sh inspect-image "$VERSION" "$SOURCE_SHA" latest)"
+            printf '%s\n' "$latest_out"
+            [[ "$(printf '%s\n' "$latest_out" | sed -n 's/^image_state=//p')" == valid ]] ||
+              { echo "latest does not point at $VERSION"; exit 1; }
+          fi
+
+      - name: Retain the four newest releases
+        run: bash scripts/release.sh prune --apply --keep 4 "$VERSION"

@@ -34,7 +34,8 @@ DOCKER_GO := $(DOCKER) run --rm \
 	$(GO_IMAGE)
 
 .PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update ui-css \
-	env registration dev up down restart logs ps pull shell backup restore version-bump release-check clean
+	env registration dev up down restart logs ps pull backup restore version-bump release-check release-test \
+	prune-releases clean
 
 help: ## Show this help (default)
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} \
@@ -153,9 +154,6 @@ ps: ## Show container status
 pull: ## Pull the released image
 	$(COMPOSE) pull butler
 
-shell: ## Open a shell in the running container
-	$(COMPOSE) exec butler sh
-
 backup: ## Stop the bot and archive ./data (offline, consistent)
 	@mkdir -p backups
 	$(COMPOSE) stop butler || true
@@ -183,12 +181,18 @@ restore: ## Restore ./data from FILE=backups/butler-....tar.gz
 # Release
 # ---------------------------------------------------------------------------
 
-version-bump: ## Bump VERSION to YY.MM.N for the current UTC month
-	@bash scripts/version-bump.sh
+version-bump: ## Bump VERSION to YYYY.MM.N for the current UTC month
+	@bash scripts/release.sh bump
 	@cat VERSION
 
-release-check: ## Validate VERSION and release preconditions
-	@bash scripts/release-check.sh
+release-check: ## Validate VERSION and local release preconditions
+	@bash scripts/release.sh check
+
+release-test: ## Test release version rules
+	@bash scripts/release-test.sh
+
+prune-releases: ## Show which old releases/tags/images would be removed
+	@bash scripts/release.sh prune --keep 4 "$(VERSION)"
 
 clean: ## Remove build artifacts (never touches ./data)
 	rm -rf bin .cache

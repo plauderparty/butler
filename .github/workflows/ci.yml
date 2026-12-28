@@ -9,19 +9,18 @@ on:
 permissions:
   contents: read
 
-env:
-  GO_IMAGE: golang:1.27.4-alpine3.23
-
 jobs:
   test:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load tool versions
+        run: bash scripts/ci-env.sh
       - name: Prepare test image
         run: docker pull "$GO_IMAGE"
-
       - name: Format, vet, test and build
         run: |
           docker run --rm \
@@ -33,6 +32,7 @@ jobs:
               set -e
               apk add --no-cache bash git >/dev/null
               bash scripts/version-check.sh
+              bash scripts/release-test.sh
               files=$(find . -name "*.go" -not -path "./.cache/*")
               unformatted=$(gofmt -l $files)
               if [ -n "$unformatted" ]; then echo "unformatted:"; echo "$unformatted"; exit 1; fi
@@ -40,7 +40,6 @@ jobs:
               go test -tags goolm -count=1 ./...
               sh scripts/build.sh /tmp/butler
             '
-
       - name: Race tests
         run: |
           docker run --rm \
@@ -57,7 +56,11 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load tool versions
+        run: bash scripts/ci-env.sh
       - name: golangci-lint
         run: |
           docker run --rm \
@@ -65,14 +68,18 @@ jobs:
             -v butler-go-mod:/go/pkg/mod \
             -v butler-go-lint:/root/.cache/go-build \
             -e GOTOOLCHAIN=local \
-            golangci/golangci-lint:v2.15.0 \
+            "golangci/golangci-lint:${GOLANGCI_LINT_VERSION}" \
             golangci-lint run --build-tags goolm --timeout 10m
 
   vuln:
     name: vulnerabilities
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load tool versions
+        run: bash scripts/ci-env.sh
       - name: govulncheck
         run: |
           docker run --rm \
@@ -81,4 +88,23 @@ jobs:
             -v butler-go-vuln:/root/.cache/go-build \
             -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
             "$GO_IMAGE" \
-            go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags goolm ./...
+            go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" -tags goolm ./...
+
+  image:
+    name: minimal runtime image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load tool versions
+        run: bash scripts/ci-env.sh
+      - name: Build runtime image
+        run: |
+          docker build \
+            --build-arg VERSION=ci \
+            --build-arg COMMIT="$GITHUB_SHA" \
+            --build-arg BUILD_DATE="$(git show -s --format=%cI HEAD)" \
+            -t butler:ci .
+      - name: Check image contract
+        run: bash scripts/test-image.sh butler:ci

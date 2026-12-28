@@ -33,6 +33,25 @@ if [[ "$GO_IMAGE" != *"$ALPINE_VERSION"* ]]; then
 	fail=1
 fi
 
+# Dockerfiles and Compose files cannot include versions.env. Keep the defaults
+# they need to support standalone builds tied to the canonical values here.
+dockerfile_go="$(awk -F= '/^ARG GO_IMAGE=/{print $2; exit}' Dockerfile)"
+dockerfile_alpine="$(awk -F= '/^ARG ALPINE_IMAGE=/{print $2; exit}' Dockerfile)"
+if [[ "$dockerfile_go" != "$GO_IMAGE" ]]; then
+	echo "error: Dockerfile GO_IMAGE ($dockerfile_go) does not match versions.env ($GO_IMAGE)" >&2
+	fail=1
+fi
+if [[ "$dockerfile_alpine" != "$ALPINE_IMAGE" ]]; then
+	echo "error: Dockerfile ALPINE_IMAGE ($dockerfile_alpine) does not match versions.env ($ALPINE_IMAGE)" >&2
+	fail=1
+fi
+
+compose_caddy="$(sed -n 's/.*caddy:${CADDY_VERSION:-\([^}]*\)}.*/\1/p' docker-compose.yml | head -n 1)"
+if [[ "$compose_caddy" != "$CADDY_VERSION" ]]; then
+	echo "error: docker-compose.yml Caddy default ($compose_caddy) does not match CADDY_VERSION ($CADDY_VERSION)" >&2
+	fail=1
+fi
+
 for var in GOLANGCI_LINT_VERSION GOVULNCHECK_VERSION CADDY_VERSION TAILWIND_VERSION TAILWIND_TYPOGRAPHY_VERSION; do
 	if [[ -z "${!var:-}" ]]; then
 		echo "error: $var is empty in versions.env" >&2

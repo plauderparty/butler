@@ -239,10 +239,18 @@ tool or plugin.
 
 ## Versioning and releases
 
-`VERSION` uses `YY.MM.N` (for example `26.11.1`). `make version-bump` derives
-the next number from the current month in UTC. Pushing a changed `VERSION` to
-`main` builds a multi-arch image, pushes it to GHCR, creates a GitHub release
-with generated notes and keeps the four newest release tags plus `latest`.
+`VERSION` uses `YYYY.MM.N` (for example `2026.12.1`). The build number starts
+at 1 each month and increments by one per release. `make version-bump` writes
+the next current-month version for review in a PR.
+
+A changed `VERSION` on `main` creates the immutable version tag, verifies a
+`linux/amd64` image built by digest, creates a GitHub release with commit
+notes, and moves `latest` only for the newest release. The release job does no
+testing; run local/CI checks before merging the version change. Reruns repair missing artifacts without overwriting published
+ones. The four newest releases are retained across GitHub releases, tags and
+GHCR images; older ones are removed. See
+[docs/RELEASING.md](docs/RELEASING.md) and the
+[Compose examples](examples/compose/).
 
 ## Security
 

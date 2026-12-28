@@ -13,7 +13,8 @@
    settings and invite settings. Butler does not handle TLS for the appservice
    endpoint: use the shared Unix socket or a private plain-HTTP Docker network.
 3. Generate the registration YAML (tokens are generated once and preserved on
-   later runs):
+   later runs; keep mode `0600`, or use `0640` only with a dedicated shared
+   group when the homeserver must read it directly):
 
    ```bash
    make registration
@@ -251,6 +252,14 @@ make pull       # or: git pull && make up
 make ps
 make logs
 ```
+
+Released images are retained for only the four newest releases. Pin an exact
+version and upgrade before it leaves that window. The `latest` tag follows the
+newest complete release; it never moves backwards for an older repair. The
+container runtime has no shell, so use logs, health endpoints, and binary
+subcommands such as `/app/butler superuser` instead of interactive shell
+commands. Ready-to-adapt HTTP and Unix-socket deployments are in
+[examples/compose](../examples/compose/).
 
 Database migrations run automatically on start. Downgrades are not supported;
 restore a backup instead. If the registration identity or listen URL changes,

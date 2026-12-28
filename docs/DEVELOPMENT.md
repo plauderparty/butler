@@ -20,10 +20,11 @@ in the gitignored `.cache/`.
 | `make deps-check` | Read-only update report |
 | `make deps-update` | Ordered update and verification |
 | `make dev` | Production-like stack with live reload and unified logs |
-| `make registration`, `make up`, `make logs`, `make shell` | Runtime (`registration` generates/updates appservice YAML) |
+| `make registration`, `make up`, `make logs` | Runtime (`registration` generates/updates appservice YAML) |
 | `make backup`, `make restore` | Data |
 | `make ui-css` | Rebuild the minified public website CSS |
-| `make version-bump`, `make release-check` | Release |
+| `make version-bump`, `make release-check`, `make release-test` | Release |
+| `make prune-releases` | Preview release/tag/image retention |
 
 ## Live development
 
@@ -171,7 +172,10 @@ versions are updated by Dependabot, not rewritten silently.
 ## Commits and releases
 
 - Keep commits focused and messages imperative.
-- Bump `VERSION` with `make version-bump` when you want a release.
-- `make release-check` validates the version and tag state.
-- Push to `main`: CI runs, then the release workflow builds the image and
-  creates the tag/release if the version tag does not exist yet.
+- Bump `VERSION` with `make version-bump` and include it in the release PR.
+- `make release-check` performs local checks; `make release-test` tests the
+  version helpers.
+- Pushing the version change to `main` publishes the tag, verified
+  `linux/amd64` image and GitHub release without rerunning tests. A failed run
+  can be resumed with a manual dispatch of the release workflow from `main`. See
+  [RELEASING.md](RELEASING.md) for state, retention and conflict rules.
