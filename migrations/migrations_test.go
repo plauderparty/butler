@@ -26,13 +26,6 @@ func TestBaselineSchema(t *testing.T) {
 			t.Errorf("missing collection %s: %v", name, err)
 		}
 	}
-	settings, err := app.FindRecordById(pb.CollectionSettings, pb.SettingsRecordID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings.GetBool(pb.FieldDirectoryEnabled) {
-		t.Fatal("public directory must be seeded disabled")
-	}
 	for _, name := range []string{pb.CollectionSettings, pb.CollectionFeatureSettings} {
 		c, err := app.FindCollectionByNameOrId(name)
 		if err != nil {

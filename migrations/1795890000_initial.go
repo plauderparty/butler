@@ -9,7 +9,6 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	m "ganigeorgiev.com/pocketbase/pocketbase/migrations"
 
-	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/pb"
 )
 
@@ -29,22 +28,6 @@ func upInitial(app core.App) error {
 		integer(pb.FieldDirectoryMaxEntries),
 	)
 	if err := createCollection(app, settings); err != nil {
-		return err
-	}
-	def := config.Defaults()
-	rec, err := app.FindRecordById(pb.CollectionSettings, pb.SettingsRecordID)
-	if err != nil {
-		rec = core.NewRecord(settings)
-		rec.Id = pb.SettingsRecordID
-	}
-	rec.Set(pb.FieldJoinRate, def.Matrix.JoinRatePerSecond)
-	rec.Set(pb.FieldSpaceMaxDepth, def.Matrix.SpaceMaxDepth)
-	rec.Set(pb.FieldRetentionInboxDays, def.Retention.InboxDays)
-	rec.Set(pb.FieldDirectoryEnabled, def.Directory.Enabled)
-	rec.Set(pb.FieldDirectoryRefresh, def.Directory.RefreshSeconds)
-	rec.Set(pb.FieldDirectoryStale, def.Directory.StaleSeconds)
-	rec.Set(pb.FieldDirectoryMaxEntries, def.Directory.MaxEntries)
-	if err := app.Save(rec); err != nil {
 		return err
 	}
 

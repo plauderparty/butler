@@ -38,11 +38,10 @@ func New() *Feature { return &Feature{} }
 
 func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
-		Key:            Key,
-		Name:           "Bot space follow",
-		Description:    "Automatically join Butler to new channels and sub-Spaces, and leave removed or deleted managed rooms.",
-		Role:           access.Owner,
-		DefaultEnabled: false,
+		Key:         Key,
+		Name:        "Bot space follow",
+		Description: "Automatically join Butler to new channels and sub-Spaces, and leave removed or deleted managed rooms.",
+		Role:        access.Owner,
 	}
 }
 
@@ -52,7 +51,7 @@ func (f *Feature) Register(host *feature.Host) error {
 	f.log = host.Bot().Log().With().Str("component", "feature.bot_follow").Logger()
 	host.Subscribe(events.Subscription{
 		Name:    Key,
-		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade, events.KindBotKicked},
+		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade},
 		Handler: func(context.Context, events.Event) error { f.Wake(); return nil },
 	})
 	host.OnStart(f.run)
@@ -213,16 +212,16 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			ref := parent.SpaceChildren[childID]
 			via := append([]string(nil), ref.Via...)
 			if len(via) == 0 {
-				via = []string{serverName(childID)}
+				via = []string{matrix.ServerName(childID)}
 			}
 			child, known := f.host.Bot().RoomInfo(childID)
 			reciprocal := known && hasParent(child, cur.id)
 			rec, hadRecord := records[childID]
 			if known && child.Membership == event.MembershipJoin {
-				if child.Kind() == "space" && !reciprocal {
+				if child.Kind() == pb.RoomTypeSpace && !reciprocal {
 					complete = false
 				}
-				if !reciprocal && (child.Kind() == "space" || (child.JoinRule != event.JoinRulePublic && child.JoinRule != event.JoinRuleRestricted)) {
+				if !reciprocal && (child.Kind() == pb.RoomTypeSpace || (child.JoinRule != event.JoinRulePublic && child.JoinRule != event.JoinRuleRestricted)) {
 					// Privileged management of non-public rooms and sub-Spaces
 					// requires a reciprocal link so a Space cannot claim an
 					// unrelated room.
@@ -233,10 +232,10 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 					}
 					continue
 				}
-				claimed := rec.claimed || child.JoinSource == "feature:bot-follow"
+				claimed := rec.claimed || child.JoinSource == matrix.JoinSourceFeatureBotFollow
 				_ = hadRecord
-				f.upsertRecord(spaceID, childID, child.Kind() == "space", via, pb.FollowClaimed, claimed)
-				if child.Kind() == "space" {
+				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowClaimed, claimed)
+				if child.Kind() == pb.RoomTypeSpace {
 					queue = append(queue, item{id: childID, depth: cur.depth + 1})
 				}
 				continue
@@ -250,24 +249,24 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 				}
 				continue
 			}
-			if child.Kind() == "space" && !reciprocal {
+			if child.Kind() == pb.RoomTypeSpace && !reciprocal {
 				complete = false
 			}
-			if joinableRule(child.JoinRule) && (child.Kind() == "room" || reciprocal) {
-				f.upsertRecord(spaceID, childID, child.Kind() == "space", via, pb.FollowNeedsInvite, rec.claimed)
-				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: via, Reason: "bot space follow", Source: "feature:bot-follow"})
+			if joinableRule(child.JoinRule) && (child.Kind() == pb.RoomTypeRoom || reciprocal) {
+				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowNeedsInvite, rec.claimed)
+				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: via, Reason: "bot space follow", Source: matrix.JoinSourceFeatureBotFollow})
 			} else if forcedAvailable && reciprocal && f.forcedJoinBot(ctx, childID) {
 				if refreshed, ok := f.host.Bot().RoomInfo(childID); ok && refreshed.Membership == event.MembershipJoin {
-					f.upsertRecord(spaceID, childID, refreshed.Kind() == "space", via, pb.FollowClaimed, true)
-					if refreshed.Kind() == "space" {
+					f.upsertRecord(spaceID, childID, refreshed.Kind() == pb.RoomTypeSpace, via, pb.FollowClaimed, true)
+					if refreshed.Kind() == pb.RoomTypeSpace {
 						queue = append(queue, item{id: childID, depth: cur.depth + 1})
 					}
 				}
 			} else {
-				if child.Kind() == "space" {
+				if child.Kind() == pb.RoomTypeSpace {
 					complete = false
 				}
-				f.upsertRecord(spaceID, childID, child.Kind() == "space", via, pb.FollowNeedsInvite, rec.claimed)
+				f.upsertRecord(spaceID, childID, child.Kind() == pb.RoomTypeSpace, via, pb.FollowNeedsInvite, rec.claimed)
 			}
 		}
 	}
@@ -299,13 +298,13 @@ func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) bool {
 		f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("forced bot join failed")
 		return false
 	}
-	f.host.Bot().RefreshRoomState(ctx, roomID, "feature:bot-follow")
+	f.host.Bot().RefreshRoomState(ctx, roomID, matrix.JoinSourceFeatureBotFollow)
 	return true
 }
 
 func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID) {
 	info, ok := f.host.Bot().RoomInfo(roomID)
-	if ok && info.Membership == event.MembershipJoin && !info.OwnerKicked && info.JoinSource == "feature:bot-follow" {
+	if ok && info.Membership == event.MembershipJoin && !info.OwnerKicked && info.JoinSource == matrix.JoinSourceFeatureBotFollow {
 		if !f.referencedByAnotherSpace(spaceID, roomID) {
 			if err := f.host.Bot().LeaveRoom(ctx, roomID, "managed channel removed from Space"); err != nil {
 				f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to leave managed room")
@@ -414,14 +413,4 @@ func hasParent(info matrix.RoomInfo, parentID id.RoomID) bool {
 
 func joinableRule(rule event.JoinRule) bool {
 	return rule == event.JoinRulePublic || rule == event.JoinRuleRestricted
-}
-
-func serverName(roomID id.RoomID) string {
-	s := string(roomID)
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return s[i+1:]
-		}
-	}
-	return ""
 }

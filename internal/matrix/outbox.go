@@ -222,16 +222,6 @@ func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
 	}
 }
 
-// PendingCount reports how many messages are queued or retrying.
-func (o *Outbox) PendingCount() int64 {
-	n, err := o.bot.app.CountRecords(pb.CollectionOutbox,
-		dbx.NewExp("status = {:s} OR status = {:f}", dbx.Params{"s": pb.OutboxPending, "f": pb.OutboxFailed}))
-	if err != nil {
-		return 0
-	}
-	return n
-}
-
 func isPermanentSendError(err error) bool {
 	if errors.Is(err, mautrix.MForbidden) {
 		return true

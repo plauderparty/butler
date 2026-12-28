@@ -129,8 +129,6 @@ func Child(t *testing.T, bot *matrix.Bot, parent, child id.RoomID, reciprocal bo
 	}
 }
 
-var _ *matrix.Bot
-
 // AttachFakeClient installs a Matrix client pointed at a fake homeserver.
 func AttachFakeClient(t *testing.T, bot *matrix.Bot, homeserverURL string) {
 	t.Helper()
@@ -236,12 +234,9 @@ func roomFromPath(path, marker string) id.RoomID {
 
 func roomBeforeLast(path string) id.RoomID {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) >= 2 && parts[len(parts)-2] == "rooms" {
-		return id.RoomID(parts[len(parts)-1])
+	if len(parts) < 2 {
+		return ""
 	}
-	// /rooms/{id}/leave -> parts[len-2] is the room ID.
-	if len(parts) >= 2 {
-		return id.RoomID(parts[len(parts)-2])
-	}
-	return ""
+	// /rooms/{room}/leave or /rooms/{room}/invite.
+	return id.RoomID(parts[len(parts)-2])
 }

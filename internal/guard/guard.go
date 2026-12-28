@@ -20,6 +20,7 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -106,7 +107,7 @@ func (s *Service) processInvite(ctx context.Context, evt events.Event) {
 	s.log.Info().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("verifying invite authority by temporary join")
 	s.bot.QuarantineRoom(roomID, "invite authority verification")
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	err := s.bot.JoinRoomNow(joinCtx, roomID, nil, "invite authority verification", "verify")
+	err := s.bot.JoinRoomNow(joinCtx, roomID, nil, "invite authority verification", matrix.JoinSourceVerification)
 	cancel()
 	if err != nil {
 		s.bot.ReleaseQuarantine(roomID)
@@ -122,7 +123,7 @@ func (s *Service) processInvite(ctx context.Context, evt events.Event) {
 	if role.AtLeast(access.Owner) {
 		s.bot.ReleaseQuarantine(roomID)
 		s.bot.UpdateRoomMeta(roomID, func(info *matrix.RoomInfo) {
-			info.JoinSource = "invite:owner"
+			info.JoinSource = matrix.JoinSourceOwnerInvite
 			info.OwnerKicked = false
 		})
 		s.log.Info().Str("room_id", string(roomID)).Str("inviter", string(inviter)).Msg("invite accepted: inviter is target owner")
@@ -151,7 +152,7 @@ func (s *Service) handleDMInvite(ctx context.Context, evt events.Event) {
 	}
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if err := s.bot.JoinRoomNow(joinCtx, roomID, nil, "direct chat", "invite:dm"); err != nil {
+	if err := s.bot.JoinRoomNow(joinCtx, roomID, nil, "direct chat", matrix.JoinSourceDMInvite); err != nil {
 		s.log.Info().Err(err).Str("room_id", string(roomID)).Msg("direct-chat invite join failed")
 	}
 }
@@ -176,7 +177,7 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 		return
 	}
 	target := spaces.Target{Kind: spaces.KindRoom, ID: roomID}
-	if info.Kind() == "space" {
+	if info.Kind() == pb.RoomTypeSpace {
 		target.Kind = spaces.KindSpace
 	}
 	role := s.spaces.Role(target, evt.Actor)
@@ -201,7 +202,7 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if err := s.bot.JoinRoomNow(ctx, roomID, nil, "rejoining after unauthorised kick", "rejoin"); err != nil {
+		if err := s.bot.JoinRoomNow(ctx, roomID, nil, "rejoining after unauthorised kick", matrix.JoinSourceRejoin); err != nil {
 			s.log.Info().Err(err).Str("room_id", string(roomID)).Msg("rejoin after non-owner kick failed")
 		}
 	}()

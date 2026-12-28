@@ -24,7 +24,6 @@ const (
 	KindInvite      Kind = "room.invite"
 	KindSpaceChild  Kind = "space.child"
 	KindRoomUpgrade Kind = "room.upgrade"
-	KindBotKicked   Kind = "bot.kicked"
 )
 
 type Event struct {

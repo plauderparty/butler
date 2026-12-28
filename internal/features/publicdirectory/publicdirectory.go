@@ -36,17 +36,15 @@ func New(site *publicsite.Service) *Feature { return &Feature{site: site} }
 
 func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
-		Key:            Key,
-		Name:           "Public Space directory",
-		Description:    "Publish explicitly enabled Spaces and their public channels with member and call activity.",
-		Role:           access.Owner,
-		DefaultEnabled: false,
+		Key:         Key,
+		Name:        "Public Space directory",
+		Description: "Publish explicitly enabled Spaces and their public channels with member and call activity.",
+		Role:        access.Owner,
 	}
 }
 
 func (f *Feature) Register(host *feature.Host) error {
 	f.host = host
-	host.OnStart(func(ctx context.Context) { <-ctx.Done() })
 	if err := host.Command(feature.CommandSpec{
 		Name: "enable", Usage: "!butler directory enable [--space <id|alias>]", Summary: "Publish a Space; its public channels are listed automatically",
 		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdEnable,
@@ -155,13 +153,12 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		if !ok || info.Membership != event.MembershipJoin || info.Kind() != "space" || info.OwnerKicked {
 			continue
 		}
-		entry := entryFromInfo(info)
+		entry := f.entryFromInfo(info)
 		entry.Listed = true
 		entry.Public = true
 		f.buildChildren(ctx, st.TargetID, entry, seen, 0)
 		snap.Spaces = append(snap.Spaces, entry)
 	}
-	publicsite.SortAndIndex(snap)
 	return snap, nil
 }
 
@@ -207,7 +204,7 @@ func (f *Feature) appendVerifiedChildren(ctx context.Context, parentID id.RoomID
 			continue
 		}
 		globalSeen[node.RoomID] = true
-		entry := entryFromInfo(node.Info)
+		entry := f.entryFromInfo(node.Info)
 		entry.Listed = true
 		entry.Public = node.Info.JoinRule == event.JoinRulePublic
 		entry.Manual = manual
@@ -277,7 +274,7 @@ func (f *Feature) roomListed(roomID id.RoomID, joinRule event.JoinRule) (listed,
 	return joinRule == event.JoinRulePublic, false
 }
 
-func entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
+func (f *Feature) entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
 	name := info.Name
 	if name == "" {
 		name = string(info.Alias)
@@ -288,17 +285,6 @@ func entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
 	return &publicsite.Entry{
 		RoomID: info.RoomID, Alias: info.Alias, Name: name, Topic: info.Topic,
 		Kind: info.Kind(), JoinRule: string(info.JoinRule), MemberCount: info.MemberCount,
-		CallCount: fActiveCalls(info),
+		CallCount: f.host.Bot().ActiveCallCount(info.RoomID, time.Now()),
 	}
-}
-
-func fActiveCalls(info matrix.RoomInfo) int {
-	now := time.Now()
-	n := 0
-	for _, member := range info.CallMembers {
-		if member.ExpiresAt.After(now) {
-			n++
-		}
-	}
-	return n
 }

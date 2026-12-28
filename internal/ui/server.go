@@ -23,6 +23,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
 
@@ -58,8 +59,7 @@ type Server struct {
 }
 
 func NewServer(bot *matrix.Bot, site *publicsite.Service, version string, log zerolog.Logger) (*Server, error) {
-	funcs := template.FuncMap{"initial": initial}
-	tmpl, err := template.New("base").Funcs(funcs).ParseFS(embedded, "templates/*.html")
+	tmpl, err := template.New("base").ParseFS(embedded, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse public templates: %w", err)
 	}
@@ -165,7 +165,7 @@ func (s *Server) handleCommunity(re *core.RequestEvent) error {
 
 func (s *Server) handleRoom(re *core.RequestEvent) error {
 	room, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
-	if !ok || room.Kind == "space" {
+	if !ok || room.Kind == pb.RoomTypeSpace {
 		return s.writeNotFound(re, "This channel is not published or no longer listed.")
 	}
 	data := s.pageBase()
@@ -340,14 +340,6 @@ func (s *Server) render(data pageData, contentName string) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
-}
-
-func initial(value string) string {
-	runes := []rune(strings.TrimSpace(value))
-	if len(runes) == 0 {
-		return "?"
-	}
-	return strings.ToUpper(string(runes[0]))
 }
 
 func humanDuration(d time.Duration) string {

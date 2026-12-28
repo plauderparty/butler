@@ -4,11 +4,6 @@ package guard
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,63 +17,11 @@ import (
 	"github.com/plauderparty/butler/internal/testsupport"
 )
 
-type fakeHS struct {
-	mu     sync.Mutex
-	joins  map[id.RoomID]int
-	leaves map[id.RoomID]int
-	server *httptest.Server
-}
-
-func newFakeHS(t *testing.T) *fakeHS {
-	f := &fakeHS{joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}}
-	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		path := r.URL.Path
-		switch {
-		case strings.Contains(path, "/join/"):
-			room := id.RoomID(strings.TrimPrefix(path[strings.Index(path, "/join/")+6:], ""))
-			f.mu.Lock()
-			f.joins[room]++
-			f.mu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room})
-		case strings.HasSuffix(path, "/leave"):
-			parts := strings.Split(path, "/")
-			room := id.RoomID("")
-			for i, p := range parts {
-				if p == "rooms" && i+1 < len(parts) {
-					room = id.RoomID(parts[i+1])
-				}
-			}
-			f.mu.Lock()
-			f.leaves[room]++
-			f.mu.Unlock()
-			_, _ = w.Write([]byte(`{}`))
-		case strings.HasSuffix(path, "/state"):
-			_, _ = w.Write([]byte(`[]`))
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	t.Cleanup(f.server.Close)
-	return f
-}
-
-func (f *fakeHS) joinCount(room id.RoomID) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.joins[room]
-}
-func (f *fakeHS) leaveCount(room id.RoomID) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.leaves[room]
-}
-
-func newGuardFixture(t *testing.T) (*Service, *testsupport.Fixture, *fakeHS) {
+func newGuardFixture(t *testing.T) (*Service, *testsupport.Fixture, *testsupport.FakeHomeserver) {
 	t.Helper()
-	hs := newFakeHS(t)
+	hs := testsupport.NewFakeHomeserver(t)
 	fx := testsupport.NewBot(t)
-	testsupport.AttachFakeClient(t, fx.Bot, hs.server.URL)
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
 	bus := events.New(zerolog.Nop(), 16)
 	sp := spaces.New(fx.Bot, zerolog.Nop())
 	g := New(fx.Bot, sp, bus, zerolog.Nop())
@@ -102,7 +45,7 @@ func TestInviteRequiresSpaceOwnerForChannel(t *testing.T) {
 	if fx.Bot.IsQuarantined(channel) {
 		t.Fatal("rejected invite left room quarantined")
 	}
-	if hs.leaveCount(channel) == 0 {
+	if hs.Leaves(channel) == 0 {
 		t.Fatal("non-owner invite was not rejected by leaving")
 	}
 	// Clear cooldown and verify the verified Space owner is accepted.
@@ -133,7 +76,7 @@ func TestOwnerKickHonouredNonOwnerKickRejoins(t *testing.T) {
 	if !info.OwnerKicked {
 		t.Fatal("owner kick was not recorded")
 	}
-	if hs.joinCount(room) != 0 {
+	if hs.Joins(room) != 0 {
 		t.Fatal("owner kick attempted rejoin")
 	}
 
@@ -141,10 +84,10 @@ func TestOwnerKickHonouredNonOwnerKickRejoins(t *testing.T) {
 	fx.Bot.UpdateRoomMeta(room, func(info *matrix.RoomInfo) { info.OwnerKicked = false; info.Membership = event.MembershipLeave })
 	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content})
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && hs.joinCount(room) == 0 {
+	for time.Now().Before(deadline) && hs.Joins(room) == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if hs.joinCount(room) == 0 {
+	if hs.Joins(room) == 0 {
 		t.Fatal("non-owner kick did not trigger rejoin")
 	}
 }
@@ -160,12 +103,10 @@ func TestBannedBotDoesNotRejoin(t *testing.T) {
 	content, _ := json.Marshal(map[string]any{"membership": "ban"})
 	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content})
 	time.Sleep(50 * time.Millisecond)
-	if hs.joinCount(room) != 0 {
+	if hs.Joins(room) != 0 {
 		t.Fatal("banned bot was rejoined")
 	}
 }
-
-var _ atomic.Int32
 
 func TestDirectChatInviteRequiresOperatorOrOwner(t *testing.T) {
 	g, fx, hs := newGuardFixture(t)
@@ -177,14 +118,14 @@ func TestDirectChatInviteRequiresOperatorOrOwner(t *testing.T) {
 	dmStranger := id.RoomID("!dm2:test")
 	content, _ := json.Marshal(map[string]any{"membership": "invite", "is_direct": true})
 	g.processInvite(t.Context(), events.Event{RoomID: dmOwner, Actor: owner, Content: content})
-	if hs.joinCount(dmOwner) != 1 {
+	if hs.Joins(dmOwner) != 1 {
 		t.Fatal("owner-owned Space owner was not admitted to direct chat")
 	}
 	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, Content: content})
-	if hs.joinCount(dmStranger) != 0 {
+	if hs.Joins(dmStranger) != 0 {
 		t.Fatal("stranger direct-chat invite was joined")
 	}
-	if hs.leaveCount(dmStranger) == 0 {
+	if hs.Leaves(dmStranger) == 0 {
 		t.Fatal("stranger direct-chat invite was not rejected")
 	}
 }

@@ -232,7 +232,7 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 			ref := cur.info.SpaceChildren[childID]
 			via := append([]string(nil), ref.Via...)
 			if len(via) == 0 {
-				via = []string{serverName(childID)}
+				via = []string{matrix.ServerName(childID)}
 			}
 			childInfo, known := s.bot.RoomInfo(childID)
 			node := Node{
@@ -316,20 +316,4 @@ func (s *Service) OwnedSpaces(actor id.UserID) []matrix.RoomInfo {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RoomID < out[j].RoomID })
 	return out
-}
-
-func serverName(idLike any) string {
-	s := ""
-	switch v := idLike.(type) {
-	case id.RoomID:
-		s = string(v)
-	case string:
-		s = v
-	}
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return s[i+1:]
-		}
-	}
-	return ""
 }

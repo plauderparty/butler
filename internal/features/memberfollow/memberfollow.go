@@ -20,6 +20,7 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/feature"
+	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -38,11 +39,10 @@ func New() *Feature { return &Feature{} }
 
 func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
-		Key:            Key,
-		Name:           "Space member follow",
-		Description:    "Add Space members to all verified channels and sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
-		Role:           access.Owner,
-		DefaultEnabled: false,
+		Key:         Key,
+		Name:        "Space member follow",
+		Description: "Add Space members to all verified channels and sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
+		Role:        access.Owner,
 	}
 }
 
@@ -289,14 +289,14 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 	}
 	if available && f.localUser(userID) {
 		if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID); err != nil {
-			f.retryJob(ctx, job, "forced", err)
+			f.retryJob(job, "forced", err)
 			return
 		}
 		f.finishJob(job, pb.JobDone, "", "forced")
 		return
 	}
 	if err := f.host.Bot().InviteUser(ctx, roomID, userID, "Space member enrollment"); err != nil {
-		f.retryJob(ctx, job, "invite", err)
+		f.retryJob(job, "invite", err)
 		return
 	}
 	if !available && capErr != nil {
@@ -305,7 +305,7 @@ func (f *Feature) processJob(ctx context.Context, job *coreRecord, available boo
 	f.finishJob(job, pb.JobDone, "", "invite")
 }
 
-func (f *Feature) retryJob(ctx context.Context, job *coreRecord, mode string, err error) {
+func (f *Feature) retryJob(job *coreRecord, mode string, err error) {
 	attempts := job.GetInt(pb.FieldAttempts) + 1
 	job.Set(pb.FieldAttempts, attempts)
 	job.Set(pb.FieldLastError, err.Error())
@@ -327,7 +327,6 @@ func (f *Feature) retryJob(ctx context.Context, job *coreRecord, mode string, er
 	if saveErr := f.host.Bot().App().Save(job); saveErr != nil {
 		f.log.Warn().Err(saveErr).Msg("failed to persist member job retry")
 	}
-	_ = ctx
 }
 
 func isCapabilityError(err error) bool {
@@ -348,18 +347,11 @@ func (f *Feature) finishJob(job *coreRecord, status, reason, mode string) {
 
 func (f *Feature) deferJob(job *coreRecord, delay time.Duration) {
 	job.Set(pb.FieldNextAttemptAt, time.Now().Add(delay).UTC())
-	_ = f.host.Bot().App().Save(job)
+	if err := f.host.Bot().App().Save(job); err != nil {
+		f.log.Warn().Err(err).Msg("failed to defer member follow job")
+	}
 }
 
 func (f *Feature) localUser(userID id.UserID) bool {
-	return domain(userID) != "" && domain(userID) == domain(f.host.Bot().UserID())
-}
-
-func domain(mxid any) string {
-	s := fmt.Sprint(mxid)
-	idx := strings.LastIndex(s, ":")
-	if idx < 0 || idx == len(s)-1 {
-		return ""
-	}
-	return s[idx+1:]
+	return matrix.ServerName(userID) != "" && matrix.ServerName(userID) == matrix.ServerName(f.host.Bot().UserID())
 }

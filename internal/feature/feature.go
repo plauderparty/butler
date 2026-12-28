@@ -8,7 +8,9 @@ package feature
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -25,11 +27,10 @@ import (
 )
 
 type Manifest struct {
-	Key            string
-	Name           string
-	Description    string
-	Role           access.Role
-	DefaultEnabled bool
+	Key         string
+	Name        string
+	Description string
+	Role        access.Role
 }
 
 type Feature interface {
@@ -264,7 +265,10 @@ func (s *Store) Get(featureKey string, targetType spaces.Kind, targetID id.RoomI
 		"feature = {:f} && target_type = {:t} && target_id = {:id}",
 		map[string]any{"f": featureKey, "t": string(targetType), "id": string(targetID)})
 	if err != nil {
-		return Setting{}, false, nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return Setting{}, false, nil
+		}
+		return Setting{}, false, err
 	}
 	return settingFromRecord(rec), true, nil
 }

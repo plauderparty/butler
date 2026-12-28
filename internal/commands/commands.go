@@ -23,6 +23,7 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -64,7 +65,7 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	info, _ := r.bot.RoomInfo(evt.RoomID)
-	isDM := info.IsDirect || info.Kind() == "dm"
+	isDM := info.IsDirect || info.Kind() == pb.RoomTypeDM
 	body = strings.TrimSpace(body)
 
 	if strings.HasPrefix(body, "!butler") && (len(body) == len("!butler") || body[len("!butler")] == ' ' || body[len("!butler")] == '\n' || body[len("!butler")] == '\t') {
@@ -134,7 +135,7 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 			return
 		}
 		target := spaces.Target{Kind: spaces.KindRoom, ID: info.RoomID}
-		if info.Kind() == "space" {
+		if info.Kind() == pb.RoomTypeSpace {
 			target.Kind = spaces.KindSpace
 		}
 		r.execute(ctx, evt, manifest, spec, r.expand(ctx, target), rest)
@@ -176,7 +177,7 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, manifest feature
 	info, _ := r.bot.RoomInfo(evt.RoomID)
 	cctx := &feature.CommandContext{
 		Bot: r.bot, Feature: manifest.Key, Actor: evt.Sender, Role: role,
-		SourceRoom: evt.RoomID, InDM: info.IsDirect || info.Kind() == "dm",
+		SourceRoom: evt.RoomID, InDM: info.IsDirect || info.Kind() == pb.RoomTypeDM,
 		Target: target, Args: args,
 	}
 	resp, err := spec.Handler(ctx, cctx)
@@ -254,7 +255,7 @@ func (r *Router) resolveTarget(ctx context.Context, explicit explicitTarget) (fe
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
 	actual := spaces.KindRoom
-	if info.Kind() == "space" {
+	if info.Kind() == pb.RoomTypeSpace {
 		actual = spaces.KindSpace
 	}
 	if explicit.kind == spaces.KindSpace && actual != spaces.KindSpace {
@@ -326,11 +327,11 @@ func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind) []candidate 
 	out := make([]candidate, 0)
 	for _, roomID := range r.bot.RoomIDs() {
 		info, ok := r.bot.RoomInfo(roomID)
-		if !ok || info.Membership != event.MembershipJoin || info.IsDirect || info.Kind() == "dm" {
+		if !ok || info.Membership != event.MembershipJoin || info.IsDirect || info.Kind() == pb.RoomTypeDM {
 			continue
 		}
 		kind := spaces.KindRoom
-		if info.Kind() == "space" {
+		if info.Kind() == pb.RoomTypeSpace {
 			kind = spaces.KindSpace
 		}
 		if len(allowed) > 0 && !targetAllowed(allowed, kind) {
@@ -379,7 +380,7 @@ func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, pending
 		return feature.Target{}, fmt.Errorf("Butler is not joined to %s", roomID)
 	}
 	kind := spaces.KindRoom
-	if info.Kind() == "space" {
+	if info.Kind() == pb.RoomTypeSpace {
 		kind = spaces.KindSpace
 	}
 	return r.expand(ctx, spaces.Target{Kind: kind, ID: roomID}), nil

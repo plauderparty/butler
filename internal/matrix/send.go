@@ -4,7 +4,6 @@ package matrix
 
 import (
 	"context"
-	"html"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -69,16 +68,3 @@ func (b *Bot) Reply(ctx context.Context, evt *event.Event, text string, opts ...
 	o.ReplyTo = evt.ID
 	return b.SendText(ctx, evt.RoomID, text, o)
 }
-
-// SendHTML escapes the plain text and sends it as an HTML formatted message.
-func (b *Bot) SendHTML(ctx context.Context, roomID id.RoomID, text, htmlBody string, opts ...SendOptions) (string, error) {
-	o := SendOptions{}
-	if len(opts) > 0 {
-		o = opts[0]
-	}
-	o.HTML = htmlBody
-	return b.SendText(ctx, roomID, text, o)
-}
-
-// EscapeHTML is the small set of escaping tools need for formatted bodies.
-func EscapeHTML(s string) string { return html.EscapeString(s) }

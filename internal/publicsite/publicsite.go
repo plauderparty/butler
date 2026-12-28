@@ -9,7 +9,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +53,8 @@ type Snapshot struct {
 	Total     int
 }
 
+// Provider builds an unindexed snapshot. Service.Refresh is the single place
+// that sorts entries and assigns slugs/lookup indexes before publishing.
 type Provider interface {
 	Build(context.Context) (*Snapshot, error)
 }
@@ -95,7 +96,7 @@ func (s *Service) Subscribe(bus *events.Bus) {
 	}
 	bus.Subscribe(events.Subscription{
 		Name:    "publicsite",
-		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade, events.KindBotKicked},
+		Kinds:   []events.Kind{events.KindState, events.KindMember, events.KindSpaceChild, events.KindRoomUpgrade},
 		Handler: func(context.Context, events.Event) error { s.Trigger(); return nil },
 	})
 }
@@ -340,8 +341,6 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-
-func (e *Entry) String() string { return fmt.Sprintf("%s (%s)", e.Name, e.RoomID) }
 
 func initial(value string) string {
 	runes := []rune(strings.TrimSpace(value))

@@ -80,7 +80,6 @@ type Bot struct {
 	onConnectedMu sync.RWMutex
 	onConnected   []func(context.Context) error
 
-	version     string
 	startedAt   time.Time
 	lastSyncAt  atomic.Int64
 	cryptoReady atomic.Bool
@@ -137,9 +136,6 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 	return b, nil
 }
 
-func (b *Bot) SetVersion(v string) { b.version = v }
-func (b *Bot) Version() string     { return b.version }
-
 func (b *Bot) SetSink(s Sink) { b.sink = s }
 
 // OnConnected registers a framework service hook invoked after a successful
@@ -164,12 +160,6 @@ func (b *Bot) runConnectedHooks(ctx context.Context) {
 	}
 }
 func (b *Bot) SetEventBus(bus *events.Bus) { b.bus = bus }
-
-func (b *Bot) Publish(ctx context.Context, evt events.Event) {
-	if b.bus != nil {
-		b.bus.Publish(ctx, evt)
-	}
-}
 
 func (b *Bot) Client() *mautrix.Client {
 	b.clientMu.RLock()
@@ -244,12 +234,6 @@ func (b *Bot) AuthError() string {
 		return st.LastError
 	}
 	return ""
-}
-
-func (b *Bot) RoomCount() int {
-	b.roomsMu.RLock()
-	defer b.roomsMu.RUnlock()
-	return len(b.rooms)
 }
 
 func (b *Bot) Start(parent context.Context) error {
@@ -553,8 +537,6 @@ func (b *Bot) failedSyncWait(cli *mautrix.Client, resp *mautrix.RespSync, err er
 	}
 	return cli.Syncer.OnFailedSync(resp, err)
 }
-
-func (b *Bot) OutboxPending() int64 { return b.outbox.PendingCount() }
 
 // QuarantineRoom suppresses command dispatch and feature automation for a room
 // while invite authority is being verified.

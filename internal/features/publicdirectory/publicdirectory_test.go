@@ -78,6 +78,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	publicsite.SortAndIndex(snap)
 	if len(snap.Spaces) != 1 {
 		t.Fatalf("spaces = %d", len(snap.Spaces))
 	}
@@ -94,6 +95,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	publicsite.SortAndIndex(snap)
 	if e := child(snap, fx.private); e == nil || !e.Listed || e.Public || !e.Manual {
 		t.Fatalf("manually listed private channel = %+v", e)
 	}
@@ -101,6 +103,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap, _ = fx.f.Build(context.Background())
+	publicsite.SortAndIndex(snap)
 	if e := child(snap, fx.pub); e != nil {
 		t.Fatalf("explicitly hidden public channel still listed: %+v", e)
 	}

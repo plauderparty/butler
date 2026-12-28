@@ -128,12 +128,15 @@ func (a *App) start(pbApp core.App) error {
 		return fmt.Errorf("open butler database: %w", err)
 	}
 	a.mdb = mdb
+	if _, err := pb.EnsureSettings(pbApp, a.cfg); err != nil {
+		_ = mdb.Close()
+		return fmt.Errorf("initialize settings: %w", err)
+	}
 	bot, err := matrix.New(a.cfg, pbApp, mdb, a.log)
 	if err != nil {
 		_ = mdb.Close()
 		return fmt.Errorf("create matrix bot: %w", err)
 	}
-	bot.SetVersion(a.version)
 	a.bot = bot
 	profileSvc := profile.New(bot)
 	avatarSvc := avatar.New(bot, a.log)

@@ -121,6 +121,7 @@ func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, r
 	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
 		info.Membership = event.MembershipJoin
 		info.OwnerKicked = false
+		info.BlockedReason = ""
 		if source != "" {
 			info.JoinSource = source
 		}

@@ -5,6 +5,7 @@ package matrix
 import (
 	"time"
 
+	"github.com/plauderparty/butler/internal/pb"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
@@ -30,6 +31,38 @@ type CallMember struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	DeviceID  string    `json:"device_id,omitempty"`
 	CallID    string    `json:"call_id,omitempty"`
+}
+
+// JoinSource records why Butler is joined to a room. It is persisted with the
+// room mirror and used to distinguish feature-managed memberships from invites.
+const (
+	JoinSourceOwnerInvite      = "invite:owner"
+	JoinSourceDMInvite         = "invite:dm"
+	JoinSourceVerification     = "verify"
+	JoinSourceRejoin           = "rejoin"
+	JoinSourceFeatureBotFollow = "feature:bot-follow"
+)
+
+// ServerName extracts the homeserver domain from a Matrix identifier. It is
+// shared by authority, join and feature code.
+func ServerName(idLike any) string {
+	s := ""
+	switch v := idLike.(type) {
+	case id.RoomID:
+		s = string(v)
+	case id.UserID:
+		s = string(v)
+	case id.RoomAlias:
+		s = string(v)
+	case string:
+		s = v
+	}
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == ':' {
+			return s[i+1:]
+		}
+	}
+	return ""
 }
 
 // RoomInfo is the in-memory mirror of room state.
@@ -74,7 +107,7 @@ func (r *RoomInfo) ActorPowerLevel(userID id.UserID) int {
 
 func (r *RoomInfo) Kind() string {
 	if r == nil || r.Type == "" {
-		return "room"
+		return pb.RoomTypeRoom
 	}
 	return r.Type
 }

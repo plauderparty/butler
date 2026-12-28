@@ -70,7 +70,7 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	s.JoinRate = rec.GetFloat(FieldJoinRate)
 	s.SpaceMaxDepth = rec.GetInt(FieldSpaceMaxDepth)
 	s.RetentionInboxDays = rec.GetInt(FieldRetentionInboxDays)
-	s.DirectoryEnabled = rec.GetBool(FieldDirectoryEnabled) || (cfg != nil && cfg.Directory.Enabled)
+	s.DirectoryEnabled = rec.GetBool(FieldDirectoryEnabled)
 	s.DirectoryRefreshSeconds = rec.GetInt(FieldDirectoryRefresh)
 	s.DirectoryStaleSeconds = rec.GetInt(FieldDirectoryStale)
 	s.DirectoryMaxEntries = rec.GetInt(FieldDirectoryMaxEntries)
@@ -183,12 +183,6 @@ func DeleteState(app core.App, key string) error {
 	}
 	return nil
 }
-
-func TouchState(app core.App, key string) error {
-	return SetState(app, key, time.Now().UTC().Format(time.RFC3339Nano))
-}
-
-func SetJSON(rec *core.Record, field string, value any) { rec.Set(field, value) }
 
 func Now() types.DateTime { return types.NowDateTime() }
 
