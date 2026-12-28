@@ -1,5 +1,5 @@
 {{define "base"}}<!doctype html>
-<html lang="en">
+<html lang="{{ .Language }}">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, shrink-to-fit=no" />
@@ -10,23 +10,32 @@
     <link rel="icon" type="image/x-icon" href="/assets/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
     <link rel="manifest" href="/assets/site.webmanifest" />
-    <link rel="stylesheet" href="/assets/css/site.css?v={{ .Status.Version }}" />
+    <link rel="stylesheet" href="/assets/css/site.css?v={{ .Version }}" />
   </head>
   <body>
     <div class="flex min-h-screen flex-col">
       <nav class="z-50 border-b border-border/70 bg-background/90">
         <div class="container mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-4 md:px-6 lg:px-8">
-          <a class="flex shrink-0 items-center gap-2" href="/">
-            <img src="/assets/images/logo.webp" class="h-9 w-auto" width="36" height="36" alt="Butler" />
+          <a class="flex shrink-0 items-center gap-2" href="{{ URL "/" }}" aria-label="{{ T "nav.siteHome" }}">
+            <img src="/assets/images/logo.webp" class="h-9 w-auto" width="36" height="36" alt="" />
             <span class="text-primary text-lg font-semibold uppercase sm:text-xl">Butler</span>
           </a>
           <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-            <a class="text-primary hover:underline" href="/">Status</a>
-            <a class="text-primary hover:underline" href="/#communities">Communities</a>
-            <span class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body">
-              <span class="status-dot {{ if .Status.Online }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
-              {{ if .Status.Online }}Online{{ else }}Degraded{{ end }}
-            </span>
+            <a class="text-primary hover:underline" href="{{ URL "/" }}">{{ T "nav.overview" }}</a>
+            <a class="text-primary hover:underline" href="{{ URL "/#communities" }}">{{ T "nav.communities" }}</a>
+            <nav class="flex items-center gap-2" aria-label="{{ T "nav.language" }}">
+              {{ range .Languages }}
+                {{ if .Active }}
+                  <span class="text-primary font-semibold" lang="{{ .Code }}" aria-current="true">{{ .Label }}</span>
+                {{ else }}
+                  <a class="text-body hover:text-primary" href="{{ .URL }}" lang="{{ .Code }}" hreflang="{{ .Code }}">{{ .Label }}</a>
+                {{ end }}
+              {{ end }}
+            </nav>
+            <a class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body transition-colors hover:border-primary" href="{{ URL "/status" }}">
+              <span class="status-dot {{ if .Status.Operational }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
+              {{ if .Status.Operational }}{{ T "status.operational" }}{{ else }}{{ T "status.degraded" }}{{ end }}
+            </a>
           </div>
         </div>
       </nav>
@@ -35,22 +44,35 @@
         <div class="container mx-auto grid grid-cols-1 gap-8 px-4 md:grid-cols-3 md:px-6 lg:px-8">
           <div>
             <h2 class="text-primary mb-2 text-lg font-bold uppercase">Butler</h2>
-            <p class="text-sm text-body">A public window into this Matrix community. Messages and private rooms stay in Matrix.</p>
+            <p class="text-sm text-body">{{ T "footer.tagline" }}</p>
           </div>
           <div>
-            <h3 class="mb-2 text-sm font-semibold text-foreground">Public pages</h3>
+            <h3 class="mb-2 text-sm font-semibold text-foreground">{{ T "footer.pages" }}</h3>
             <ul class="space-y-1 text-sm">
-              <li><a class="text-body hover:text-primary" href="/">Status</a></li>
-              <li><a class="text-body hover:text-primary" href="/#communities">Communities</a></li>
+              <li><a class="text-body hover:text-primary" href="{{ URL "/" }}">{{ T "nav.overview" }}</a></li>
+              <li><a class="text-body hover:text-primary" href="{{ URL "/status" }}">{{ T "status.title" }}</a></li>
             </ul>
           </div>
           <div>
-            <h3 class="mb-2 text-sm font-semibold text-foreground">Privacy</h3>
-            <p class="text-sm text-body">Only Spaces explicitly published by their owner and channels approved for listing are shown. Private content is never rendered.</p>
+            <h3 class="mb-2 text-sm font-semibold text-foreground">{{ T "footer.communities" }}</h3>
+            {{ if .Footer.Communities }}
+              <ul class="space-y-1 text-sm">
+                {{ range .Footer.Communities }}
+                  <li><a class="text-body hover:text-primary" href="{{ URL (printf "/c/%s" .Slug) }}">{{ .Name }}</a></li>
+                {{ end }}
+              </ul>
+            {{ else }}
+              <p class="text-sm text-body">{{ T .Footer.EmptyKey }}</p>
+            {{ end }}
           </div>
         </div>
-        <div class="container mx-auto mt-8 border-t border-border px-4 pt-5 text-center text-xs text-muted md:px-6 lg:px-8">
-          Butler {{ .Status.Version }} · <a class="hover:text-primary" href="https://plauder.party" rel="noopener">Plauder.Party</a>
+        <div class="container mx-auto mt-8 flex flex-col items-center justify-between gap-3 border-t border-border px-4 pt-5 text-center text-xs text-muted sm:flex-row sm:text-left md:px-6 lg:px-8">
+          <div>Butler {{ .Version }} · <a class="hover:text-primary" href="https://plauder.party" rel="noopener noreferrer">Plauder.Party</a></div>
+          <div class="flex flex-wrap justify-center gap-x-4 gap-y-1">
+            {{ range .LegalLinks }}
+              <a class="hover:text-primary" href="{{ .URL }}" rel="noopener noreferrer">{{ T .LabelKey }}</a>
+            {{ end }}
+          </div>
         </div>
       </footer>
     </div>

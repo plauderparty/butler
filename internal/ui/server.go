@@ -30,57 +30,93 @@ import (
 //go:embed templates/*.html assets
 var embedded embed.FS
 
-const pageCacheTTL = 10 * time.Second
+const (
+	pageCacheTTL    = 10 * time.Second
+	pageCacheStale  = 30 * time.Second
+	localeEventKey  = "ui.locale"
+	htmlContentType = "text/html; charset=utf-8"
+	robotsTxt       = "User-agent: *\nAllow: /\nDisallow: /_\nDisallow: /api/\n"
+	contentSecurity = "default-src 'self'; img-src 'self' https: data:; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+)
 
 type cachedPage struct {
-	body        []byte
-	etag        string
-	expires     time.Time
-	contentType string
-	status      int
+	body         []byte
+	etag         string
+	expires      time.Time
+	language     string
+	responseCode int
 }
 
-type asset struct {
-	data        []byte
+type assetMeta struct {
 	etag        string
 	contentType string
+}
+
+type pageContext struct {
+	locale           locale
+	snapshot         *publicsite.Snapshot
+	spaces           []*publicsite.Entry
+	directoryState   directoryState
+	directoryEnabled bool
+	path             string
 }
 
 type Server struct {
-	bot     *matrix.Bot
-	site    *publicsite.Service
-	version string
-	log     zerolog.Logger
-	tmpl    *template.Template
-	assets  map[string]asset
+	bot       *matrix.Bot
+	site      *publicsite.Service
+	version   string
+	log       zerolog.Logger
+	templates map[locale]*template.Template
+	assetsFS  fs.FS
+	assets    map[string]assetMeta
 
 	mu    sync.Mutex
 	cache map[string]cachedPage
 }
 
 func NewServer(bot *matrix.Bot, site *publicsite.Service, version string, log zerolog.Logger) (*Server, error) {
-	tmpl, err := template.New("base").ParseFS(embedded, "templates/*.html")
+	templates, err := parseTemplates()
 	if err != nil {
-		return nil, fmt.Errorf("parse public templates: %w", err)
+		return nil, err
 	}
-	assets, err := loadAssets()
+	assetsFS, err := fs.Sub(embedded, "assets")
+	if err != nil {
+		return nil, fmt.Errorf("public assets: %w", err)
+	}
+	assets, err := indexAssets(assetsFS)
 	if err != nil {
 		return nil, err
 	}
 	return &Server{
 		bot: bot, site: site, version: version,
-		log:  log.With().Str("component", "ui").Logger(),
-		tmpl: tmpl, assets: assets, cache: make(map[string]cachedPage),
+		log:       log.With().Str("component", "ui").Logger(),
+		templates: templates, assetsFS: assetsFS, assets: assets,
+		cache: make(map[string]cachedPage),
 	}, nil
 }
 
-func loadAssets() (map[string]asset, error) {
-	fsys, err := fs.Sub(embedded, "assets")
-	if err != nil {
-		return nil, fmt.Errorf("public assets: %w", err)
+func parseTemplates() (map[locale]*template.Template, error) {
+	out := make(map[locale]*template.Template, len(localeDefinitions))
+	for i := range localeDefinitions {
+		loc := localeDefinitions[i].code
+		locz := localizerFor(loc)
+		funcs := template.FuncMap{
+			"T":   locz.T,
+			"P":   locz.P,
+			"URL": func(target string) string { return URL(loc, target) },
+		}
+		tmpl, err := template.New("base").Funcs(funcs).ParseFS(embedded, "templates/*.html")
+		if err != nil {
+			return nil, fmt.Errorf("parse public templates (%s): %w", loc, err)
+		}
+		out[loc] = tmpl
 	}
-	out := make(map[string]asset)
-	err = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, walkErr error) error {
+	return out, nil
+}
+
+func indexAssets(fsys fs.FS) (map[string]assetMeta, error) {
+	out := make(map[string]assetMeta)
+	err := fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.IsDir() {
 			return walkErr
 		}
@@ -99,18 +135,84 @@ func loadAssets() (map[string]asset, error) {
 			contentType = "image/webp"
 		}
 		sum := sha256.Sum256(data)
-		out[name] = asset{data: data, etag: `"` + hex.EncodeToString(sum[:8]) + `"`, contentType: contentType}
+		out[name] = assetMeta{
+			etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
+			contentType: contentType,
+		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, fmt.Errorf("index public assets: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Server) Register(e *core.ServeEvent) {
-	e.Router.GET("/{$}", s.handleHome)
-	e.Router.GET("/c/{slug}", s.handleCommunity)
-	e.Router.GET("/r/{slug}", s.handleRoom)
+	routes := []struct {
+		pattern string
+		handler func(*core.RequestEvent) error
+	}{
+		{pattern: "/{$}", handler: s.handleHome},
+		{pattern: "/status", handler: s.handleStatus},
+		{pattern: "/c/{slug}", handler: s.handleCommunity},
+		{pattern: "/r/{slug}", handler: s.handleRoom},
+	}
+
+	for i := range localeDefinitions {
+		loc := localeDefinitions[i].code
+		prefix := "/" + string(loc)
+		group := e.Router.Group(prefix)
+		group.BindFunc(s.fixedLocaleMiddleware(loc))
+		for _, route := range routes {
+			group.GET(route.pattern, route.handler)
+		}
+		e.Router.GET(prefix, func(re *core.RequestEvent) error {
+			target := prefix + "/"
+			if query := re.Request.URL.RawQuery; query != "" {
+				target += "?" + query
+			}
+			return re.Redirect(http.StatusMovedPermanently, target)
+		})
+	}
+
+	for _, route := range routes {
+		e.Router.GET(route.pattern, route.handler).BindFunc(s.negotiatedLocaleMiddleware)
+	}
+
 	e.Router.GET("/assets/{path...}", s.handleAsset)
 	e.Router.GET("/robots.txt", s.handleRobots)
+}
+
+func (s *Server) negotiatedLocaleMiddleware(re *core.RequestEvent) error {
+	re.Set(localeEventKey, negotiateLocale(re.Request.Header.Get("Accept-Language")))
+	return re.Next()
+}
+
+func (s *Server) fixedLocaleMiddleware(loc locale) func(*core.RequestEvent) error {
+	return func(re *core.RequestEvent) error {
+		re.Set(localeEventKey, loc)
+		return re.Next()
+	}
+}
+
+func requestLocale(re *core.RequestEvent) locale {
+	if value, ok := re.Get(localeEventKey).(locale); ok && localeByCode[value] != nil {
+		return value
+	}
+	return fallbackLocale
+}
+
+func canonicalPagePath(requestPath string) string {
+	for i := range localeDefinitions {
+		prefix := "/" + string(localeDefinitions[i].code)
+		if requestPath == prefix {
+			return "/"
+		}
+		if strings.HasPrefix(requestPath, prefix+"/") {
+			return strings.TrimPrefix(requestPath, prefix)
+		}
+	}
+	return requestPath
 }
 
 func (s *Server) Invalidate() {
@@ -119,163 +221,154 @@ func (s *Server) Invalidate() {
 	s.mu.Unlock()
 }
 
-type pageData struct {
-	Title       string
-	Description string
-	Content     template.HTML
-	Status      Status
-	Spaces      []*publicsite.Entry
-	Space       *publicsite.Entry
-	Room        *publicsite.Entry
-	Parent      *publicsite.Entry
-	Notice      string
-}
-
-type Status struct {
-	Version          string
-	Online           bool
-	Uptime           string
-	SyncAge          string
-	Crypto           bool
-	Communities      int
-	DirectoryEnabled bool
-	DirectoryOK      bool
-	DirectoryUpdated string
+func (s *Server) newPageContext(re *core.RequestEvent) pageContext {
+	loc := requestLocale(re)
+	snap := s.site.Current()
+	enabled := s.bot.Settings().DirectoryEnabled
+	return pageContext{
+		locale:           loc,
+		snapshot:         snap,
+		spaces:           activeSpaces(snap),
+		directoryState:   directoryStateFor(enabled, snap),
+		directoryEnabled: enabled,
+		path:             canonicalPagePath(re.Request.URL.Path),
+	}
 }
 
 func (s *Server) handleHome(re *core.RequestEvent) error {
-	if !s.bot.Settings().DirectoryEnabled {
-		return s.writeNotFound(re, "The public directory is disabled.")
-	}
-	data := s.homeData()
-	return s.writePage(re, "home", data, http.StatusOK, pageCacheTTL)
+	page := s.newPageContext(re)
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
+	data.Title = locz.T("meta.home.title")
+	data.Description = locz.T("meta.home.description")
+	data.Spaces = page.spaces
+	data.EmptyStateKey = homeEmptyKey(page.directoryState)
+	return s.writePage(re, page.locale, "home", data, http.StatusOK, pageCacheTTL)
+}
+
+func (s *Server) handleStatus(re *core.RequestEvent) error {
+	page := s.newPageContext(re)
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
+	data.Title = locz.T("meta.status.title")
+	data.Description = locz.T("meta.status.description")
+	return s.writePage(re, page.locale, "status", data, http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
-	space, ok := publicsite.Lookup(s.site.Current(), re.Request.PathValue("slug"))
+	page := s.newPageContext(re)
+	space, ok := publicsite.Lookup(page.snapshot, re.Request.PathValue("slug"))
 	if !ok || space.Kind != pb.RoomTypeSpace {
-		return s.writeNotFound(re, "This community is not published or no longer listed.")
+		return s.writeNotFound(re, page, "notfound.community")
 	}
-	data := s.pageBase()
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
 	data.Title = space.Name + " · Butler"
 	data.Description = space.Topic
+	if data.Description == "" {
+		data.Description = locz.T("space.topicFallback")
+	}
 	data.Space = space
-	return s.writePage(re, "community", data, http.StatusOK, pageCacheTTL)
+	return s.writePage(re, page.locale, "community", data, http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleRoom(re *core.RequestEvent) error {
-	snap := s.site.Current()
-	room, ok := publicsite.Lookup(snap, re.Request.PathValue("slug"))
+	page := s.newPageContext(re)
+	room, ok := publicsite.Lookup(page.snapshot, re.Request.PathValue("slug"))
 	if !ok || room.Kind == pb.RoomTypeSpace {
-		return s.writeNotFound(re, "This channel is not published or no longer listed.")
+		return s.writeNotFound(re, page, "notfound.channel")
 	}
-	data := s.pageBase()
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
 	data.Title = room.Name + " · Butler"
 	data.Description = room.Topic
+	if data.Description == "" {
+		data.Description = locz.T("room.topicFallback")
+	}
 	data.Room = room
-	if parent, found := publicsite.Lookup(snap, publicsite.Slug(room.ParentID)); found {
+	if parent, found := publicsite.Lookup(page.snapshot, publicsite.Slug(room.ParentID)); found {
 		data.Parent = parent
 	}
-	return s.writePage(re, "room", data, http.StatusOK, pageCacheTTL)
+	return s.writePage(re, page.locale, "room", data, http.StatusOK, pageCacheTTL)
 }
 
 func (s *Server) handleAsset(re *core.RequestEvent) error {
 	name := path.Clean(re.Request.PathValue("path"))
-	if name == "." || strings.HasPrefix(name, "../") || !fs.ValidPath(name) {
+	if name == "." || !fs.ValidPath(name) {
 		http.NotFound(re.Response, re.Request)
 		return nil
 	}
-	file, ok := s.assets[name]
+	meta, ok := s.assets[name]
 	if !ok {
 		http.NotFound(re.Response, re.Request)
 		return nil
 	}
-	re.Response.Header().Set("Content-Type", file.contentType)
-	re.Response.Header().Set("Cache-Control", "public, max-age=86400")
-	re.Response.Header().Set("X-Content-Type-Options", "nosniff")
-	re.Response.Header().Set("ETag", file.etag)
-	if re.Request.Header.Get("If-None-Match") == file.etag {
-		re.Response.WriteHeader(http.StatusNotModified)
-		return nil
-	}
-	re.Response.Header().Set("Content-Length", fmt.Sprint(len(file.data)))
-	if re.Request.Method == http.MethodHead {
-		re.Response.WriteHeader(http.StatusOK)
-		return nil
-	}
-	_, err := re.Response.Write(file.data)
-	return err
+	header := re.Response.Header()
+	header.Set("Content-Type", meta.contentType)
+	header.Set("Cache-Control", "public, max-age=86400")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("ETag", meta.etag)
+	return re.FileFS(s.assetsFS, name)
 }
 
 func (s *Server) handleRobots(re *core.RequestEvent) error {
-	re.Response.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	re.Response.Header().Set("Cache-Control", "public, max-age=3600")
-	_, _ = re.Response.Write([]byte("User-agent: *\nAllow: /\nDisallow: /_\nDisallow: /api/\n"))
-	return nil
+	return re.String(http.StatusOK, robotsTxt)
 }
 
-func (s *Server) homeData() pageData {
-	snap := s.site.Current()
-	data := s.pageBaseWithStatus(s.statusFor(snap))
-	data.Title = "Butler · Public Matrix directory"
-	data.Description = "Public status and published Spaces for a Matrix homeserver."
-	if snap.Available {
-		for _, space := range snap.Spaces {
-			if space.Listed {
-				data.Spaces = append(data.Spaces, space)
-			}
-		}
+func (s *Server) baseData(page pageContext) templateData {
+	def := localeDefinitionFor(page.locale)
+	languages := make([]languageOption, 0, len(localeDefinitions))
+	for i := range localeDefinitions {
+		language := &localeDefinitions[i]
+		languages = append(languages, languageOption{
+			Label:  language.label,
+			Code:   string(language.code),
+			URL:    URL(language.code, page.path),
+			Active: language.code == page.locale,
+		})
 	}
-	return data
+	return templateData{
+		Language:  string(page.locale),
+		Version:   s.version,
+		Status:    s.statusFor(page.snapshot, page.directoryEnabled),
+		Languages: languages,
+		LegalLinks: []legalLink{
+			{LabelKey: "legal.imprint", URL: def.imprintURL},
+			{LabelKey: "legal.privacy", URL: def.privacyURL},
+		},
+		Footer: footerView{
+			Communities: topCommunities(page.spaces, 3),
+			EmptyKey:    footerEmptyKey(page.directoryState),
+		},
+	}
 }
 
-func (s *Server) pageBase() pageData { return s.pageBaseWithStatus(s.status()) }
-
-func (s *Server) pageBaseWithStatus(status Status) pageData {
-	return pageData{Status: status}
+func (s *Server) statusFor(snap *publicsite.Snapshot, directoryEnabled bool) publicStatus {
+	return evaluatePublicStatus(healthInput{
+		Now:                time.Now(),
+		StartedAt:          s.bot.StartedAt(),
+		LastSync:           s.bot.LastSync(),
+		Connected:          s.bot.Connected(),
+		AuthError:          s.bot.AuthError() != "",
+		E2EEEnabled:        s.bot.E2EEEnabled(),
+		EncryptionReady:    s.bot.CryptoReady(),
+		DirectoryEnabled:   directoryEnabled,
+		DirectoryAvailable: snap != nil && snap.Available,
+	})
 }
 
-func (s *Server) status() Status { return s.statusFor(s.site.Current()) }
-
-func (s *Server) statusFor(snap *publicsite.Snapshot) Status {
-	last := s.bot.LastSync()
-	age := time.Duration(0)
-	if !last.IsZero() {
-		age = time.Since(last)
-	}
-	online := s.bot.AuthError() == "" && s.bot.Connected() &&
-		((!last.IsZero() && age < 5*time.Minute) || (last.IsZero() && time.Since(s.bot.StartedAt()) < 2*time.Minute))
-	status := Status{
-		Version: s.version, Online: online,
-		Uptime: humanDuration(time.Since(s.bot.StartedAt())), SyncAge: syncAge(last),
-		Crypto: s.bot.CryptoReady(), DirectoryEnabled: s.bot.Settings().DirectoryEnabled,
-		DirectoryOK: snap.Available,
-	}
-	if snap.Available {
-		for _, space := range snap.Spaces {
-			if space.Listed {
-				status.Communities++
-			}
-		}
-		status.DirectoryUpdated = humanDuration(time.Since(snap.FetchedAt)) + " ago"
-	}
-	return status
+func (s *Server) writeNotFound(re *core.RequestEvent, page pageContext, noticeKey string) error {
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
+	data.Title = locz.T("meta.notfound.title")
+	data.Description = locz.T("meta.notfound.description")
+	data.NoticeKey = noticeKey
+	return s.writePage(re, page.locale, "notfound", data, http.StatusNotFound, 0)
 }
 
-func (s *Server) writeNotFound(re *core.RequestEvent, notice string) error {
-	data := s.pageBase()
-	data.Title = "Not found · Butler"
-	data.Notice = notice
-	return s.writePage(re, "notfound", data, http.StatusNotFound, 0)
-}
-
-func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageData, status int, ttl time.Duration) error {
-	if re.Request.Method != http.MethodGet && re.Request.Method != http.MethodHead {
-		re.Response.Header().Set("Allow", "GET, HEAD")
-		re.Response.WriteHeader(http.StatusMethodNotAllowed)
-		return nil
-	}
-	key := re.Request.URL.Path + "|" + contentName
+func (s *Server) writePage(re *core.RequestEvent, loc locale, contentName string, data templateData, responseCode int, ttl time.Duration) error {
+	key := string(loc) + "|" + re.Request.URL.Path + "|" + contentName
 	if re.Request.URL.RawQuery != "" {
 		ttl = 0
 	}
@@ -283,85 +376,75 @@ func (s *Server) writePage(re *core.RequestEvent, contentName string, data pageD
 		s.mu.Lock()
 		if cached, ok := s.cache[key]; ok && time.Now().Before(cached.expires) {
 			s.mu.Unlock()
-			return s.serveCached(re, cached)
+			return s.servePage(re, cached)
 		}
 		s.mu.Unlock()
 	}
-	body, err := s.render(data, contentName)
+	body, err := s.render(loc, data, contentName)
 	if err != nil {
-		s.log.Error().Err(err).Str("page", contentName).Msg("render public page failed")
-		http.Error(re.Response, "internal server error", http.StatusInternalServerError)
-		return nil
+		s.log.Error().Err(err).Str("page", contentName).Str("language", string(loc)).Msg("render public page failed")
+		return re.String(http.StatusInternalServerError, "internal server error")
 	}
 	sum := sha256.Sum256(body)
-	entry := cachedPage{body: body, etag: `"` + hex.EncodeToString(sum[:8]) + `"`, contentType: "text/html; charset=utf-8", status: status}
-	if ttl > 0 {
+	entry := cachedPage{
+		body:         body,
+		etag:         `"` + hex.EncodeToString(sum[:8]) + `"`,
+		language:     string(loc),
+		responseCode: responseCode,
+	}
+	if ttl > 0 && responseCode == http.StatusOK {
 		entry.expires = time.Now().Add(ttl)
 		s.mu.Lock()
 		s.cache[key] = entry
 		s.mu.Unlock()
 	}
-	return s.serveCached(re, entry)
+	return s.servePage(re, entry)
 }
 
-func (s *Server) serveCached(re *core.RequestEvent, entry cachedPage) error {
-	re.Response.Header().Set("Content-Type", entry.contentType)
-	re.Response.Header().Set("ETag", entry.etag)
-	if entry.status == http.StatusOK && !entry.expires.IsZero() {
-		re.Response.Header().Set("Cache-Control", "public, max-age=10, stale-while-revalidate=30")
+func (s *Server) servePage(re *core.RequestEvent, entry cachedPage) error {
+	header := re.Response.Header()
+	header.Set("Content-Type", htmlContentType)
+	header.Set("Content-Language", entry.language)
+	header.Set("ETag", entry.etag)
+	header.Set("Vary", "Accept-Language")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Referrer-Policy", "no-referrer")
+	header.Set("Content-Security-Policy", contentSecurity)
+	if entry.responseCode == http.StatusOK && !entry.expires.IsZero() {
+		header.Set("Cache-Control", fmt.Sprintf(
+			"public, max-age=%d, stale-while-revalidate=%d",
+			int(pageCacheTTL/time.Second), int(pageCacheStale/time.Second),
+		))
 	} else {
-		re.Response.Header().Set("Cache-Control", "no-store")
+		header.Set("Cache-Control", "no-store")
 	}
-	re.Response.Header().Set("X-Content-Type-Options", "nosniff")
-	re.Response.Header().Set("Referrer-Policy", "no-referrer")
-	re.Response.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'")
-	if re.Request.Header.Get("If-None-Match") == entry.etag {
-		re.Response.WriteHeader(http.StatusNotModified)
+	if entry.responseCode != http.StatusOK {
+		re.Response.WriteHeader(entry.responseCode)
+		if re.Request.Method != http.MethodHead {
+			_, err := re.Response.Write(entry.body)
+			return err
+		}
 		return nil
 	}
-	re.Response.Header().Set("Content-Length", fmt.Sprint(len(entry.body)))
-	re.Response.WriteHeader(entry.status)
-	if re.Request.Method == http.MethodHead {
-		return nil
-	}
-	_, err := re.Response.Write(entry.body)
-	return err
+	http.ServeContent(re.Response, re.Request, "", time.Time{}, bytes.NewReader(entry.body))
+	return nil
 }
 
-func (s *Server) render(data pageData, contentName string) ([]byte, error) {
+func (s *Server) render(loc locale, data templateData, contentName string) ([]byte, error) {
+	tmpl := s.templates[loc]
+	if tmpl == nil {
+		tmpl = s.templates[fallbackLocale]
+	}
 	var content bytes.Buffer
 	if contentName != "" {
-		if err := s.tmpl.ExecuteTemplate(&content, contentName, data); err != nil {
+		if err := tmpl.ExecuteTemplate(&content, contentName, data); err != nil {
 			return nil, err
 		}
 		data.Content = template.HTML(content.String())
 	}
 	var out bytes.Buffer
-	if err := s.tmpl.ExecuteTemplate(&out, "base", data); err != nil {
+	if err := tmpl.ExecuteTemplate(&out, "base", data); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
-}
-
-func humanDuration(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
-	}
-}
-
-func syncAge(last time.Time) string {
-	if last.IsZero() {
-		return "never"
-	}
-	return humanDuration(time.Since(last)) + " ago"
 }

@@ -3,49 +3,47 @@
   <div class="container mx-auto px-4 py-12 md:px-6 lg:px-8">
     <span class="inline-flex items-center gap-2 rounded-full border border-primary-light bg-primary-light px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary">
       <i class="fa-solid fa-server" aria-hidden="true"></i>
-      Public Space directory
+      {{ T "home.eyebrow" }}
     </span>
-    <h1 class="text-fluid-hero mt-5 font-bold text-foreground">Butler</h1>
-    <p class="mt-4 max-w-2xl text-base leading-relaxed text-body">
-      A public, read-only list of Spaces whose owners enabled the directory, with their public channels and activity.
-      Private channels only appear after an explicit listing command, and never expose message content.
-    </p>
-    <div class="mt-7 flex flex-wrap items-center gap-3">
-      <span class="inline-flex items-center gap-2 rounded-lg border border-border bg-white px-4 py-2.5 text-sm text-body">
-        <span class="status-dot {{ if .Status.Online }}status-dot-ok{{ else }}status-dot-warn{{ end }}"></span>
-        {{ if .Status.Online }}Butler is online{{ else }}Butler is degraded{{ end }}
-      </span>
-      <span class="rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-body">{{ .Status.Communities }} published Spaces</span>
-    </div>
+    <h1 class="text-fluid-hero mt-5 font-bold text-foreground">{{ T "home.welcome" }}</h1>
+    <p class="mt-4 max-w-3xl text-base leading-relaxed text-body">{{ T "home.intro" }}</p>
   </div>
 </section>
 <section class="container mx-auto px-4 py-12 md:px-6 lg:px-8" id="communities">
-  <h2 class="text-fluid-section font-bold text-foreground">Communities</h2>
-  {{ if not .Status.DirectoryOK }}
-    <div class="mt-8 rounded-xl border border-accent-amber/40 bg-accent-amber/10 p-5 text-sm text-foreground">
-      The public directory is disabled or temporarily unavailable. Nothing is listed while data cannot be verified.
-    </div>
-  {{ end }}
-  <div class="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-    {{ range .Spaces }}
-      <a class="group flex flex-col rounded-2xl border border-border bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-lg" href="/c/{{ .Slug }}">
-        <div class="flex items-start gap-4">
-          <span class="flex size-14 shrink-0 items-center justify-center rounded-xl bg-primary-light text-xl font-bold text-primary">{{ .Initial }}</span>
-          <div class="min-w-0">
-            <h3 class="truncate text-lg font-semibold text-foreground group-hover:text-primary">{{ .Name }}</h3>
-            <p class="mt-1 line-clamp-2 text-sm text-body">{{ if .Topic }}{{ .Topic }}{{ else }}A published Matrix Space.{{ end }}</p>
-          </div>
-        </div>
-        <div class="mt-5 flex items-center gap-4 text-xs text-muted">
-          <span><i class="fa-solid fa-comments mr-1" aria-hidden="true"></i>{{ .ChannelCount }} channels</span>
-          <span><i class="fa-solid fa-user mr-1" aria-hidden="true"></i>{{ .MemberCount }} members</span>
-          <span><i class="fa-solid fa-phone mr-1" aria-hidden="true"></i>{{ .CallCount }} in call</span>
-        </div>
-      </a>
-    {{ end }}
+  <h2 class="text-fluid-section font-bold text-foreground">{{ T "home.overview" }}</h2>
+  <p class="mt-2 text-body">{{ T "home.overviewIntro" }}</p>
+  <div class="mt-8 overflow-x-auto rounded-2xl border border-border bg-white shadow-sm">
+    <table class="w-full text-left text-sm">
+      <thead class="border-b border-border bg-surface text-xs uppercase tracking-wide text-muted">
+        <tr>
+          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.community" }}</th>
+          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.description" }}</th>
+          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.channels" }}</th>
+          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.members" }}</th>
+          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.inCall" }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{ range .Spaces }}
+          <tr class="border-b border-border/70 last:border-b-0 hover:bg-surface/60">
+            <td class="px-5 py-4">
+              <a class="group inline-flex items-center gap-3" href="{{ URL (printf "/c/%s" .Slug) }}">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-sm font-bold text-primary">{{ .Initial }}</span>
+                <span class="font-semibold text-foreground group-hover:text-primary">{{ .Name }}</span>
+              </a>
+            </td>
+            <td class="max-w-xl px-5 py-4 text-body">{{ if .Topic }}{{ .Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</td>
+            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ChannelCount }}</td>
+            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .MemberCount }}</td>
+            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .CallCount }}</td>
+          </tr>
+        {{ else }}
+          <tr>
+            <td class="px-5 py-8 text-center text-body" colspan="5">{{ T .EmptyStateKey }}</td>
+          </tr>
+        {{ end }}
+      </tbody>
+    </table>
   </div>
-  {{ if and .Status.DirectoryOK (not .Spaces) }}
-    <div class="mt-8 rounded-xl border border-border bg-surface p-6 text-sm text-body">No Space has enabled the public directory yet.</div>
-  {{ end }}
 </section>
 {{end}}

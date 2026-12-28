@@ -173,6 +173,7 @@ func (b *Bot) Client() *mautrix.Client {
 func (b *Bot) Appservice() *appservice.Service     { return b.service }
 func (b *Bot) AppserviceStatus() appservice.Status { return b.service.Status() }
 func (b *Bot) Connected() bool                     { return b.service.Status().Connected }
+func (b *Bot) E2EEEnabled() bool                   { return b.cfg.Matrix.E2EE }
 func (b *Bot) setClient(cli *mautrix.Client) {
 	b.clientMu.Lock()
 	b.cli = cli
