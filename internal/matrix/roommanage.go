@@ -84,8 +84,10 @@ type CreateRoomRequest struct {
 }
 
 // CreateRoom creates a room with atomic initial state and power levels. Butler
-// is the Matrix creator; Owner, when supplied, receives owner power alongside
-// Butler so Butler can manage and clean up the room later.
+// is the Matrix creator and therefore has implicit owner power. The creator is
+// deliberately omitted from the power-level users map (required by current
+// room versions); Owner, when supplied and different from Butler, receives
+// explicit owner power so they can administer the room.
 func (b *Bot) CreateRoom(ctx context.Context, req CreateRoomRequest) (id.RoomID, error) {
 	cli := b.Client()
 	if cli == nil {
@@ -102,10 +104,10 @@ func (b *Bot) CreateRoom(ctx context.Context, req CreateRoomRequest) (id.RoomID,
 	levels := &event.PowerLevelsEventContent{
 		Users: map[id.UserID]int{},
 	}
-	for _, userID := range []id.UserID{b.UserID(), req.Owner} {
-		if userID != "" {
-			levels.Users[userID] = OwnerPowerLevel
-		}
+	// Room version 12+ rejects creator user IDs in m.room.power_levels.users;
+	// the creator already has implicit full power. Never list Butler there.
+	if req.Owner != "" && req.Owner != b.UserID() {
+		levels.Users[req.Owner] = OwnerPowerLevel
 	}
 	fifty := 50
 	levels.UsersDefault = 0

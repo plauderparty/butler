@@ -195,3 +195,24 @@ func TestRefreshRoomMetadataFailureKeepsCachedState(t *testing.T) {
 		t.Fatal("recovered metadata not marked fresh")
 	}
 }
+
+func TestActorPowerLevelTreatsImplicitCreatorsAsOwners(t *testing.T) {
+	creator, additional, other := id.UserID("@creator:test"), id.UserID("@additional:test"), id.UserID("@other:test")
+	info := RoomInfo{
+		Creator:            creator,
+		AdditionalCreators: []id.UserID{additional},
+		PowerLevels:        &event.PowerLevelsEventContent{Users: map[id.UserID]int{other: 50}},
+	}
+	if got := info.ActorPowerLevel(creator); got != OwnerPowerLevel {
+		t.Fatalf("creator power = %d, want %d", got, OwnerPowerLevel)
+	}
+	if got := info.ActorPowerLevel(additional); got != OwnerPowerLevel {
+		t.Fatalf("additional creator power = %d, want %d", got, OwnerPowerLevel)
+	}
+	if got := info.ActorPowerLevel(other); got != 50 {
+		t.Fatalf("explicit user power = %d, want 50", got)
+	}
+	if got := info.ActorPowerLevel("@missing:test"); got != 0 {
+		t.Fatalf("missing user power = %d, want 0", got)
+	}
+}

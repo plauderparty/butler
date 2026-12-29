@@ -110,9 +110,31 @@ type RoomInfo struct {
 	LastEventAt   time.Time
 }
 
+// IsCreator reports whether userID is the room creator or an additional
+// creator recorded by the room's m.room.create event. Current Matrix room
+// versions give these users implicit owner power without listing them in
+// m.room.power_levels.users.
+func (r *RoomInfo) IsCreator(userID id.UserID) bool {
+	if r == nil || userID == "" {
+		return false
+	}
+	if r.Creator == userID {
+		return true
+	}
+	for _, creator := range r.AdditionalCreators {
+		if creator == userID {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *RoomInfo) ActorPowerLevel(userID id.UserID) int {
-	if r == nil || r.PowerLevels == nil {
+	if r == nil || r.PowerLevels == nil || userID == "" {
 		return 0
+	}
+	if r.IsCreator(userID) {
+		return OwnerPowerLevel
 	}
 	return r.PowerLevels.GetUserLevel(userID)
 }

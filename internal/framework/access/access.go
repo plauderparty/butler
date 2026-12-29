@@ -52,7 +52,7 @@ func RoomRole(info matrix.RoomInfo, actor id.UserID) Role {
 	if actor == "" {
 		return Member
 	}
-	if info.Creator == actor || containsUser(info.AdditionalCreators, actor) {
+	if info.IsCreator(actor) {
 		return Owner
 	}
 	level := info.ActorPowerLevel(actor)
@@ -76,17 +76,8 @@ func CanSendEvent(info matrix.RoomInfo, actor id.UserID, typ event.Type) bool {
 	if actor == "" || info.PowerLevels == nil {
 		return false
 	}
-	if info.Creator == actor || containsUser(info.AdditionalCreators, actor) {
+	if info.IsCreator(actor) {
 		return true
 	}
 	return info.ActorPowerLevel(actor) >= info.PowerLevels.GetEventLevel(typ)
-}
-
-func containsUser(list []id.UserID, actor id.UserID) bool {
-	for _, u := range list {
-		if u == actor {
-			return true
-		}
-	}
-	return false
 }

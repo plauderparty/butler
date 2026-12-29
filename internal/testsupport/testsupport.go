@@ -272,6 +272,20 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				PowerOverride   map[string]any   `json:"power_level_content_override"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			// Match current Matrix room versions: the creator has implicit
+			// power and must not appear in m.room.power_levels.users.
+			if req.PowerOverride != nil {
+				if users, _ := req.PowerOverride["users"].(map[string]any); users != nil {
+					if _, exists := users["@butler:test"]; exists {
+						w.WriteHeader(http.StatusBadRequest)
+						_ = json.NewEncoder(w).Encode(map[string]string{
+							"errcode": "M_INVALID_PARAM",
+							"error":   "creator user IDs are not allowed in the `users` field",
+						})
+						return
+					}
+				}
+			}
 			f.mu.Lock()
 			f.createdCounter++
 			room := id.RoomID(fmt.Sprintf("!created-%d:test", f.createdCounter))
