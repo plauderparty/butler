@@ -136,6 +136,53 @@ func (f *Feature) cmdSetup(ctx context.Context, c *framework.CommandContext) (fr
 		f.host.TargetLabel(c.Target), framework.RoomLabel(channelNode.Info), framework.RoomLabel(destNode.Info), cfg.Prefix)}, nil
 }
 
+// resolveConfiguredTargets exposes only Spaces with voice-room configuration
+// as management targets. Destination sub-Spaces are covered by their configured
+// parent and therefore never appear as separate targets for these commands.
+func (f *Feature) resolveConfiguredTargets(_ context.Context, _ framework.TargetQuery) ([]framework.TargetCandidate, error) {
+	settings, err := f.allSpaceSettings()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]framework.TargetCandidate, 0, len(settings))
+	for _, setting := range settings {
+		out = append(out, framework.TargetCandidate{Kind: framework.KindSpace, ID: setting.SpaceID})
+	}
+	return out, nil
+}
+
+// spaceLifecycle is the single interpretation of voice configuration state.
+// Discovery uses it to offer the next useful lifecycle action; handlers
+// continue to validate the concrete configuration before changing anything.
+type spaceLifecycle uint8
+
+const (
+	spaceUnconfigured spaceLifecycle = iota
+	spaceDisabled
+	spaceEnabled
+)
+
+func (s spaceSetting) lifecycle(exists bool) spaceLifecycle {
+	switch {
+	case !exists || len(s.Config.Destinations) == 0:
+		return spaceUnconfigured
+	case s.Enabled:
+		return spaceEnabled
+	default:
+		return spaceDisabled
+	}
+}
+
+func (f *Feature) spaceInLifecycle(want spaceLifecycle) framework.CommandApplicability {
+	return func(ctx context.Context, c *framework.CommandContext) bool {
+		if c == nil || c.Target.Kind != framework.KindSpace {
+			return false
+		}
+		setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
+		return err == nil && setting.lifecycle(exists) == want
+	}
+}
+
 func (f *Feature) preflightEnable(ctx context.Context, c *framework.CommandContext) error {
 	_, err := f.resolveEnableConfig(ctx, c)
 	return err
@@ -194,57 +241,6 @@ func (f *Feature) cmdDisable(ctx context.Context, c *framework.CommandContext) (
 		return framework.Response{}, err
 	}
 	return framework.Response{Text: fmt.Sprintf("Temporary voice rooms disabled for %s. Existing rooms still expire and can be closed.", f.host.TargetLabel(c.Target))}, nil
-}
-
-func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	if !f.allowReply(c.Actor) {
-		return framework.Response{}, nil
-	}
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
-		return framework.Response{}, err
-	}
-	setting, _, err := f.loadSpaceConfig(ctx, c.Target.ID)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	cfg, enabled := setting.Config, setting.Enabled
-	channels := make([]string, 0, len(cfg.RequestChannels))
-	for _, ch := range cfg.RequestChannels {
-		scope := "global"
-		if ch.SubspaceID != "" {
-			scope = "Space " + f.spaceLabel(id.RoomID(ch.SubspaceID))
-		}
-		channels = append(channels, fmt.Sprintf("%s -> %s", f.roomLabel(id.RoomID(ch.RoomID)), scope))
-	}
-	records, err := f.listRecords(ctx)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	active := 0
-	for _, rec := range records {
-		if rec.SpaceID == string(c.Target.ID) && !rec.Closing {
-			active++
-		}
-	}
-	channelText := "none"
-	if len(channels) > 0 {
-		channelText = strings.Join(channels, "; ")
-	}
-	next := "Voice rooms are ready."
-	switch {
-	case len(cfg.Destinations) == 0:
-		if c.InDM {
-			next = "Next: run setup and name the request channel."
-		} else {
-			next = "Next: run setup in a request channel or add a destination Space."
-		}
-	case !enabled:
-		next = "Next: enable voice rooms for this Space."
-	case len(cfg.RequestChannels) == 0:
-		next = "Next: configure a request channel with request-channel-set."
-	}
-	return framework.Response{Text: fmt.Sprintf("Temporary voice rooms for %s\nEnabled: %t\nPrefix: %s\nDestinations: %s\nRequest channels: %s\nActive rooms: %d\n%s",
-		f.host.TargetLabel(c.Target), enabled, cfg.Prefix, f.destinationList(cfg), channelText, active, next)}, nil
 }
 
 func (f *Feature) destinationAddTarget(ctx context.Context, c *framework.CommandContext) (framework.Node, error) {

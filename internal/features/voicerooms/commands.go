@@ -19,6 +19,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 	return []framework.CommandSpec{
 		{
 			Name: "setup", Summary: "Set up voice rooms in this Space, optionally naming a destination Space and request channel, then enable",
+			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceUnconfigured),
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightSetup, ModelParameters: f.modelSetupParameters,
 			Model:      &framework.ModelHint{Name: "voice_setup", Description: "Configure Space voice rooms (not creating your own room); ask for a text channel in direct chats"},
@@ -27,6 +28,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "enable", Summary: "Enable voice rooms in this Space",
+			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceDisabled), ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightEnable,
 			Model:     &framework.ModelHint{Name: "voice_enable", Description: "Enable configured voice rooms in a Space"},
@@ -34,18 +36,14 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "disable", Summary: "Disable new temporary voice rooms (existing rooms still expire)",
+			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceEnabled), ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Model:   &framework.ModelHint{Name: "voice_disable", Description: "Disable new voice rooms in a Space"},
 			Handler: f.cmdDisable,
 		},
 		{
-			Name: "status", Summary: "Show temporary voice-room configuration for this Space",
-			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
-			Model:   &framework.ModelHint{Name: "voice_status", Description: "Show Space voice-room settings"},
-			Handler: f.cmdStatus,
-		},
-		{
 			Name: "destination-add", Summary: "Add a Space that may contain temporary voice rooms",
+			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightDestinationAdd,
 			Model:      &framework.ModelHint{Name: "voice_destination_add", Description: "Add a voice room destination Space"},
@@ -54,6 +52,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "destination-remove", Summary: "Remove a destination Space from temporary voice-room configuration",
+			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightDestinationRemove,
 			Model:      &framework.ModelHint{Name: "voice_destination_remove", Description: "Remove a voice room destination Space"},
@@ -62,6 +61,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "request-channel-set", Summary: "Configure a request channel for this Space; omit subspace for the global channel",
+			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightRequestChannelSet,
 			Model:     &framework.ModelHint{Name: "voice_channel_set", Description: "Set a voice room request channel"},
@@ -73,6 +73,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "request-channel-remove", Summary: "Remove a configured request channel",
+			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightRequestChannelRemove,
 			Model:      &framework.ModelHint{Name: "voice_channel_remove", Description: "Remove a voice room request channel"},
@@ -81,6 +82,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Name: "prefix-set", Summary: "Set the room-name prefix for temporary voice rooms (default voice-)",
+			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightPrefixSet,
 			Model:      &framework.ModelHint{Name: "voice_prefix_set", Description: "Set voice room name prefix"},

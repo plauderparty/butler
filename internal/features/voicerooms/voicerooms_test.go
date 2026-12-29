@@ -1024,3 +1024,67 @@ func TestCreatedRoomTracksStandardMatrixRTCMembershipWithoutManualSlot(t *testin
 		t.Fatalf("active MatrixRTC participant did not keep room alive: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestModelCapabilitiesFollowConfigurationState(t *testing.T) {
+	fx := newFixture(t, 1, false)
+	specs := make(map[string]framework.CommandSpec)
+	for _, spec := range fx.f.commands() {
+		specs[spec.Name] = spec
+	}
+	if _, ok := specs["status"]; ok {
+		t.Fatal("voice status remains a registered command")
+	}
+	ctx := context.Background()
+	target := framework.CommandContext{Target: framework.Target{Kind: framework.KindSpace, ID: fx.root}, Arguments: framework.Arguments{}}
+	state := func(name string) bool {
+		t.Helper()
+		spec, ok := specs[name]
+		if !ok || spec.Applicable == nil {
+			t.Fatalf("command %s has no applicability", name)
+		}
+		return spec.Applicable(ctx, &target)
+	}
+	if !state("setup") || state("enable") || state("disable") {
+		t.Fatalf("unconfigured capabilities = setup:%v enable:%v disable:%v", state("setup"), state("enable"), state("disable"))
+	}
+	for _, name := range []string{"setup", "enable", "disable"} {
+		if !specs[name].DirectOnly {
+			t.Fatalf("management command %s is not direct-chat only", name)
+		}
+	}
+	for _, name := range []string{"create", "invite", "move", "close", "mine"} {
+		if specs[name].DirectOnly {
+			t.Fatalf("member command %s is restricted to direct chats", name)
+		}
+	}
+
+	fx.configure(t, "voice-")
+	if state("setup") || state("enable") || !state("disable") {
+		t.Fatalf("enabled capabilities = setup:%v enable:%v disable:%v", state("setup"), state("enable"), state("disable"))
+	}
+	if _, err := fx.f.cmdDisable(ctx, adminCtx(fx.owner, fx.root, nil)); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if state("setup") || !state("enable") || state("disable") {
+		t.Fatalf("configured disabled capabilities = setup:%v enable:%v disable:%v", state("setup"), state("enable"), state("disable"))
+	}
+	if _, err := fx.f.cmdEnable(ctx, adminCtx(fx.owner, fx.root, nil)); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if state("setup") || state("enable") || !state("disable") {
+		t.Fatalf("re-enabled capabilities = setup:%v enable:%v disable:%v", state("setup"), state("enable"), state("disable"))
+	}
+
+	spec := specs["enable"]
+	resolver := spec.ResolveTargets
+	if resolver == nil {
+		t.Fatal("configured voice commands lack a management scope resolver")
+	}
+	targets, err := resolver(ctx, framework.TargetQuery{})
+	if err != nil {
+		t.Fatalf("resolve targets: %v", err)
+	}
+	if len(targets) != 1 || targets[0].ID != fx.root {
+		t.Fatalf("configured targets = %+v, want only parent Space %s", targets, fx.root)
+	}
+}

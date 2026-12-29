@@ -60,7 +60,8 @@ func (f *Feature) Register(host *framework.Host) error {
 	})
 	host.OnStart(f.run)
 	if err := host.Command(framework.CommandSpec{
-		Name: "enable", Summary: "Enable automatic bot membership following for a Space",
+		Name:       "enable",
+		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable automatic bot membership following for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model:   &framework.ModelHint{Name: "follow_enable", Description: "Enable joining new rooms"},
 		Handler: f.cmdEnable,
@@ -68,7 +69,8 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
-		Name: "disable", Summary: "Stop following future changes (existing rooms stay joined)",
+		Name:       "disable",
+		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop following future changes (existing rooms stay joined)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model:   &framework.ModelHint{Name: "follow_disable", Description: "Stop joining new rooms"},
 		Handler: f.cmdDisable,
@@ -76,7 +78,8 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
-		Name: "status", Summary: "Show follow state and join capability",
+		Name:       "status",
+		DirectOnly: true, HiddenFromChat: true, Summary: "Show follow state and join capability",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
 		Model:   &framework.ModelHint{Name: "follow_status", Description: "Show room-join status"},
 		Handler: f.cmdStatus,

@@ -36,14 +36,16 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	specs := []framework.CommandSpec{
 		{
-			Name: "show", Summary: "Show channel policies for one feature or all features", Default: true,
-			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectReadOnly,
+			Name: "show", Summary: "Show channel policies for one feature or all features", Default: true, HiddenFromChat: true,
+			DirectOnly: true,
+			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectReadOnly,
 			Parameters: []framework.Parameter{{Name: "feature", Summary: "Optional feature key to inspect", Type: framework.ParameterWord}},
 			Handler:    f.cmdShow,
 		},
 		{
 			Name: "allow", Summary: "Allow a feature in this channel, optionally only for comma-separated commands",
-			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
+			DirectOnly: true,
+			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
 			Parameters: []framework.Parameter{
 				{Name: "feature", Summary: "Feature key", Type: framework.ParameterWord, Required: true},
 				{Name: "commands", Summary: "Optional comma-separated command names; omit for all commands", Type: framework.ParameterWord},
@@ -52,13 +54,15 @@ func (f *Feature) Register(host *framework.Host) error {
 		},
 		{
 			Name: "deny", Summary: "Disable a feature in this channel",
-			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
+			DirectOnly: true,
+			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
 			Parameters: []framework.Parameter{{Name: "feature", Summary: "Feature key", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDeny,
 		},
 		{
 			Name: "chat", Summary: "Set whether a feature may be used through natural-language chat in this channel",
-			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
+			DirectOnly: true,
+			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
 			Parameters: []framework.Parameter{
 				{Name: "feature", Summary: "Feature key", Type: framework.ParameterWord, Required: true},
 				{Name: "mode", Summary: "Chat policy override", Type: framework.ParameterEnum, Required: true, Values: []string{framework.PolicyChatInherit, framework.PolicyChatAllow, framework.PolicyChatDeny}},
@@ -67,7 +71,8 @@ func (f *Feature) Register(host *framework.Host) error {
 		},
 		{
 			Name: "reset", Summary: "Remove a channel policy override for a feature",
-			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
+			DirectOnly: true,
+			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
 			Parameters: []framework.Parameter{{Name: "feature", Summary: "Feature key", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdReset,
 		},

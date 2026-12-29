@@ -43,7 +43,8 @@ func (f *Feature) Manifest() framework.Manifest {
 func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	if err := host.Command(framework.CommandSpec{
-		Name: "list", Summary: "List a non-public Space or channel; public entries are listed automatically",
+		Name:       "list",
+		DirectOnly: true, Summary: "List a non-public Space or channel; public entries are listed automatically",
 		Confirm: "list {target} in the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
 		Model:   &framework.ModelHint{Name: "directory_publish", Description: "Publish in public directory"},
@@ -52,7 +53,8 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
-		Name: "unlist", Summary: "Hide a Space or channel even when it is public",
+		Name:       "unlist",
+		DirectOnly: true, Summary: "Hide a Space or channel even when it is public",
 		Confirm: "hide {target} from the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
 		Model:   &framework.ModelHint{Name: "directory_hide", Description: "Hide from public directory"},
@@ -61,7 +63,8 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
-		Name: "status", Summary: "Show whether an entry is automatically, explicitly or not listed",
+		Name:       "status",
+		DirectOnly: true, HiddenFromChat: true, Summary: "Show whether an entry is automatically, explicitly or not listed",
 		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
 		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show public directory status"},
 		Handler: f.cmdStatus,

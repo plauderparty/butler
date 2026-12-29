@@ -18,7 +18,7 @@ Detailed command and behaviour notes for running Butler. Code and tests are auth
 
 Matrix is authoritative: roles and capabilities come from room `m.room.power_levels` for the target scope. Space features require Space authority; directory works per Space or per single room. A verified parent Space governs channels inside it. Channel policies only narrow Matrix permissions, never grant them.
 
-Direct chats are limited to configured operators and verified target owners. Other users act in channels where Butler is present. Each feature declares whether it participates in AI chat; `channel-policy` can disable commands or chat per channel. The model only sees capabilities allowed for the current actor, room and target; all proposals are rechecked by the framework and state changes require sender-bound confirmation, except the explicit additive temporary voice-room creation action which executes directly after preflight.
+Direct chats are limited to configured operators and verified target owners and are also Butler's administration surface. Configuration, cleanup, directory and policy commands work only there, so owners and administrators see the same member capabilities as everyone else in a group. Other users act in channels where Butler is present. Each feature declares whether it participates in AI chat; `channel-policy` can disable commands or chat per channel. The model sees only capabilities that are applicable to the current state for the actor, room and target; all proposals are rechecked by the framework and state changes require sender-bound confirmation, except the explicit additive temporary voice-room creation action which executes directly after preflight.
 
 ## Commands
 
@@ -31,7 +31,7 @@ Direct chats are limited to configured operators and verified target owners. Oth
 !butler directory list|unlist|status [--space <id|alias> | --room <id|alias>]
 !butler channel-policy show|allow|deny|chat|reset <feature> [commands|inherit|allow|deny] [--room <id|alias>]
 !butler voice-rooms setup [space] [room] [--space <id|alias>]
-!butler voice-rooms enable|disable|status [--space <id|alias>]
+!butler voice-rooms enable|disable [--space <id|alias>]
 !butler voice-rooms destination-add|destination-remove <space> [--space <id|alias>]
 !butler voice-rooms request-channel-set <room> [space] [--space <id|alias>]
 !butler voice-rooms request-channel-remove <room> [--space <id|alias>]
@@ -43,7 +43,7 @@ Direct chats are limited to configured operators and verified target owners. Oth
 !butler voice-rooms mine
 ```
 
-Space chats target that Space subtree; channel chats target the channel; direct chats ask for a target. `--space`/`--room` override. Rich-text room/user mentions resolve via their Matrix links. User-list arguments accept space-separated mentions or comma-separated user IDs/localparts.
+Management commands are available only in a direct chat with Butler. Butler uses the sole eligible target automatically and otherwise lists eligible Spaces or rooms; subspaces already managed by their parent are not offered as separate targets. Member commands use the current channel, so no target is needed. `--space`/`--room` remain available as an explicit override in direct chats. Rich-text room/user mentions resolve via their Matrix links. User-list arguments accept space-separated mentions or comma-separated user IDs/localparts.
 
 ## Feature notes
 
@@ -51,7 +51,7 @@ Space chats target that Space subtree; channel chats target the channel; direct 
 - `member-follow` must be enabled for a Space before manual `join` accepts either one user or all eligible members. It only enrolls local users, rejects protected server accounts, never invites remote users, and excludes Butler-managed temporary voice rooms while keeping ordinary channels and permanent call rooms eligible. Explicit leaves/bans are respected.
 - `bot-follow` verifies reciprocal Space links for private channels and never manages protected rooms such as the homeserver admin room.
 - `space-cleanup` fails closed when a stale child or ownership cannot be verified.
-- `voice-rooms` configures a Space context. From a channel, `setup` uses that channel as the request channel; from a direct chat with Butler, name the request channel explicitly when asked (or run `destination-add` plus `request-channel-set`). Space owners configure destination Spaces and one global request channel plus optional per-destination request channels; the configured Space itself can also be its own destination, so a request channel inside that Space creates temporary rooms directly as its children. Members create a temporary room named from their display name and the configured prefix (default `voice-`). Each user can own only one active temporary room globally.
+- `voice-rooms` configures a Space context in a direct chat with Butler. `setup` asks for the request channel explicitly (or use `destination-add` plus `request-channel-set`). In groups, voice commands are limited to member room actions; configuration and enable/disable stay in the direct chat. The assistant only offers setup for an unconfigured Space, enable for a configured disabled Space and disable for an enabled Space. Space owners configure destination Spaces and one global request channel plus optional per-destination request channels; the configured Space itself can also be its own destination, so a request channel inside that Space creates temporary rooms directly as its children. Members create a temporary room named from their display name and the configured prefix (default `voice-`). Each user can own only one active temporary room globally.
   - Public rooms are restricted to the configured Space's members (so `member-follow` can enroll local members); private rooms are invite-only but remain linked in their destination Space.
   - Butler is the Matrix creator with implicit owner power and the requesting member receives explicit owner power, so Butler joins and observes MatrixRTC call presence while the creator can invite manually. Temporary rooms include open standard `m.call` MatrixRTC slots at creation time so joins are visible to Butler and the public directory.
   - Chat destinations are resolved by the framework from configuration: a bound or single destination is used automatically, multiple destinations are exposed only as real configured choices (the assistant asks which one when needed), and temporary room creation executes without a separate chat confirmation after preflight.
@@ -76,7 +76,7 @@ Optional, default off; see [`.env.example`](../.env.example) and [`docker-compos
 
 ## Configuration and deployment
 
-- Config: environment variables in `internal/config/config.go` and [`.env.example`](../.env.example); set `MATRIX_SERVER_NAME` and a stable `MATRIX_CRYPTO_PICKLE_KEY` (never change it after first start). `MATRIX_PROTECTED_USERS` entries must be valid MXIDs. E2EE device IDs are random and stored in `bot_crypto_status`; an existing stored device ID is preserved until the reset row is deleted, and the old fixed `BUTLER` device is removed from the homeserver if still present.
+- Config: environment variables in `internal/config/config.go` and [`.env.example`](../.env.example); set `MATRIX_SERVER_NAME` and a stable `MATRIX_CRYPTO_PICKLE_KEY` (never change it after first start). `MATRIX_PROTECTED_USERS` entries must be valid MXIDs. E2EE device IDs are random and stored in `bot_crypto_status`; an existing stored device ID is preserved until the reset row is deleted.
 - E2EE reset: stop Butler, delete the `bot_crypto_status/cryptostatus001` row, then start Butler. It deletes stale homeserver devices, clears local Olm/Megolm state, generates a new random device ID, uploads fresh keys and signs the new device with the preserved account cross-signing key. Old encrypted history cannot be recovered; restore a backup if it is needed. A full database reset triggers the same device path but also loses the local cross-signing private seeds; if the homeserver already has Butler cross-signing keys, Butler leaves them untouched and logs a warning instead of overwriting them. Butler automatically bootstraps cross-signing keys on first use, handling simple `m.login.dummy`/`m.login.application_service` UIA flows; if the homeserver requires a password or another interactive UIA flow, E2EE still starts but clients may mark the device as unverified.
 - Registration: `make registration`; share the generated YAML, keep its tokens private and preserve tokens on regeneration.
 - Compose examples: [`examples/compose/http`](../examples/compose/http) and [`examples/compose/unix`](../examples/compose/unix). Ansible example: [`deploy/ansible`](../deploy/ansible). Reverse-proxy example: [`deploy/Caddyfile`](../deploy/Caddyfile).

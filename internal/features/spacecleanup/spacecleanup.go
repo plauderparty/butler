@@ -54,22 +54,24 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	f.log = host.Log()
 	if err := host.Command(framework.CommandSpec{
-		Name:    "scan",
-		Summary: "Report stale room references in a Space and its sub-Spaces without changing anything",
-		Targets: []framework.Kind{framework.KindSpace},
-		Effect:  framework.EffectReadOnly,
-		Default: true,
-		Model:   &framework.ModelHint{Name: "cleanup_scan", Description: "Find stale room references"},
-		Handler: f.cmdScan,
+		Name:       "scan",
+		DirectOnly: true,
+		Summary:    "Report stale room references in a Space and its sub-Spaces without changing anything",
+		Targets:    []framework.Kind{framework.KindSpace},
+		Effect:     framework.EffectReadOnly,
+		Default:    true,
+		Model:      &framework.ModelHint{Name: "cleanup_scan", Description: "Find stale room references"},
+		Handler:    f.cmdScan,
 	}); err != nil {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
-		Name:    "prune",
-		Summary: "Remove stale room references found by scan (requires explicit confirm)",
-		Confirm: "remove stale room references from {target}",
-		Targets: []framework.Kind{framework.KindSpace},
-		Effect:  framework.EffectDestructive,
+		Name:       "prune",
+		DirectOnly: true,
+		Summary:    "Remove stale room references found by scan (requires explicit confirm)",
+		Confirm:    "remove stale room references from {target}",
+		Targets:    []framework.Kind{framework.KindSpace},
+		Effect:     framework.EffectDestructive,
 		Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 			if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
 				return errors.New("usage: !butler space-cleanup prune confirm")
