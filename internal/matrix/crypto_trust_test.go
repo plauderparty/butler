@@ -227,6 +227,10 @@ func TestCryptoCrossSigningMissingSeedsDoesNotOverwriteServerKeys(t *testing.T) 
 	if err := store.DeleteSecret(ctx, crossSigningSecretsName); err != nil {
 		t.Fatalf("delete cross-signing seeds: %v", err)
 	}
+	err = newCrossSigningManager(bot, bot.Crypto().Machine()).Ensure(ctx)
+	if !errors.Is(err, errCrossSigningIdentityMissing) {
+		t.Fatalf("cross-signing Ensure error = %v, want missing seeds error", err)
+	}
 	bot.closeCrypto()
 
 	if err := bot.initCrypto(ctx, newDirectCryptoClient(bot)); err != nil {
@@ -244,33 +248,5 @@ func TestCryptoCrossSigningMissingSeedsDoesNotOverwriteServerKeys(t *testing.T) 
 	}
 	if got := hs.crossUploadCount(); got != 1 {
 		t.Fatalf("cross-signing uploads = %d, want 1 (no overwrite)", got)
-	}
-}
-
-func TestCrossSigningManagerReportsMissingIdentity(t *testing.T) {
-	ctx := context.Background()
-	bot, hs := startTrustTestBot(t)
-	if err := bot.initCrypto(ctx, newDirectCryptoClient(bot)); err != nil {
-		t.Fatalf("initial crypto init: %v", err)
-	}
-	mach := bot.Crypto().Machine()
-	cli := bot.Client()
-	if cli == nil {
-		// Direct init does not attach the client to Bot; use the machine client.
-		cli = mach.Client
-	}
-	store, err := bot.openCryptoStore(ctx)
-	if err != nil {
-		t.Fatalf("open crypto store: %v", err)
-	}
-	if err := store.DeleteSecret(ctx, crossSigningSecretsName); err != nil {
-		t.Fatalf("delete cross-signing seeds: %v", err)
-	}
-	err = newCrossSigningManager(bot, cli, store, mach).Ensure(ctx)
-	if !errors.Is(err, errCrossSigningIdentityMissing) {
-		t.Fatalf("cross-signing Ensure error = %v, want missing seeds error", err)
-	}
-	if got := hs.crossUploadCount(); got != 1 {
-		t.Fatalf("cross-signing uploads = %d, want 1", got)
 	}
 }

@@ -74,7 +74,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
 			"crypto initialization changed active device %q to %q", deviceID, cli.DeviceID))
 	}
-	if err := newCrossSigningManager(b, cli, store, helper.Machine()).Ensure(ctx); err != nil {
+	if err := newCrossSigningManager(b, helper.Machine()).Ensure(ctx); err != nil {
 		b.log.Warn().Err(err).Msg("failed to self-sign E2EE device; Matrix clients may mark it as unverified")
 	}
 	helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
