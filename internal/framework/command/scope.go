@@ -34,7 +34,7 @@ type targetChoice struct {
 }
 
 func (r *Router) originForEvent(evt *event.Event, isDM bool) (origin, bool) {
-	if evt == nil || evt.Sender == "" || evt.RoomID == "" {
+	if evt == nil || evt.Sender == "" || evt.RoomID == "" || r.bot.IsProtectedRoom(evt.RoomID) {
 		return origin{}, false
 	}
 	info, ok := r.bot.RoomInfo(evt.RoomID)
@@ -105,7 +105,7 @@ func containsTarget(items []targetChoice, kind spaces.Kind, roomID id.RoomID) bo
 // manageable target. Membership there can grant server-admin rights.
 func (r *Router) selectableRoom(roomID id.RoomID) (framework.RoomInfo, bool) {
 	info, ok := r.bot.RoomInfo(roomID)
-	if !ok || info.Membership != event.MembershipJoin || info.IsDM() || r.spaces.IsHomeserverAdminRoom(roomID) {
+	if !ok || info.Membership != event.MembershipJoin || info.IsDM() || r.bot.IsProtectedRoom(roomID) {
 		return framework.RoomInfo{}, false
 	}
 	return info, true
@@ -135,6 +135,22 @@ func (r *Router) eligibleTarget(o origin, manifest framework.Manifest, spec fram
 func (r *Router) commandTargets(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments) ([]targetChoice, error) {
 	if !o.valid() {
 		return nil, nil
+	}
+	if spec.ContextOnly {
+		info, ok := r.selectableRoom(o.RoomID)
+		if !ok || o.IsDM || !r.targetAllowed(spec, spaces.KindFor(info)) {
+			return nil, nil
+		}
+		if spec.ContextAvailable != nil && !spec.ContextAvailable(ctx, framework.TargetQuery{
+			Actor: o.Actor, SourceRoom: o.RoomID, InDM: o.IsDM, Arguments: args,
+		}) {
+			return nil, nil
+		}
+		choice, ok := r.eligibleTarget(o, manifest, spec, info)
+		if !ok {
+			return nil, nil
+		}
+		return []targetChoice{choice}, nil
 	}
 	var candidates []framework.TargetCandidate
 	if spec.ResolveTargets != nil {
@@ -237,55 +253,32 @@ type targetPlan struct {
 	problem     string
 }
 
-// planTargetWithHint applies an untrusted, user-stated name fragment only to
-// the command's already-authorized target choices. A named target never falls
-// through to the default target: no match fails closed and multiple matches
-// become a bounded framework choice prompt over matching authorized targets.
-func (r *Router) planTargetWithHint(
-	ctx context.Context,
-	o origin,
-	manifest framework.Manifest,
-	spec framework.CommandSpec,
-	surface commandSurface,
-	choices []targetChoice,
-	args framework.Arguments,
-	hint string,
-) targetPlan {
-	if strings.TrimSpace(hint) == "" {
-		return r.planTarget(ctx, o, manifest, spec, surface, args, choices)
-	}
-	if !o.valid() {
-		return targetPlan{problem: "That command is not available."}
-	}
-	hint = normalizeTargetFragment(hint)
-	if hint == "" || len(choices) == 0 {
-		return targetPlan{problem: "I couldn't find a matching Space or room that you can use here."}
-	}
-	matches := make([]targetChoice, 0, len(choices))
-	for _, choice := range choices {
-		if strings.Contains(normalizeTargetFragment(choice.Label), hint) {
-			matches = append(matches, choice)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return targetPlan{problem: "I couldn't find a matching Space or room that you can use here."}
-	case 1:
-		return targetPlan{target: targetForChoice(matches[0]), hasTarget: true}
-	default:
-		return targetPlan{choices: matches, needsChoice: true}
-	}
-}
-
 func normalizeTargetFragment(value string) string {
 	value = strings.TrimSpace(strings.Trim(value, `"'`))
 	value = strings.TrimRight(value, ".!?;:,")
 	return strings.ToLower(strings.Join(strings.Fields(value), " "))
 }
 
+func (r *Router) contextOnlyProblem(o origin, spec framework.CommandSpec) string {
+	if o.IsDM {
+		return "This command only works inside a room or Space."
+	}
+	return "This command is not available here."
+}
+
 func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, args framework.Arguments, choices []targetChoice) targetPlan {
 	if !o.valid() {
 		return targetPlan{problem: "That command is not available."}
+	}
+	if spec.ContextOnly {
+		info, ok := r.selectableRoom(o.RoomID)
+		if !ok || o.IsDM || !r.targetAllowed(spec, spaces.KindFor(info)) {
+			return targetPlan{problem: r.contextOnlyProblem(o, spec)}
+		}
+		if !r.roleAllowed(o.Actor, spaces.KindFor(info), info.RoomID, manifest, spec) {
+			return targetPlan{problem: "That command is not available to you here."}
+		}
+		return targetPlan{target: framework.Target{Kind: spaces.KindFor(info), ID: info.RoomID}, hasTarget: true}
 	}
 	if len(choices) == 0 {
 		return targetPlan{problem: r.missingTargetProblem(ctx, o, manifest, spec, surface, args)}

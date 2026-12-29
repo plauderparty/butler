@@ -233,6 +233,10 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.reply(ctx, evt, "I am not joined to this room, so I cannot determine a target.")
 		return
 	}
+	if explicit != nil && spec.ContextOnly {
+		r.reply(ctx, evt, "This command uses the room where it is sent and does not accept --space or --room.")
+		return
+	}
 	if explicit != nil {
 		target, err := r.resolveRawTarget(ctx, o, &explicit.kind, explicit.raw)
 		if err != nil {

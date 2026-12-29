@@ -65,6 +65,10 @@ type Matrix struct {
 	AppserviceEventMode    string
 
 	DeviceName string
+	// ProtectedUsers are exact MXIDs whose presence makes a room unusable by
+	// every framework feature. The homeserver's @conduit account is always
+	// protected in addition to this list.
+	ProtectedUsers []string
 
 	DisplayName        string
 	AvatarSyncInterval time.Duration
@@ -199,6 +203,7 @@ func Load() (*Config, error) {
 		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
 	}
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
+	cfg.Matrix.ProtectedUsers = envList("MATRIX_PROTECTED_USERS")
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
 	if cfg.Matrix.AvatarSyncInterval, err = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval); err != nil {
 		return nil, err

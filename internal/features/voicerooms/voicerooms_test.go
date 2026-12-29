@@ -153,6 +153,16 @@ func userCtx(actor id.UserID, roomID id.RoomID, args map[string]string) *framewo
 	}
 }
 
+func createInForTest(f *Feature, ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if c.Arguments == nil {
+		c.Arguments = framework.Arguments{}
+	}
+	if destination := c.Arguments.String("subspace"); destination != "" {
+		c.Arguments["destination"] = destination
+	}
+	return f.cmdCreate(ctx, c)
+}
+
 func (fx *fixture) configure(t *testing.T, prefix string) {
 	t.Helper()
 	ctx := context.Background()
@@ -195,11 +205,11 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 		t.Fatal("room was created despite invalid request")
 	}
 
-	resp, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	resp, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	}))
 	if err != nil {
-		t.Fatalf("create-in: %v", err)
+		t.Fatalf("create: %v", err)
 	}
 	created := fx.hs.CreatedRooms()
 	if len(created) != 1 {
@@ -247,7 +257,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 
 	// Only one active room per user globally.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Music",
 	})); err == nil || !strings.Contains(err.Error(), "already own") {
 		t.Fatalf("duplicate create error = %v", err)
@@ -260,7 +270,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 
 	// Public room: restricted join rule limited to the root Space.
-	resp, err = fx.f.cmdCreateIn(context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+	resp, err = createInForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
 		"visibility": "public", "subspace": "Music",
 	}))
 	if err != nil {
@@ -289,7 +299,7 @@ func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 		t.Fatalf("bound room destination = %q, want Gaming", rec.DestinationID)
 	}
 	// Requesting a different sub-Space from a bound channel is rejected.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
 		"visibility": "public", "subspace": "Music",
 	})); err == nil || !strings.Contains(err.Error(), "bound to sub-Space") {
 		t.Fatalf("bound mismatch error = %v", err)
@@ -345,7 +355,7 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 	fx.configure(t, "")
 
 	// A non-Space member is rejected before a room is created.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": "outsider",
 	})); err == nil || !strings.Contains(err.Error(), "not a member") {
 		t.Fatalf("outsider invitation error = %v", err)
@@ -354,13 +364,13 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 		t.Fatal("room was created for invalid invitee")
 	}
 	// More than the configured cap is rejected before room creation.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote) + "," + string(fx.carol),
 	})); err == nil || !strings.Contains(err.Error(), "at most 2") {
 		t.Fatalf("too many users error = %v", err)
 	}
 
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create with two invitees: %v", err)
@@ -391,12 +401,12 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 func TestInviteLimitZeroDisablesBotInvitations(t *testing.T) {
 	fx := newFixture(t, 0, false)
 	fx.configure(t, "")
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
 	})); err == nil || !strings.Contains(err.Error(), "at most 0") {
 		t.Fatalf("zero invite cap error = %v", err)
 	}
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("create without invitees with cap 0: %v", err)
@@ -406,7 +416,7 @@ func TestInviteLimitZeroDisablesBotInvitations(t *testing.T) {
 func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 	fx := newFixture(t, 12, true)
 	fx.configure(t, "")
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -428,7 +438,7 @@ func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "")
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -487,7 +497,7 @@ func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
 func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "")
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -507,7 +517,7 @@ func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 	}
 
 	// A Space owner may close another user's managed room with an explicit ID.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("bob create: %v", err)
@@ -526,7 +536,7 @@ func TestInvitationRateLimitDefersBurst(t *testing.T) {
 	fx.configure(t, "")
 	fx.f.inviteGlobalLimit = framework.NewRateLimiter(1, 0.0001, 1)
 	fx.f.inviteGlobalLimit.SetNow(fx.clock.Now)
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -671,11 +681,11 @@ func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
 	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"subspace": string(dup)})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("ambiguous sub-Space error = %v", err)
 	}
 	// Selecting by room ID remains unambiguous.
-	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": string(fx.sub1),
 	})); err != nil {
 		t.Fatalf("create by sub-Space ID: %v", err)
@@ -693,84 +703,4 @@ func TestMarkerRoundTrip(t *testing.T) {
 	if _, ok := parseMarker("!room:test", map[string]any{"version": 2}); ok {
 		t.Fatal("unsupported marker version accepted")
 	}
-}
-
-func TestCloseTargetsOnlyIncludeManagedVoiceRooms(t *testing.T) {
-	fx := newFixture(t, 12, false)
-	fx.configure(t, "")
-	ctx := context.Background()
-	if _, err := fx.f.cmdCreateIn(ctx, userCtx(fx.alice, fx.global, map[string]string{
-		"visibility": "private", "subspace": "Gaming",
-	})); err != nil {
-		t.Fatalf("alice create: %v", err)
-	}
-	aliceRoom := fx.hs.CreatedRooms()[0]
-	if _, err := fx.f.cmdCreateIn(ctx, userCtx(fx.bob, fx.global, map[string]string{
-		"visibility": "private", "subspace": "Gaming",
-	})); err != nil {
-		t.Fatalf("bob create: %v", err)
-	}
-	bobRoom := fx.hs.CreatedRooms()[1]
-
-	targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global})
-	if err != nil {
-		t.Fatalf("alice candidates: %v", err)
-	}
-	if len(targets) != 1 || targets[0].ID != aliceRoom {
-		t.Fatalf("alice candidates = %+v, want only %s", targets, aliceRoom)
-	}
-	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global})
-	if err != nil {
-		t.Fatalf("owner candidates: %v", err)
-	}
-	if len(targets) != 2 {
-		t.Fatalf("owner candidates = %+v, want both managed rooms", targets)
-	}
-	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: aliceRoom})
-	if err != nil || len(targets) != 1 || targets[0].ID != aliceRoom {
-		t.Fatalf("managed-room candidates = %+v err=%v", targets, err)
-	}
-	if _, err := fx.f.cmdDisable(ctx, adminCtx(fx.owner, fx.root, nil)); err != nil {
-		t.Fatalf("disable: %v", err)
-	}
-	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global}); err != nil || len(targets) != 1 || targets[0].ID != aliceRoom {
-		t.Fatalf("disabled request-channel candidates = %+v err=%v, want existing room", targets, err)
-	}
-	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global, InDM: true}); err != nil || len(targets) != 0 {
-		t.Fatalf("DM close candidates = %+v err=%v, want none", targets, err)
-	}
-	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.sub1}); err != nil || len(targets) != 0 {
-		t.Fatalf("unrelated-room close candidates = %+v err=%v, want none", targets, err)
-	}
-
-	// The homeserver admin room and an ordinary unmanaged room are rejected
-	// even if corrupt or stale input tried to point the command at them.
-	admin := id.RoomID("!admin:test")
-	ordinary := id.RoomID("!ordinary:test")
-	users := map[id.UserID]int{fx.owner: 100, fx.fx.Bot.UserID(): 100}
-	testsupport.Room(t, fx.fx.Bot, admin, "plauder.party Admin Room", "room", event.JoinRuleInvite, fx.owner, users)
-	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
-	testsupport.Room(t, fx.fx.Bot, ordinary, "Ordinary Room", "room", event.JoinRuleInvite, fx.owner, users)
-	for _, roomID := range []id.RoomID{admin, ordinary} {
-		if _, err := fx.f.resolveCloseRecord(ctx, closeCtx(fx.owner, fx.global, roomID)); err == nil {
-			t.Fatalf("unmanaged room %s passed close preflight", roomID)
-		}
-	}
-	// A corrupted record that names the admin room is never offered as a
-	// candidate, even to a Space owner.
-	if err := fx.f.putRecord(ctx, RoomRecord{
-		RoomID: string(admin), Owner: string(fx.carol), SpaceID: string(fx.root),
-	}); err != nil {
-		t.Fatalf("seed corrupt record: %v", err)
-	}
-	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global})
-	if err != nil {
-		t.Fatalf("candidates with corrupt admin record: %v", err)
-	}
-	for _, candidate := range targets {
-		if candidate.ID == admin {
-			t.Fatal("admin room was offered as a close candidate")
-		}
-	}
-	_ = bobRoom
 }

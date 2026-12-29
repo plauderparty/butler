@@ -50,7 +50,7 @@ func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Ser
 	h.rooms = &RoomsAPI{bot: bot}
 	h.spaceAPI = &SpaceAPI{service: sp}
 	h.actions = &ActionsAPI{bot: bot}
-	h.members = &MembersAPI{forced: fj}
+	h.members = &MembersAPI{bot: bot, forced: fj}
 	return h
 }
 
@@ -86,6 +86,9 @@ func (h *Host) OnReady(fn func(context.Context) error) {
 
 // Authorize checks the actor's Matrix-derived role for a target scope.
 func (h *Host) Authorize(actor id.UserID, kind Kind, roomID id.RoomID, required access.Role) bool {
+	if h.bot.IsProtectedRoom(roomID) {
+		return false
+	}
 	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor).AtLeast(required)
 }
 
@@ -116,16 +119,25 @@ func (h *Host) ChatTrigger(trigger ChatTrigger) error {
 
 // Setting returns this feature's setting for one target.
 func (h *Host) Setting(targetType Kind, targetID id.RoomID) (Setting, bool, error) {
+	if h.bot.IsProtectedRoom(targetID) {
+		return Setting{}, false, ErrProtectedRoom
+	}
 	return h.store.Get(h.key, targetType, targetID)
 }
 
 // SetEnabled persists this feature's enabled flag and optional config.
 func (h *Host) SetEnabled(targetType Kind, targetID id.RoomID, enabled bool, cfg any, actor id.UserID) error {
+	if h.bot.IsProtectedRoom(targetID) {
+		return ErrProtectedRoom
+	}
 	return h.store.Set(h.key, targetType, targetID, enabled, cfg, actor)
 }
 
 // Enabled reports whether this feature is enabled for one target.
 func (h *Host) Enabled(targetType Kind, targetID id.RoomID) (bool, error) {
+	if h.bot.IsProtectedRoom(targetID) {
+		return false, nil
+	}
 	st, ok, err := h.store.Get(h.key, targetType, targetID)
 	if err != nil {
 		return false, err
@@ -133,8 +145,25 @@ func (h *Host) Enabled(targetType Kind, targetID id.RoomID) (bool, error) {
 	return ok && st.Enabled, nil
 }
 
-func (h *Host) EnabledSettings() ([]Setting, error) { return h.store.Enabled(h.key) }
-func (h *Host) Settings() ([]Setting, error)        { return h.store.List(h.key) }
+func (h *Host) EnabledSettings() ([]Setting, error) {
+	items, err := h.store.Enabled(h.key)
+	return h.visibleSettings(items), err
+}
+
+func (h *Host) Settings() ([]Setting, error) {
+	items, err := h.store.List(h.key)
+	return h.visibleSettings(items), err
+}
+
+func (h *Host) visibleSettings(items []Setting) []Setting {
+	out := items[:0]
+	for _, item := range items {
+		if !h.bot.IsProtectedRoom(item.TargetID) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
 
 // Documents returns a feature-scoped JSON state namespace persisted through
 // PocketBase. It is intended for small ordered feature state, not queues.

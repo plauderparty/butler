@@ -141,8 +141,8 @@ func TestResponseSchemaEnforcesRequiredAndOptionalActionFields(t *testing.T) {
 	if _, exists := props["users"].(map[string]any)["enum"]; exists {
 		t.Fatalf("optional users unexpectedly enum: %#v", props["users"])
 	}
-	if _, ok := action["properties"].(map[string]any)["target"]; !ok {
-		t.Fatal("action branch missing optional target hint")
+	if _, ok := action["properties"].(map[string]any)["target"]; ok {
+		t.Fatal("action branch unexpectedly exposes a model-selected target")
 	}
 }
 

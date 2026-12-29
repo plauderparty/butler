@@ -110,8 +110,8 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 		}
 		return access.Member, fmt.Sprintf("This command requires %s target.", need)
 	}
-	if r.spaces.IsHomeserverAdminRoom(target.ID) {
-		return access.Member, "Target error: the homeserver admin room cannot be managed."
+	if r.bot.IsProtectedRoom(target.ID) {
+		return access.Member, "Target error: that room is reserved for server administration and cannot be used."
 	}
 	if spec.ResolveTargets != nil {
 		choices, err := r.commandTargets(ctx, o, manifest, spec, args)

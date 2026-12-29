@@ -345,7 +345,7 @@ func (w *spaceWalker) run() {
 // children should be traversed.
 func (w *spaceWalker) followChild(parentID id.RoomID, child framework.Child) bool {
 	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
-	if w.f.host.Spaces().IsAdminRoom(child.RoomID) {
+	if w.f.host.Rooms().Protected(child.RoomID) {
 		// Relinquish any previous claim without leaving: the bot may have
 		// been added to the server admin room manually to grant forced joins.
 		w.f.upsertRecord(w.spaceID, child.RoomID, false)

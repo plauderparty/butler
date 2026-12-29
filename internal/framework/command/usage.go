@@ -85,6 +85,9 @@ func (r *Router) featureHelp(key string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s — %s\n", m.Name, m.Description)
 	for _, spec := range r.registry.Commands(key) {
+		if spec.Hidden {
+			continue
+		}
 		fmt.Fprintf(&b, "- %s: %s (requires %s)\n", commandUsage(key, spec), spec.Summary, spec.MinimumRole(m).String())
 	}
 	return strings.TrimSpace(b.String())

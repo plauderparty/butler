@@ -135,7 +135,7 @@ func (r *Router) chatChoices(ctx context.Context, manifest framework.Manifest, s
 		}
 	} else {
 		info, ok := r.bot.RoomInfo(o.RoomID)
-		if !ok || info.Membership != event.MembershipJoin {
+		if !ok || info.Membership != event.MembershipJoin || r.bot.IsProtectedRoom(o.RoomID) {
 			return nil, false
 		}
 		if ok, _ := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
@@ -308,43 +308,79 @@ func stripPlainMention(text string, bot id.UserID, displayName string) string {
 // the same target scope, authorization, confirmation and command gate as a
 // typed command. Any target is chosen by Butler, never by the model.
 func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolCall) (string, bool) {
+	prep := r.prepareToolCall(ctx, msg, call)
+	if prep.problem != "" {
+		return r.send(ctx, msg.Event, prep.problem, surfaceAssistant.origin())
+	}
+	if prep.plan.problem != "" {
+		return r.send(ctx, msg.Event, prep.plan.problem, surfaceAssistant.origin())
+	}
+	if prep.plan.needsChoice {
+		return r.promptChatTarget(ctx, msg, prep.manifest, prep.spec, prep.args, prep.plan.choices)
+	}
+	return r.submitChatTarget(ctx, msg, prep.manifest, prep.spec, prep.args, prep.plan.target)
+}
+
+// ValidateToolProposal performs the non-mutating structural checks used by the
+// assistant before a proposed action is submitted. It shares preparation with
+// SubmitToolCall and never sends a reply or runs a handler. The caller may use
+// a false result for one bounded corrective model turn; submission repeats the
+// preparation and execution still revalidates authorization.
+func (r *Router) ValidateToolProposal(ctx context.Context, msg ChatMessage, call ToolCall) bool {
+	prep := r.prepareToolCall(ctx, msg, call)
+	if prep.problem != "" || prep.plan.problem != "" {
+		return false
+	}
+	if prep.plan.needsChoice {
+		return true
+	}
+	_, problem := r.authorizationError(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, surfaceAssistant)
+	return problem == ""
+}
+
+type preparedToolCall struct {
+	o        origin
+	manifest framework.Manifest
+	spec     framework.CommandSpec
+	args     framework.Arguments
+	plan     targetPlan
+	problem  string
+}
+
+// prepareToolCall is the single structural preparation shared by validation
+// and submission: authenticated origin, feature/command lookup, argument
+// validation, available-target discovery and framework target planning.
+func (r *Router) prepareToolCall(ctx context.Context, msg ChatMessage, call ToolCall) preparedToolCall {
 	o, ok := r.originForMessage(msg)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available.", surfaceAssistant.origin())
+		return preparedToolCall{problem: "That command is not available."}
 	}
 	if msg.Feature != "" && call.Feature != msg.Feature {
-		return r.send(ctx, msg.Event, "That feature is not available in this conversation.", surfaceAssistant.origin())
+		return preparedToolCall{problem: "That feature is not available in this conversation."}
 	}
 	spec, manifest, ok := r.registry.Command(call.Feature, call.Command)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available.", surfaceAssistant.origin())
-	}
-	if len([]rune(strings.TrimSpace(call.TargetHint))) > framework.MaxModelTargetHintRunes {
-		return r.send(ctx, msg.Event, "I couldn't find a matching Space or room that you can use here.", surfaceAssistant.origin())
+		return preparedToolCall{problem: "That command is not available."}
 	}
 	args, err := spec.ValidateArguments(call.Arguments)
 	if err != nil {
-		return r.send(ctx, msg.Event, "Invalid arguments: "+err.Error(), surfaceAssistant.origin())
+		return preparedToolCall{problem: "Invalid arguments: " + err.Error()}
 	}
 	choices, ok := r.chatCommandChoices(ctx, manifest, spec, o, args)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available to you here.", surfaceAssistant.origin())
+		return preparedToolCall{problem: "That command is not available to you here."}
 	}
-	plan := r.planTargetWithHint(ctx, o, manifest, spec, surfaceAssistant, choices, args, call.TargetHint)
-	if plan.problem != "" {
-		return r.send(ctx, msg.Event, plan.problem, surfaceAssistant.origin())
+	return preparedToolCall{
+		o: o, manifest: manifest, spec: spec, args: args,
+		plan: r.planTarget(ctx, o, manifest, spec, surfaceAssistant, args, choices),
 	}
-	if plan.needsChoice {
-		return r.promptChatTarget(ctx, msg, manifest, spec, args, plan.choices)
-	}
-	return r.submitChatTarget(ctx, msg, manifest, spec, args, plan.target)
 }
 
 func (r *Router) originForMessage(msg ChatMessage) (origin, bool) {
 	if msg.Event == nil || msg.RoomID == "" || msg.Actor == "" || msg.Event.RoomID != msg.RoomID || msg.Event.Sender != msg.Actor {
 		return origin{}, false
 	}
-	if !r.chatActorBase(msg.RoomID, msg.Actor, msg.IsDM) {
+	if !r.chatActorBase(msg.RoomID, msg.Actor, msg.IsDM) || r.bot.IsProtectedRoom(msg.RoomID) {
 		return origin{}, false
 	}
 	return origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}, true

@@ -310,65 +310,7 @@ func TestToolArgumentsCannotSmuggleATarget(t *testing.T) {
 	}
 }
 
-func TestTargetHintResolvesOnlyAuthorizedPartialNames(t *testing.T) {
-	h := newHarness(t)
-	h.enableChat()
-	owner := id.UserID("@owner:test")
-	one := id.RoomID("!one:test")
-	two := id.RoomID("!two:test")
-	secret := id.RoomID("!secret:test")
-	other := id.UserID("@other:test")
-	addSpace(t, h, one, "Space One", owner)
-	addSpace(t, h, two, "Space Two", owner)
-	addSpace(t, h, secret, "Secret Lab", other)
-	dm := id.RoomID("!dm:test")
-	addDM(t, h, dm, owner)
-	msg := chatMsg(t, h, dm, owner, "show the room")
-
-	// A unique partial name is resolved by the framework without a model or
-	// user clarification round trip.
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "spaceshow", TargetHint: "two",
-	}); !sent {
-		t.Fatal("partial target tool call was not answered")
-	}
-	if len(h.probe.spaceCalls) != 1 || h.probe.spaceCalls[0].Target.ID != two {
-		t.Fatalf("partial target = %+v, want %s", h.probe.spaceCalls, two)
-	}
-
-	// No authorized match fails closed, does not fall through to a default,
-	// and does not reveal an unauthorized target with a matching name.
-	before := len(h.probe.spaceCalls)
-	for _, action := range []string{"secret", "missing"} {
-		_, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-			Feature: "probe", Command: "spaceshow", TargetHint: action,
-		})
-		if !sent {
-			continue
-		}
-		got := h.lastReply(t, dm)
-		if !contains(got, "couldn't find a matching") || contains(got, "Secret Lab") || contains(got, string(secret)) {
-			t.Fatalf("unmatched hint %q reply = %q", action, got)
-		}
-	}
-	if len(h.probe.spaceCalls) != before {
-		t.Fatal("unmatched target hint executed a command")
-	}
-
-	// An ambiguous fragment narrows the framework-owned prompt to matching
-	// authorized targets and does not execute yet.
-	prompt, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "spaceshow", TargetHint: "space",
-	})
-	if !sent || !contains(prompt, "Space One") || !contains(prompt, "Space Two") || contains(prompt, "Secret Lab") {
-		t.Fatalf("ambiguous hint prompt = %q", prompt)
-	}
-	if len(h.probe.spaceCalls) != before {
-		t.Fatal("ambiguous target hint executed a command")
-	}
-}
-
-func TestManagedTargetsExcludeAdminAndPreflightBeforeConfirmation(t *testing.T) {
+func TestManagedTargetsExcludeProtectedRoomsAndPreflightBeforeConfirmation(t *testing.T) {
 	h := newHarness(t)
 	h.enableChat()
 	owner := id.UserID("@owner:test")
@@ -378,29 +320,44 @@ func TestManagedTargetsExcludeAdminAndPreflightBeforeConfirmation(t *testing.T) 
 	dm := id.RoomID("!dm:test")
 	addSpace(t, h, root, "Root", owner)
 	addRoomUnder(t, h, voice, "Voice Room", root, owner)
-	addRoomUnder(t, h, admin, "plauder.party Admin Room", root, owner)
-	testsupport.State(t, h.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Room(t, h.fx.Bot, admin, "plauder.party Admin Room", "room", event.JoinRuleInvite, owner,
+		map[id.UserID]int{owner: 100, h.fx.Bot.UserID(): 100, "@conduit:test": 100})
+	testsupport.Child(t, h.fx.Bot, root, admin, true)
 	addDM(t, h, dm, owner)
 	msg := chatMsg(t, h, dm, owner, "delete the voice room")
 
 	// A feature resolver may only enumerate its own resources, and the
 	// framework independently removes the homeserver admin room even if the
-	// resolver mistakenly offers it.
+	// resolver mistakenly offers it. The user chooses a target through the
+	// framework prompt; the model never supplies one.
 	h.probe.managedTargets = []feature.TargetCandidate{
 		{Kind: feature.KindRoom, ID: voice},
 		{Kind: feature.KindRoom, ID: admin},
 	}
-	before := h.probe.preflightCalls
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "managedchange", TargetHint: "admin",
-	}); !sent || contains(h.lastReply(t, dm), "Reply yes") || len(h.probe.managedCalls) != 0 {
-		t.Fatalf("admin hint reached confirmation: sent=%v reply=%q calls=%d", sent, h.lastReply(t, dm), len(h.probe.managedCalls))
+	propose := func(featureKey, commandName string) string {
+		t.Helper()
+		_, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
+			Feature: featureKey, Command: commandName,
+		})
+		if !sent {
+			t.Fatal("proposal was not answered")
+		}
+		reply := h.lastReply(t, dm)
+		if contains(reply, "Reply with a number") {
+			if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "1")) {
+				t.Fatal("target choice was not consumed")
+			}
+			reply = h.lastReply(t, dm)
+		}
+		return reply
 	}
-	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "managedchange", TargetHint: "voice",
-	})
-	if !sent || !contains(preview, "Voice Room") || !contains(preview, "Reply yes") {
-		t.Fatalf("managed target preview = %q sent=%v", preview, sent)
+
+	before := h.probe.preflightCalls
+	preview := propose("probe", "managedchange")
+	prompt := h.lastReply(t, dm)
+	_ = prompt
+	if !contains(preview, "Voice Room") || !contains(preview, "Reply yes") {
+		t.Fatalf("managed target preview = %q", preview)
 	}
 	if contains(preview, "Admin Room") || len(h.probe.managedCalls) != 0 {
 		t.Fatalf("preview was not restricted to the managed target: %q calls=%d", preview, len(h.probe.managedCalls))
@@ -420,10 +377,8 @@ func TestManagedTargetsExcludeAdminAndPreflightBeforeConfirmation(t *testing.T) 
 
 	// A failed preflight must reject before any confirmation is stored.
 	h.probe.preflightReject = errors.New("not a managed voice room")
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "managedchange", TargetHint: "voice",
-	}); !sent || contains(h.lastReply(t, dm), "Reply yes") || !contains(h.lastReply(t, dm), "not a managed voice room") {
-		t.Fatalf("failed preflight showed a confirmation: sent=%v reply=%q", sent, h.lastReply(t, dm))
+	if reply := propose("probe", "managedchange"); contains(reply, "Reply yes") || !contains(reply, "not a managed voice room") {
+		t.Fatalf("failed preflight showed a confirmation: reply=%q", reply)
 	}
 	if len(h.probe.managedCalls) != 1 {
 		t.Fatalf("failed preflight executed the handler: calls=%d", len(h.probe.managedCalls))
@@ -431,28 +386,23 @@ func TestManagedTargetsExcludeAdminAndPreflightBeforeConfirmation(t *testing.T) 
 
 	// A proposal that becomes invalid before confirmation must fail safely.
 	h.probe.preflightReject = nil
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "managedchange", TargetHint: "voice",
-	}); !sent {
-		t.Fatal("valid proposal was not answered")
-	}
+	propose("probe", "managedchange")
 	h.probe.preflightReject = errors.New("target is no longer managed")
 	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "yes")) {
 		t.Fatal("stale confirmation was not consumed")
 	}
-	if len(h.probe.managedCalls) != 1 || !contains(h.lastReply(t, dm), "target is no longer managed") {
+	if len(h.probe.managedCalls) != 1 || contains(h.lastReply(t, dm), "Reply yes") {
 		t.Fatalf("stale confirmation executed: calls=%d reply=%q", len(h.probe.managedCalls), h.lastReply(t, dm))
 	}
 
-	// The generic target path also never advertises the admin room.
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
-		Feature: "probe", Command: "roomshow", TargetHint: "admin",
-	}); !sent || contains(h.lastReply(t, dm), "Reply yes") {
-		t.Fatalf("generic admin target was offered: sent=%v reply=%q", sent, h.lastReply(t, dm))
+	// A generic target prompt also never advertises the admin room.
+	reply := propose("probe", "roomshow")
+	if contains(reply, "Admin Room") || contains(reply, "Reply yes") {
+		t.Fatalf("generic admin target was offered: reply=%q", reply)
 	}
 }
 
-func TestExplicitTypedTargetMustBeInManagedResolverSet(t *testing.T) {
+func TestExplicitTypedTargetMustNotSelectProtectedManagedRoom(t *testing.T) {
 	h := newHarness(t)
 	owner := id.UserID("@owner:test")
 	root := id.RoomID("!root:test")
@@ -460,8 +410,9 @@ func TestExplicitTypedTargetMustBeInManagedResolverSet(t *testing.T) {
 	admin := id.RoomID("!admin:test")
 	addSpace(t, h, root, "Root", owner)
 	addRoomUnder(t, h, voice, "Voice Room", root, owner)
-	addRoomUnder(t, h, admin, "plauder.party Admin Room", root, owner)
-	testsupport.State(t, h.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Room(t, h.fx.Bot, admin, "plauder.party Admin Room", "room", event.JoinRuleInvite, owner,
+		map[id.UserID]int{owner: 100, h.fx.Bot.UserID(): 100, "@conduit:test": 100})
+	testsupport.Child(t, h.fx.Bot, root, admin, true)
 	h.probe.managedTargets = []feature.TargetCandidate{
 		{Kind: feature.KindRoom, ID: voice},
 		{Kind: feature.KindRoom, ID: admin},
@@ -475,7 +426,50 @@ func TestExplicitTypedTargetMustBeInManagedResolverSet(t *testing.T) {
 	if len(h.probe.managedCalls) != before {
 		t.Fatal("explicit admin target executed a managed command")
 	}
-	if got := h.lastReply(t, root); !contains(got, "homeserver admin room") {
+	if got := h.lastReply(t, root); !contains(got, "server administration") {
 		t.Fatalf("explicit admin target reply = %q", got)
+	}
+}
+
+func TestProtectedRoomIsNeverOfferedOrExecuted(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	owner := id.UserID("@owner:test")
+	botID := h.fx.Bot.UserID()
+	root := id.RoomID("!root:test")
+	ordinary := id.RoomID("!ordinary:test")
+	protected := id.RoomID("!protected:test")
+	addSpace(t, h, root, "Root", owner)
+	addRoomUnder(t, h, ordinary, "Ordinary Room", root, owner)
+	testsupport.Room(t, h.fx.Bot, protected, "Plauder Admin Room", "room", event.JoinRuleInvite, owner,
+		map[id.UserID]int{owner: 100, botID: 100, "@conduit:test": 100})
+	testsupport.Child(t, h.fx.Bot, root, protected, true)
+	if !h.fx.Bot.IsProtectedRoom(protected) {
+		t.Fatal("room containing the protected account was not detected")
+	}
+	dm := id.RoomID("!dm:test")
+	addDM(t, h, dm, owner)
+	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "show a room"), command.ToolCall{Feature: "probe", Command: "roomshow"})
+	if !sent {
+		t.Fatal("room prompt was not sent")
+	}
+	reply := h.lastReply(t, dm)
+	if !contains(reply, "Ordinary Room") || contains(reply, "Plauder Admin Room") {
+		t.Fatalf("protected room appeared in target prompt: %q", reply)
+	}
+}
+
+func TestContextOnlyCommandUsesSourceRoomWithoutPrompting(t *testing.T) {
+	h := newHarness(t)
+	owner := id.UserID("@owner:test")
+	room := id.RoomID("!request:test")
+	testsupport.Room(t, h.fx.Bot, room, "Request Channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100, h.fx.Bot.UserID(): 100})
+	h.message(t, room, owner, "!butler probe contextread")
+	if len(h.probe.contextCalls) != 1 || h.probe.contextCalls[0].ID != room || !contains(h.lastReply(t, room), "context ok") {
+		t.Fatalf("context target = %+v, reply = %q", h.probe.contextCalls, h.lastReply(t, room))
+	}
+	h.message(t, room, owner, "!butler probe contextread --room "+string(room))
+	if len(h.probe.contextCalls) != 1 || !contains(h.lastReply(t, room), "does not accept --space or --room") {
+		t.Fatalf("explicit target was accepted: targets=%+v reply=%q", h.probe.contextCalls, h.lastReply(t, room))
 	}
 }

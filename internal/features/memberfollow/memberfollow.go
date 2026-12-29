@@ -334,7 +334,7 @@ func (c *spaceCache) sortedTargets() []id.RoomID {
 func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache {
 	c := &spaceCache{targets: make(map[id.RoomID]bool)}
 	root, ok := f.host.Rooms().Info(spaceID)
-	if !ok || !root.IsSpace() || root.Membership != event.MembershipJoin || f.host.Spaces().IsAdminRoom(spaceID) {
+	if !ok || !root.IsSpace() || root.Membership != event.MembershipJoin || f.host.Rooms().Protected(spaceID) {
 		return c
 	}
 	c.spaces = append(c.spaces, spaceID)
@@ -347,7 +347,7 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 		if !child.Reciprocal && framework.RequiresReciprocal(child.Info) {
 			return false
 		}
-		if f.host.Spaces().IsAdminRoom(child.RoomID) {
+		if f.host.Rooms().Protected(child.RoomID) {
 			return false
 		}
 		if child.Info.IsSpace() {

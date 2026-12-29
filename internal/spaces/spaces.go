@@ -63,6 +63,9 @@ func KindFor(info matrix.RoomInfo) Kind {
 
 // TargetFor determines whether a room is a Space or a regular channel.
 func (s *Service) TargetFor(roomID id.RoomID) (Target, bool) {
+	if s.bot.IsProtectedRoom(roomID) {
+		return Target{}, false
+	}
 	info, ok := s.bot.RoomInfo(roomID)
 	if !ok {
 		return Target{}, false
@@ -84,6 +87,9 @@ type Child struct {
 // order. Reciprocal is true only when both the parent's m.space.child and the
 // child's m.space.parent declare each other.
 func (s *Service) Children(parentID id.RoomID) []Child {
+	if s.bot.IsProtectedRoom(parentID) {
+		return nil
+	}
 	parent, ok := s.bot.RoomInfo(parentID)
 	if !ok {
 		return nil
@@ -95,6 +101,9 @@ func (s *Service) Children(parentID id.RoomID) []Child {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	out := make([]Child, 0, len(ids))
 	for _, childID := range ids {
+		if s.bot.IsProtectedRoom(childID) {
+			continue
+		}
 		out = append(out, s.child(parentID, parent, childID))
 	}
 	return out
@@ -103,6 +112,9 @@ func (s *Service) Children(parentID id.RoomID) []Child {
 // Child resolves one direct m.space.child reference of parentID. It is used
 // after a join refreshes room state without having to re-enumerate siblings.
 func (s *Service) Child(parentID, childID id.RoomID) (Child, bool) {
+	if s.bot.IsProtectedRoom(parentID) || s.bot.IsProtectedRoom(childID) {
+		return Child{}, false
+	}
 	parent, ok := s.bot.RoomInfo(parentID)
 	if !ok {
 		return Child{}, false
@@ -171,12 +183,18 @@ func reciprocal(childID id.RoomID, child matrix.RoomInfo, parentID id.RoomID, pa
 // by the child. This reciprocal check prevents an unrelated Space from claiming
 // a private room.
 func (s *Service) VerifiedParents(roomID id.RoomID) []id.RoomID {
+	if s.bot.IsProtectedRoom(roomID) {
+		return nil
+	}
 	child, ok := s.bot.RoomInfo(roomID)
 	if !ok || len(child.SpaceParents) == 0 {
 		return nil
 	}
 	parents := make([]id.RoomID, 0)
 	for parentID := range child.SpaceParents {
+		if s.bot.IsProtectedRoom(parentID) {
+			continue
+		}
 		parent, ok := s.bot.RoomInfo(parentID)
 		if !ok || !reciprocal(roomID, child, parentID, parent) {
 			continue
@@ -255,26 +273,6 @@ func (s *Service) parentRole(roomID id.RoomID, actor id.UserID, depth int) acces
 	return best
 }
 
-// IsHomeserverAdminRoom reports whether roomID is this homeserver's admin
-// room (#admins:<server>). Membership in that room grants server-admin rights
-// on Tuwunel, so follow features must never enroll users into it or treat it
-// as a managed child room.
-func (s *Service) IsHomeserverAdminRoom(roomID id.RoomID) bool {
-	info, ok := s.bot.RoomInfo(roomID)
-	if !ok {
-		return false
-	}
-	alias := info.CanonicalAlias()
-	if alias == "" {
-		return false
-	}
-	server := matrixid.ServerName(string(s.bot.UserID()))
-	if server == "" {
-		server = s.bot.Config().Matrix.ServerName
-	}
-	return server != "" && string(alias) == "#admins:"+server
-}
-
 func (s *Service) joined(roomID id.RoomID, actor id.UserID) bool {
 	if member, ok := s.bot.Member(roomID, actor); ok {
 		return member.Membership == event.MembershipJoin
@@ -309,6 +307,9 @@ func (s *Service) MaxDepth() int {
 // traversed due to the depth limit or cancellation.
 func (s *Service) Walk(ctx context.Context, spaceID id.RoomID, visit WalkVisitor) bool {
 	if spaceID == "" || visit == nil {
+		return true
+	}
+	if s.bot.IsProtectedRoom(spaceID) {
 		return true
 	}
 	info, ok := s.bot.RoomInfo(spaceID)
@@ -355,7 +356,7 @@ func (s *Service) Walk(ctx context.Context, spaceID id.RoomID, visit WalkVisitor
 // root); a room returns only that room. Reciprocal links remain recorded via
 // Node.Verified for private-channel and authority checks.
 func (s *Service) Tree(ctx context.Context, target Target) []Node {
-	if target.ID == "" {
+	if target.ID == "" || s.bot.IsProtectedRoom(target.ID) {
 		return nil
 	}
 	info, ok := s.bot.RoomInfo(target.ID)
@@ -403,13 +404,16 @@ type Parent struct {
 // It defines hierarchy and visibility, not authority; use VerifiedParents for
 // permission checks.
 func (s *Service) Parents(roomID id.RoomID) []Parent {
+	if s.bot.IsProtectedRoom(roomID) {
+		return nil
+	}
 	info, ok := s.bot.RoomInfo(roomID)
 	if !ok {
 		return nil
 	}
 	viaByParent := make(map[id.RoomID][]string)
 	add := func(parentID id.RoomID, via []string) {
-		if parentID == "" || parentID == roomID {
+		if parentID == "" || parentID == roomID || s.bot.IsProtectedRoom(parentID) {
 			return
 		}
 		if parentInfo, known := s.bot.RoomInfo(parentID); known && !parentInfo.IsSpace() {
@@ -474,6 +478,9 @@ func (s *Service) allRooms() []matrix.RoomInfo {
 	ids := b.RoomIDs()
 	out := make([]matrix.RoomInfo, 0, len(ids))
 	for _, roomID := range ids {
+		if b.IsProtectedRoom(roomID) {
+			continue
+		}
 		if info, ok := b.RoomInfo(roomID); ok {
 			out = append(out, info)
 		}

@@ -238,6 +238,16 @@ func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Eve
 	if b.bus == nil || evt == nil {
 		return
 	}
+	if b.IsProtectedRoom(evt.RoomID) {
+		// The membership change that sealed the room must still wake snapshot
+		// consumers, but no content or actor from the room reaches features.
+		if evt.Type == event.StateMember {
+			// No room ID, actor or content is exposed; this only wakes snapshot
+			// rebuilders so the newly sealed room disappears from derived views.
+			b.bus.Publish(ctx, events.Event{Kind: events.KindRoomMetadata, Timestamp: time.Now()})
+		}
+		return
+	}
 	info, _ := b.roomInfo(evt.RoomID)
 	var content json.RawMessage
 	if raw, err := json.Marshal(evt.Content.Raw); err == nil {

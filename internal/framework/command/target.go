@@ -121,6 +121,9 @@ func (r *Router) resolveRawTarget(ctx context.Context, o origin, expected *space
 	if !ok {
 		return framework.Target{}, errors.New("that Space or room is not known to Butler")
 	}
+	if r.bot.IsProtectedRoom(roomID) {
+		return framework.Target{}, errors.New("that room is reserved for server administration and cannot be used")
+	}
 	label := framework.RoomLabel(info)
 	if info.Membership != event.MembershipJoin {
 		return framework.Target{}, fmt.Errorf("Butler isn't in %s", label)

@@ -4,7 +4,9 @@ package voicerooms
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -12,54 +14,48 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 )
 
-// closeCandidates is the single source of truth for which managed voice
-// rooms an actor may close from one conversation. Target selection, preflight
-// and execution all derive their candidates from this list.
-func (f *Feature) closeCandidates(ctx context.Context, q framework.TargetQuery) ([]RoomRecord, error) {
+// resolveCloseRecord selects the closeable room without asking the caller to
+// choose a Matrix target. A supplied name or alias is matched only against
+// rooms this actor may close; otherwise the caller's own active room is used.
+func (f *Feature) resolveCloseRecord(ctx context.Context, c *framework.CommandContext) (RoomRecord, error) {
 	records, err := f.listRecords(ctx)
 	if err != nil {
-		return nil, err
+		return RoomRecord{}, err
 	}
-	if rec, ok := recordByRoom(records, q.SourceRoom); ok {
-		if f.closeableManagedRoom(rec) && f.canClose(q.Actor, rec) {
-			return []RoomRecord{rec}, nil
+	ref := strings.TrimSpace(c.Arguments.String("room"))
+	if ref == "" && c.Target.ID != "" && c.Target.ID != c.SourceRoom {
+		ref = string(c.Target.ID)
+	}
+	if ref == "" {
+		for _, rec := range records {
+			if rec.Owner == string(c.Actor) && f.closeableManagedRoom(rec) {
+				return rec, nil
+			}
 		}
-		return nil, nil
+		return RoomRecord{}, errors.New("you do not own an active temporary voice room")
 	}
-	if q.InDM {
-		return nil, nil
-	}
-	setting, _, ok, err := f.findMappedRequestConfig(q.SourceRoom, false)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, nil
-	}
-	var out []RoomRecord
+	var matches []RoomRecord
 	for _, rec := range records {
-		if rec.SpaceID == string(setting.SpaceID) && f.closeableManagedRoom(rec) && f.canClose(q.Actor, rec) {
-			out = append(out, rec)
+		if !f.closeableManagedRoom(rec) || !f.canClose(c.Actor, rec) {
+			continue
+		}
+		info, ok := f.host.Rooms().Info(id.RoomID(rec.RoomID))
+		if ok && (string(info.RoomID) == ref || roomMatchesRef(info, ref)) {
+			matches = append(matches, rec)
 		}
 	}
-	return out, nil
-}
-
-func (f *Feature) closeTargets(ctx context.Context, q framework.TargetQuery) ([]framework.TargetCandidate, error) {
-	records, err := f.closeCandidates(ctx, q)
-	if err != nil {
-		return nil, err
+	if len(matches) == 1 {
+		return matches[0], nil
 	}
-	out := make([]framework.TargetCandidate, 0, len(records))
-	for _, rec := range records {
-		out = append(out, framework.TargetCandidate{Kind: framework.KindRoom, ID: id.RoomID(rec.RoomID)})
+	if len(matches) > 1 {
+		return RoomRecord{}, fmt.Errorf("more than one closeable voice room matches %q; use its room ID", ref)
 	}
-	return out, nil
+	return RoomRecord{}, fmt.Errorf("no closeable temporary voice room named %q found", ref)
 }
 
 func (f *Feature) closeableManagedRoom(rec RoomRecord) bool {
 	roomID := id.RoomID(rec.RoomID)
-	if rec.RoomID == "" || f.host.Spaces().IsAdminRoom(roomID) {
+	if rec.RoomID == "" || f.host.Rooms().Protected(roomID) {
 		return false
 	}
 	info, ok := f.host.Rooms().Info(roomID)
@@ -71,21 +67,6 @@ func (f *Feature) canClose(actor id.UserID, rec RoomRecord) bool {
 		return true
 	}
 	return f.host.Authorize(actor, framework.KindSpace, id.RoomID(rec.SpaceID), framework.Owner)
-}
-
-// resolveCloseRecord uses closeCandidates so preflight and execution enforce
-// exactly the same rules as target selection.
-func (f *Feature) resolveCloseRecord(ctx context.Context, c *framework.CommandContext) (RoomRecord, error) {
-	records, err := f.closeCandidates(ctx, framework.TargetQuery{
-		Actor: c.Actor, SourceRoom: c.SourceRoom, InDM: c.InDM,
-	})
-	if err != nil {
-		return RoomRecord{}, err
-	}
-	if rec, ok := recordByRoom(records, c.Target.ID); ok {
-		return rec, nil
-	}
-	return RoomRecord{}, fmt.Errorf("%s is not a managed temporary voice room you can close here", f.roomLabel(c.Target.ID))
 }
 
 func (f *Feature) preflightClose(ctx context.Context, c *framework.CommandContext) error {

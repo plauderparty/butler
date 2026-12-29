@@ -140,7 +140,6 @@ const MaxParameterValueRunes = 255
 const (
 	MaxModelActionNameLength        = 64
 	MaxModelActionDescriptionLength = 160
-	MaxModelTargetHintRunes         = 80
 
 	// ModelPriorityCommon orders widely available actions before rarer
 	// administrative ones so permission views share a longer prompt prefix.
@@ -196,6 +195,17 @@ type CommandSpec struct {
 	// instructions after it. When empty, a generic summary is used.
 	Confirm string
 	Targets []spaces.Kind // empty means both Space and room
+	// ContextOnly binds the command to the room where it was invoked instead
+	// of asking the actor to select a target. It is used for member commands
+	// whose object is the caller's configured request context or active
+	// resource, not an arbitrary room. No target prompt or model target hint is
+	// involved; authorization is still checked against the source room.
+	ContextOnly bool
+	// ContextAvailable optionally narrows a ContextOnly command to origins
+	// where it can actually run (for example a configured request channel).
+	// It affects visibility and target discovery, never authority; handlers
+	// still validate all state.
+	ContextAvailable func(context.Context, TargetQuery) bool
 	// ResolveTargets replaces the generic current-room/conversation target set
 	// with resources owned by the feature. It is used for commands whose
 	// object is a feature-managed room rather than an arbitrary Matrix room.
@@ -214,6 +224,9 @@ type CommandSpec struct {
 	// HiddenFromChat removes the command from the filtered AI catalog even
 	// when the feature has a chat policy.
 	HiddenFromChat bool
+	// Hidden removes a compatibility command from user-facing help while it
+	// remains callable by explicit name.
+	Hidden bool
 	// Model is the handcrafted assistant-facing name and description. It is
 	// required for every command exposed to chat.
 	Model   *ModelHint
@@ -376,6 +389,12 @@ func validateCommandSpec(spec CommandSpec) error {
 	}
 	if spec.Effect == EffectDestructive && spec.Preflight == nil {
 		return fmt.Errorf("destructive command %s requires a preflight", spec.Name)
+	}
+	if spec.ContextOnly && spec.ResolveTargets != nil {
+		return fmt.Errorf("command %s cannot be both context-only and have a target resolver", spec.Name)
+	}
+	if spec.ContextAvailable != nil && !spec.ContextOnly {
+		return fmt.Errorf("command %s context availability requires context-only", spec.Name)
 	}
 	for _, kind := range spec.Targets {
 		if kind != spaces.KindSpace && kind != spaces.KindRoom {

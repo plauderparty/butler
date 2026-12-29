@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"strings"
 	"testing"
 
 	feature "github.com/plauderparty/butler/internal/framework"
@@ -13,8 +12,8 @@ import (
 func protocolCatalog(t *testing.T) turnCatalog {
 	t.Helper()
 	catalog, err := buildTurnCatalog(command.ChatView{Commands: []command.ChatCommand{{
-		Feature: "voice-rooms", Command: "create-in",
-		Model: feature.ModelHint{Name: "voice_create_in", Description: "Create a voice room in a chosen sub-Space"},
+		Feature: "voice-rooms", Command: "create",
+		Model: feature.ModelHint{Name: "voice_create", Description: "Create a voice room in a chosen sub-Space"},
 		Parameters: []feature.Parameter{
 			{Name: "visibility", Type: feature.ParameterEnum, Required: true, Values: []string{"private", "public"}},
 			{Name: "subspace", Type: feature.ParameterWord, Required: true},
@@ -29,12 +28,12 @@ func protocolCatalog(t *testing.T) turnCatalog {
 
 func TestParseModelTurnAcceptsStructuredActionAskAndReply(t *testing.T) {
 	catalog := protocolCatalog(t)
-	turn, err := parseModelTurn(`{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops"},"target":"Team"}`, catalog)
+	turn, err := parseModelTurn(`{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"}}`, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if turn.Action == nil || turn.Action.Arguments["visibility"] != "private" ||
-		turn.Action.Arguments["subspace"] != "Ops" || turn.Action.TargetHint != "Team" {
+		turn.Action.Arguments["subspace"] != "Ops" {
 		t.Fatalf("action = %+v", turn.Action)
 	}
 	turn, err = parseModelTurn(`{"ask":"Public or private?","remember":"voice room"}`, catalog)
@@ -50,20 +49,20 @@ func TestParseModelTurnAcceptsStructuredActionAskAndReply(t *testing.T) {
 func TestParseModelTurnRejectsMalformedOrUnauthorizedOutput(t *testing.T) {
 	catalog := protocolCatalog(t)
 	for name, content := range map[string]string{
-		"bare action text":         "voice_create_in sub-space-1",
-		"bare json action":         `{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops"}} trailing`,
+		"bare action text":         "voice_create sub-space-1",
+		"bare json action":         `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"}} trailing`,
 		"unknown action":           `{"do":"voice_delete_all"}`,
-		"missing required":         `{"do":"voice_create_in","args":{"visibility":"private"}}`,
-		"unknown argument":         `{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops","evil":"x"}}`,
-		"invalid enum":             `{"do":"voice_create_in","args":{"visibility":"secret","subspace":"Ops"}}`,
-		"wrong argument type":      `{"do":"voice_create_in","args":{"visibility":"private","subspace":3}}`,
-		"extra action field":       `{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops"},"say":"hello"}`,
-		"multiple modes":           `{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops"},"say":"hello"}`,
+		"missing required":         `{"do":"voice_create","args":{"visibility":"private"}}`,
+		"unknown argument":         `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops","evil":"x"}}`,
+		"invalid enum":             `{"do":"voice_create","args":{"visibility":"secret","subspace":"Ops"}}`,
+		"wrong argument type":      `{"do":"voice_create","args":{"visibility":"private","subspace":3}}`,
+		"extra action field":       `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"},"say":"hello"}`,
+		"multiple modes":           `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"},"say":"hello"}`,
 		"unknown top-level field":  `{"say":"hello","tool":"x"}`,
 		"empty question":           `{"ask":""}`,
-		"question with action key": `{"ask":"Which?","do":"voice_create_in"}`,
-		"action disguised as say":  `{"say":"voice_create_in sub-space-1"}`,
-		"oversized target":         `{"say":"hello","target":"` + strings.Repeat("x", feature.MaxModelTargetHintRunes+1) + `"}`,
+		"question with action key": `{"ask":"Which?","do":"voice_create"}`,
+		"action disguised as say":  `{"say":"voice_create sub-space-1"}`,
+		"unexpected target field":  `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"},"target":"Team"}`,
 	} {
 		if _, err := parseModelTurn(content, catalog); err == nil {
 			t.Fatalf("%s: accepted %q", name, content)
@@ -73,18 +72,7 @@ func TestParseModelTurnRejectsMalformedOrUnauthorizedOutput(t *testing.T) {
 
 func TestParseModelTurnAllowsReplyMentioningActionNameInProse(t *testing.T) {
 	catalog := protocolCatalog(t)
-	if _, err := parseModelTurn(`{"say":"The voice_create_in action is available."}`, catalog); err != nil {
+	if _, err := parseModelTurn(`{"say":"The voice_create action is available."}`, catalog); err != nil {
 		t.Fatalf("rejected ordinary prose: %v", err)
-	}
-}
-
-func TestParseModelTurnRetainsUserTargetFragment(t *testing.T) {
-	catalog := protocolCatalog(t)
-	turn, err := parseModelTurn(`{"do":"voice_create_in","args":{"visibility":"private","subspace":"Ops"},"target":"  Living  "}`, catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if turn.Action == nil || turn.Action.TargetHint != "Living" {
-		t.Fatalf("target = %+v", turn.Action)
 	}
 }

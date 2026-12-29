@@ -20,7 +20,6 @@ import (
 const (
 	protocolDo       = "do"
 	protocolArgs     = "args"
-	protocolTarget   = "target"
 	protocolAsk      = "ask"
 	protocolSay      = "say"
 	protocolRemember = "remember"
@@ -67,7 +66,7 @@ func parseModelTurn(content string, catalog turnCatalog) (parsedTurn, error) {
 }
 
 func parseModelAction(raw map[string]json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
-	if err := rejectUnknownKeys(raw, protocolDo, protocolArgs, protocolTarget); err != nil {
+	if err := rejectUnknownKeys(raw, protocolDo, protocolArgs); err != nil {
 		return parsedTurn{}, err
 	}
 	name, err := decodeJSONString(raw[protocolDo])
@@ -115,17 +114,6 @@ func parseModelAction(raw map[string]json.RawMessage, catalog turnCatalog) (pars
 				return parsedTurn{}, errors.New("model action is missing a required argument")
 			}
 		}
-	}
-	if rawTarget, exists := raw[protocolTarget]; exists {
-		target, err := decodeJSONString(rawTarget)
-		if err != nil {
-			return parsedTurn{}, errors.New("model target must be a string")
-		}
-		target = strings.TrimSpace(target)
-		if utf8.RuneCountInString(target) > framework.MaxModelTargetHintRunes {
-			return parsedTurn{}, errors.New("model target hint is too long")
-		}
-		action.TargetHint = target
 	}
 	return parsedTurn{Action: action}, nil
 }

@@ -287,13 +287,12 @@ func TestJoinedSubSpaceJoinsEnabledParentSpace(t *testing.T) {
 	}
 }
 
-func TestHomeserverAdminRoomIsNeverFollowedOrManaged(t *testing.T) {
+func TestProtectedRoomIsNeverFollowedOrManaged(t *testing.T) {
 	fx := newFixture(t, true)
 	root := id.RoomID("!space:test")
 	admin := id.RoomID("!admin:test")
 	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
-	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
-	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100, "@conduit:test": 100})
 	testsupport.Child(t, fx.fx.Bot, root, admin, true)
 	fx.fx.Bot.UpdateRoomMeta(admin, func(info *matrix.RoomInfo) { info.JoinSource = feature.JoinSourceBotFollow })
 	fx.f.upsertRecord(root, admin, true)
@@ -302,14 +301,13 @@ func TestHomeserverAdminRoomIsNeverFollowedOrManaged(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	if fx.hs.AdminJoins() != 0 {
-		t.Fatalf("homeserver admin room was force-joined: %d", fx.hs.AdminJoins())
+		t.Fatalf("protected room was force-joined: %d", fx.hs.AdminJoins())
 	}
 	if fx.hs.Leaves(admin) != 0 {
-		t.Fatal("homeserver admin room was left")
+		t.Fatal("protected room was left")
 	}
-	rec, ok := fx.f.record(root, admin)
-	if !ok || rec.claimed {
-		t.Fatalf("homeserver admin room record = %+v, ok=%v", rec, ok)
+	if rec, ok := fx.f.record(root, admin); ok {
+		t.Fatalf("protected room was tracked as a follow target: %+v", rec)
 	}
 }
 

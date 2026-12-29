@@ -509,14 +509,14 @@ func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 	}
 }
 
-func TestTargetHintIsForwardedAndUnmatchedHintFailsClosed(t *testing.T) {
+func TestModelCannotSelectATarget(t *testing.T) {
 	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_show","target":"missing"}`})
 	f.process(t, f.room, f.owner, "show the missing one")
 	if len(f.probe.calls) != 0 {
-		t.Fatal("unmatched target hint executed a command")
+		t.Fatal("model-selected target executed a command")
 	}
-	if got := f.lastReply(t, f.room); !strings.Contains(got, "couldn't find a matching") {
-		t.Fatalf("unmatched target reply = %q", got)
+	if got := f.lastReply(t, f.room); got != FailureReply {
+		t.Fatalf("target-bearing action reply = %q, want %q", got, FailureReply)
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 // systemPrompt is intentionally terse. The constrained response grammar
 // enforces JSON shape, allowed actions, arguments and enums; the prompt only
 // carries behavioral rules the grammar cannot express.
-const systemPrompt = `Butler: reply in one short formal sentence in the user's language. Use only listed actions; never invent data. Put any mentioned room/Space fragment directly in "` + protocolTarget + `"; never ask which target. Use "` + protocolAsk + `" only if a required argument is missing. JSON: {"` + protocolDo + `":a,"` + protocolArgs + `":{},"` + protocolTarget + `":t?} | {"` + protocolAsk + `":q} | {"` + protocolSay + `":s}`
+const systemPrompt = `Butler: reply in one short, warm, clear sentence in the user's language. Use only listed actions; never invent data, room names or user identities. The framework selects the target from the current conversation: never include a room, Space or target in an action. Use "` + protocolAsk + `" only for a missing argument, asking one specific question. JSON: {"` + protocolDo + `":a,"` + protocolArgs + `":{}} | {"` + protocolAsk + `":q} | {"` + protocolSay + `":s}`
 
 // turnCatalog is the transport projection of the framework's per-message
 // command view. The prompt catalog and constrained response schema are
@@ -114,8 +114,7 @@ func responseSchema(commands []catalogCommand) map[string]any {
 	}
 	for _, entry := range commands {
 		properties := map[string]any{
-			protocolDo:     map[string]any{"const": entry.item.Model.Name},
-			protocolTarget: map[string]any{"type": "string"},
+			protocolDo: map[string]any{"const": entry.item.Model.Name},
 		}
 		required := []string{protocolDo}
 		order := []string{protocolDo}
@@ -147,7 +146,6 @@ func responseSchema(commands []catalogCommand) map[string]any {
 			properties[protocolArgs] = argsSchema
 			order = append(order, protocolArgs)
 		}
-		order = append(order, protocolTarget)
 		branches = append(branches, objectBranch(properties, required, order))
 	}
 	return map[string]any{

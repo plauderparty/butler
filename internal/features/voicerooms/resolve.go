@@ -20,7 +20,7 @@ func (f *Feature) requireSpace(spaceID id.RoomID) (framework.RoomInfo, error) {
 	if !ok || !info.IsSpace() || info.Membership != event.MembershipJoin || info.OwnerKicked {
 		return framework.RoomInfo{}, fmt.Errorf("%s is not a joined Space", f.spaceLabel(spaceID))
 	}
-	if f.host.Spaces().IsAdminRoom(spaceID) {
+	if f.host.Rooms().Protected(spaceID) {
 		return framework.RoomInfo{}, fmt.Errorf("%s is the homeserver admin room and cannot be used", framework.RoomLabel(info))
 	}
 	return info, nil
@@ -76,7 +76,7 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 		if node.Kind != framework.KindSpace || !node.Joined {
 			return fmt.Errorf("%s is not a joined sub-Space of %s", label, rootLabel)
 		}
-		if f.host.Spaces().IsAdminRoom(node.RoomID) {
+		if f.host.Rooms().Protected(node.RoomID) {
 			return fmt.Errorf("%s is the homeserver admin room", label)
 		}
 		return nil
@@ -84,7 +84,7 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 	if node.Kind != framework.KindRoom || !node.Joined {
 		return fmt.Errorf("%s is not a joined channel of %s", label, rootLabel)
 	}
-	if f.host.Spaces().IsAdminRoom(node.RoomID) {
+	if f.host.Rooms().Protected(node.RoomID) {
 		return fmt.Errorf("%s is the homeserver admin room", label)
 	}
 	if framework.RequiresReciprocal(node.Info) && !node.Verified {

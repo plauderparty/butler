@@ -186,22 +186,27 @@ func TestParentsCombinesChildAndParentLinks(t *testing.T) {
 	}
 }
 
-func TestHomeserverAdminRoomIsRecognisedByAlias(t *testing.T) {
+func TestProtectedRoomIsExcludedFromSpaceTree(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	owner := id.UserID("@owner:test")
-	admin := id.RoomID("!admin:test")
-	other := id.RoomID("!other:test")
-	testsupport.Room(t, fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
-	testsupport.State(t, fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
-	testsupport.Room(t, fx.Bot, other, "Other", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
-	testsupport.State(t, fx.Bot, other, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:remote.test"})
-
+	root := id.RoomID("!root:test")
+	protected := id.RoomID("!protected:test")
+	testsupport.Room(t, fx.Bot, root, "Root", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, protected, "Admin Room", "room", event.JoinRuleInvite, owner,
+		map[id.UserID]int{owner: 100, "@conduit:test": 100})
+	testsupport.Child(t, fx.Bot, root, protected, true)
 	svc := spaces.New(fx.Bot, zerolog.Nop())
-	if !svc.IsHomeserverAdminRoom(admin) {
-		t.Fatal("local #admins room was not recognised")
+	children := svc.Children(root)
+	if len(children) != 0 {
+		t.Fatalf("protected room appeared in children: %+v", children)
 	}
-	if svc.IsHomeserverAdminRoom(other) {
-		t.Fatal("remote #admins room was treated as local homeserver admin room")
+	if _, ok := svc.Child(root, protected); ok {
+		t.Fatal("protected room resolved as a direct child")
+	}
+	for _, node := range svc.Tree(context.Background(), spaces.Target{Kind: spaces.KindSpace, ID: root}) {
+		if node.RoomID == protected {
+			t.Fatal("protected room appeared in Space tree")
+		}
 	}
 }
 

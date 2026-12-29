@@ -149,17 +149,23 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		s.fail(ctx, msg)
 		return
 	}
-	content, err := s.client.Complete(ctx, s.messages(msg, catalog.prompt), catalog.schema)
+	turn, err := s.completeTurn(ctx, msg, catalog, catalog.prompt)
 	if err != nil {
 		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant inference failed; replying with failure")
 		s.fail(ctx, msg)
 		return
 	}
-	turn, err := parseModelTurn(content, catalog)
-	if err != nil {
-		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant response rejected; replying with failure")
-		s.fail(ctx, msg)
-		return
+	if turn.Action != nil && !s.router.ValidateToolProposal(ctx, msg, *turn.Action) {
+		// One bounded correction turn: the model may apologise, ask a specific
+		// question or choose another available action. It never receives target
+		// or permission internals, and a rejected action is never executed.
+		correction := catalog.prompt + "\nCorrection: your previous proposed action was not valid in this conversation. Do not repeat it. Reply using the same JSON protocol."
+		turn, err = s.completeTurn(ctx, msg, catalog, correction)
+		if err != nil {
+			s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant correction inference failed; replying with failure")
+			s.fail(ctx, msg)
+			return
+		}
 	}
 	if turn.Action != nil {
 		s.router.SubmitToolCall(ctx, msg, *turn.Action)
@@ -181,6 +187,14 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		return
 	}
 	s.router.SendChatText(ctx, msg.Event, replyText)
+}
+
+func (s *Service) completeTurn(ctx context.Context, msg command.ChatMessage, catalog turnCatalog, prompt string) (parsedTurn, error) {
+	content, err := s.client.Complete(ctx, s.messages(msg, prompt), catalog.schema)
+	if err != nil {
+		return parsedTurn{}, err
+	}
+	return parseModelTurn(content, catalog)
 }
 
 func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, ask *command.Clarification) {

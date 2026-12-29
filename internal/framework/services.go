@@ -18,54 +18,116 @@ import (
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
+var (
+	// ErrProtectedRoom is returned for every feature-facing operation on a
+	// room containing a protected account. Such rooms are never manageable.
+	ErrProtectedRoom = errors.New("this room is reserved for server administration and unavailable to Butler")
+)
+
 // RoomsAPI exposes read-only room state and bounded refresh operations.
 // Features never receive the Matrix client or transport bot.
 type RoomsAPI struct {
 	bot *matrix.Bot
 }
 
-func (r *RoomsAPI) IDs() []id.RoomID { return r.bot.RoomIDs() }
+// Protected reports whether a room is sealed by a protected account. It is
+// exposed only so callers can give an actionable refusal; the room itself is
+// invisible through every other method and action.
+func (r *RoomsAPI) Protected(roomID id.RoomID) bool { return r.bot.IsProtectedRoom(roomID) }
 
-func (r *RoomsAPI) Info(roomID id.RoomID) (RoomInfo, bool) { return r.bot.RoomInfo(roomID) }
+func (r *RoomsAPI) IDs() []id.RoomID {
+	all := r.bot.RoomIDs()
+	out := all[:0]
+	for _, roomID := range all {
+		if !r.Protected(roomID) {
+			out = append(out, roomID)
+		}
+	}
+	return out
+}
 
-func (r *RoomsAPI) JoinedMembers(roomID id.RoomID) []id.UserID { return r.bot.JoinedMembers(roomID) }
+func (r *RoomsAPI) Info(roomID id.RoomID) (RoomInfo, bool) {
+	if r.Protected(roomID) {
+		return RoomInfo{}, false
+	}
+	return r.bot.RoomInfo(roomID)
+}
+
+func (r *RoomsAPI) JoinedMembers(roomID id.RoomID) []id.UserID {
+	if r.Protected(roomID) {
+		return nil
+	}
+	return r.bot.JoinedMembers(roomID)
+}
 
 // Members returns a copy of the cached membership states for a room.
 func (r *RoomsAPI) Members(roomID id.RoomID) map[id.UserID]MemberState {
+	if r.Protected(roomID) {
+		return nil
+	}
 	return r.bot.Members(roomID)
 }
 
 func (r *RoomsAPI) Member(roomID id.RoomID, userID id.UserID) (MemberState, bool) {
+	if r.Protected(roomID) {
+		return MemberState{}, false
+	}
 	return r.bot.Member(roomID, userID)
 }
 
 func (r *RoomsAPI) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
+	if r.Protected(roomID) {
+		return nil
+	}
 	return r.bot.ActiveCallMembers(roomID, now)
 }
 
-func (r *RoomsAPI) Fresh(roomID id.RoomID) bool { return r.bot.RoomMetadataFresh(roomID) }
+func (r *RoomsAPI) Fresh(roomID id.RoomID) bool {
+	return !r.Protected(roomID) && r.bot.RoomMetadataFresh(roomID)
+}
 
 func (r *RoomsAPI) RefreshMetadata(ctx context.Context, roomID id.RoomID) error {
+	if r.Protected(roomID) {
+		return ErrProtectedRoom
+	}
 	return r.bot.RefreshRoomMetadata(ctx, roomID)
 }
 
 func (r *RoomsAPI) RefreshState(ctx context.Context, roomID id.RoomID, source string) error {
+	if r.Protected(roomID) {
+		return ErrProtectedRoom
+	}
 	return r.bot.RefreshRoomState(ctx, roomID, source)
 }
 
 func (r *RoomsAPI) RefreshMember(ctx context.Context, roomID id.RoomID, userID id.UserID) (MemberState, bool, error) {
+	if r.Protected(roomID) {
+		return MemberState{}, false, ErrProtectedRoom
+	}
 	return r.bot.RefreshMember(ctx, roomID, userID)
 }
 
-func (r *RoomsAPI) Quarantined(roomID id.RoomID) bool { return r.bot.IsQuarantined(roomID) }
+func (r *RoomsAPI) Quarantined(roomID id.RoomID) bool {
+	return !r.Protected(roomID) && r.bot.IsQuarantined(roomID)
+}
 
 // ResolveRoom resolves a complete room ID or room alias to a room ID.
 func (r *RoomsAPI) ResolveRoom(ctx context.Context, raw string) (id.RoomID, error) {
-	return r.bot.ResolveRoom(ctx, raw)
+	roomID, err := r.bot.ResolveRoom(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if r.Protected(roomID) {
+		return "", ErrProtectedRoom
+	}
+	return roomID, nil
 }
 
 // StateEvent reads one state event content from the homeserver.
 func (r *RoomsAPI) StateEvent(ctx context.Context, roomID id.RoomID, eventType, stateKey string) (map[string]any, bool, error) {
+	if r.Protected(roomID) {
+		return nil, false, ErrProtectedRoom
+	}
 	return r.bot.StateEventContent(ctx, roomID, eventType, stateKey)
 }
 
@@ -193,10 +255,6 @@ func (s *SpaceAPI) Walk(ctx context.Context, spaceID id.RoomID, visit func(WalkI
 
 func (s *SpaceAPI) MaxDepth() int { return s.service.MaxDepth() }
 
-func (s *SpaceAPI) IsAdminRoom(roomID id.RoomID) bool {
-	return s.service.IsHomeserverAdminRoom(roomID)
-}
-
 // JoinRequest describes a rate-limited outbox join request.
 type JoinRequest struct {
 	RoomID    id.RoomID
@@ -235,6 +293,11 @@ type ActionsAPI struct {
 // CreateRoom creates a room with framework-enforced creator power levels and
 // hydrates its state into the shared cache.
 func (a *ActionsAPI) CreateRoom(ctx context.Context, req RoomCreateRequest) (id.RoomID, error) {
+	for _, roomID := range req.AllowedRoomIDs {
+		if a.bot.IsProtectedRoom(roomID) {
+			return "", ErrProtectedRoom
+		}
+	}
 	initial := make([]matrix.RoomStateSpec, 0, len(req.InitialState))
 	for _, state := range req.InitialState {
 		initial = append(initial, matrix.RoomStateSpec{
@@ -250,25 +313,40 @@ func (a *ActionsAPI) CreateRoom(ctx context.Context, req RoomCreateRequest) (id.
 
 // SetRoomJoinRule updates a room's join rule and routing cache.
 func (a *ActionsAPI) SetRoomJoinRule(ctx context.Context, roomID id.RoomID, rule event.JoinRule, allowed ...id.RoomID) error {
+	if a.deny(append([]id.RoomID{roomID}, allowed...)...) {
+		return ErrProtectedRoom
+	}
 	return a.bot.SetRoomJoinRule(ctx, roomID, rule, allowed)
 }
 
 // KickUser removes a joined or invited user from a room.
 func (a *ActionsAPI) KickUser(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	if a.deny(roomID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.KickUser(ctx, roomID, userID, reason)
 }
 
 // AddSpaceChild adds a reciprocal parent/child Space link.
 func (a *ActionsAPI) AddSpaceChild(ctx context.Context, parentID, childID id.RoomID) error {
+	if a.deny(parentID, childID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.AddSpaceChild(ctx, parentID, childID)
 }
 
 // RemoveSpaceLink removes both sides of a parent/child Space link.
 func (a *ActionsAPI) RemoveSpaceLink(ctx context.Context, parentID, childID id.RoomID) error {
+	if a.deny(parentID, childID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.RemoveSpaceLink(ctx, parentID, childID)
 }
 
 func (a *ActionsAPI) EnqueueJoin(req JoinRequest) bool {
+	if a.deny(req.RoomID) {
+		return false
+	}
 	return a.bot.EnqueueJoin(matrix.JoinRequest{
 		RoomID: req.RoomID, Via: append([]string(nil), req.Via...),
 		Reason: req.Reason, Source: req.Source, OnFailure: req.OnFailure,
@@ -276,21 +354,40 @@ func (a *ActionsAPI) EnqueueJoin(req JoinRequest) bool {
 }
 
 func (a *ActionsAPI) Leave(ctx context.Context, roomID id.RoomID, reason string) error {
+	if a.deny(roomID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.LeaveRoom(ctx, roomID, reason)
 }
 
 func (a *ActionsAPI) Invite(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	if a.deny(roomID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.InviteUser(ctx, roomID, userID, reason)
 }
 
 func (a *ActionsAPI) RemoveSpaceChild(ctx context.Context, parentID, childID id.RoomID) error {
+	if a.deny(parentID, childID) {
+		return ErrProtectedRoom
+	}
 	return a.bot.RemoveSpaceChild(ctx, parentID, childID)
+}
+
+func (a *ActionsAPI) deny(roomIDs ...id.RoomID) bool {
+	for _, roomID := range roomIDs {
+		if a.bot.IsProtectedRoom(roomID) {
+			return true
+		}
+	}
+	return false
 }
 
 // MembersAPI wraps local membership and Tuwunel admin capabilities. All
 // operations are expected to be called from bounded feature workers or command
 // handlers, never from unbounded event callbacks.
 type MembersAPI struct {
+	bot    *matrix.Bot
 	forced *forcedjoin.Service
 }
 
@@ -301,14 +398,23 @@ func (m *MembersAPI) ForcedJoinAvailable(ctx context.Context) (bool, error) {
 func (m *MembersAPI) InvalidateForcedJoin() { m.forced.Invalidate() }
 
 func (m *MembersAPI) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id.UserID, via ...string) error {
+	if m.bot.IsProtectedRoom(roomID) {
+		return ErrProtectedRoom
+	}
 	return m.forced.JoinLocalUser(ctx, roomID, userID, via...)
 }
 
 func (m *MembersAPI) MakeRoomAdmin(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	if m.bot.IsProtectedRoom(roomID) {
+		return ErrProtectedRoom
+	}
 	return m.forced.MakeRoomAdmin(ctx, roomID, userID)
 }
 
 func (m *MembersAPI) RoomExists(ctx context.Context, roomID id.RoomID) (bool, error) {
+	if m.bot.IsProtectedRoom(roomID) {
+		return false, ErrProtectedRoom
+	}
 	return m.forced.RoomExists(ctx, roomID)
 }
 

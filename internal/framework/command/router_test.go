@@ -36,6 +36,7 @@ type probeFeature struct {
 	managedCalls    []*feature.CommandContext
 	preflightCalls  int
 	preflightReject error
+	contextCalls    []feature.Target
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
@@ -80,6 +81,16 @@ func (p *probeFeature) Register(h *feature.Host) error {
 				return feature.Response{}, fmt.Errorf("expected local owner role")
 			}
 			return feature.Response{Text: "local owner ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "contextread", Summary: "read context", ContextOnly: true, Effect: feature.EffectReadOnly,
+		Model: &feature.ModelHint{Name: "probe_contextread", Description: "read context"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.contextCalls = append(p.contextCalls, c.Target)
+			return feature.Response{Text: "context ok"}, nil
 		},
 	}); err != nil {
 		return err

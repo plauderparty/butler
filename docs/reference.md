@@ -30,17 +30,17 @@ Direct chats are limited to configured operators and verified target owners. Oth
 !butler space-cleanup scan|prune confirm [--space <id|alias>]
 !butler directory list|unlist|status [--space <id|alias> | --room <id|alias>]
 !butler channel-policy show|allow|deny|chat|reset <feature> [commands|inherit|allow|deny] [--room <id|alias>]
+!butler voice-rooms setup <subspace> [--space <id|alias>]
 !butler voice-rooms enable|disable|status [--space <id|alias>]
 !butler voice-rooms destination-add|destination-remove <subspace> [--space <id|alias>]
 !butler voice-rooms request-channel-set <room> [subspace] [--space <id|alias>]
 !butler voice-rooms request-channel-remove <room> [--space <id|alias>]
 !butler voice-rooms prefix-set <prefix> [--space <id|alias>]
-!butler voice-rooms create <private|public> [users...] [--room <id|alias>]
-!butler voice-rooms create-in <private|public> <subspace> [users...] [--room <id|alias>]
-!butler voice-rooms invite <users...> [--room <id|alias>]
-!butler voice-rooms move <subspace> [--room <id|alias>]
-!butler voice-rooms close [--room <id|alias>]
-!butler voice-rooms mine [--room <id|alias>]
+!butler voice-rooms create [private|public] [subspace] [users...]
+!butler voice-rooms invite <users...>
+!butler voice-rooms move <subspace>
+!butler voice-rooms close [room]
+!butler voice-rooms mine
 ```
 
 Space chats target that Space subtree; channel chats target the channel; direct chats ask for a target. `--space`/`--room` override. Rich-text room/user mentions resolve via their Matrix links. User-list arguments accept space-separated mentions or comma-separated user IDs/localparts.
@@ -71,7 +71,7 @@ All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavail
 
 ## Assistant
 
-Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered, grammar-constrained action proposal, a short reply or a clarifying question. Explicit `!butler` commands work without the model. Requests are stateless (no conversation history): the model receives a terse system prompt, a compact catalog of only the actions executable by that actor in that conversation, and the current message. A user-stated partial room or Space name may be supplied as an untrusted target hint, but Butler resolves it only against already-authorized targets and fails closed when nothing matches. Commands may resolve only feature-owned targets (for example managed temporary voice rooms), and the homeserver admin room is never selectable. Destructive confirmations are shown only after read-only preflight validation and repeat all checks when confirmed. Chat input is limited to 255 visible characters and visible replies to 512. A clarifying question stores one bounded, actor-and-room-scoped note (including compact localpart usernames only) that is consumed by the next accepted reply and expires after five minutes. Failures produce one short, generic reply without technical details; suppressed requests produce none. Framework rate limits, cooldowns, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
+Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered, grammar-constrained action proposal, a short reply or a clarifying question. Explicit `!butler` commands work without the model. Requests are stateless (no conversation history): the model receives a terse system prompt, a compact catalog of only the actions executable by that actor in that conversation, and the current message. The model never supplies a room, Space or target. Butler derives those from the authenticated source conversation and its own authorized choices, and asks the user only when a choice is genuinely needed. Commands may resolve only feature-owned targets, and rooms containing a protected account (the local `@conduit` account or `MATRIX_PROTECTED_USERS`) are never visible or actionable. The homeserver admin room is never selectable either. Destructive confirmations are shown only after read-only preflight validation and repeat all checks when confirmed. Chat input is limited to 255 visible characters and visible replies to 512. A clarifying question stores one bounded, actor-and-room-scoped note (including compact localpart usernames only) that is consumed by the next accepted reply and expires after five minutes. Failures produce one short, generic reply without technical details; suppressed requests produce none. Framework rate limits, cooldowns, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
 
 ## Configuration and deployment
 

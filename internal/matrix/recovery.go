@@ -104,7 +104,7 @@ func (b *Bot) refreshStaleRoomMetadata(ctx context.Context) {
 }
 
 func (b *Bot) publishMetadataRecovered(ctx context.Context, roomID id.RoomID) {
-	if b.bus == nil {
+	if b.bus == nil || b.IsProtectedRoom(roomID) {
 		return
 	}
 	b.bus.Publish(ctx, events.Event{

@@ -586,11 +586,10 @@ func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
 	}
 }
 
-func TestHomeserverAdminRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
+func TestProtectedRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
 	fx := newFixture(t, true)
 	admin := id.RoomID("!admin:test")
-	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
-	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100, "@conduit:test": 100})
 	testsupport.Child(t, fx.fx.Bot, fx.root, admin, true)
 
 	cache := fx.f.spaceCache(context.Background(), fx.root)
