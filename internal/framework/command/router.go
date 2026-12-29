@@ -169,7 +169,7 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 	if len(args) < 2 || strings.EqualFold(args[1], "help") {
 		if len(args) == 1 {
 			if spec, manifest, ok := r.registry.DefaultCommand(featureKey); ok {
-				r.dispatch(ctx, evt, isDM, featureKey, spec, manifest, []string{})
+				r.dispatchParsed(ctx, evt, isDM, featureKey, spec, manifest, nil, nil)
 				return
 			}
 		}
@@ -187,23 +187,13 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 			return
 		}
 		rawArgs = args[1:]
-		command = spec.Name
 	}
 	rest, explicit, err := parseTargetFlags(rawArgs)
 	if err != nil {
 		r.reply(ctx, evt, err.Error())
 		return
 	}
-	r.dispatchParsed(ctx, evt, isDM, featureKey, command, spec, manifest, rest, explicit)
-}
-
-func (r *Router) dispatch(ctx context.Context, evt *event.Event, isDM bool, featureKey string, spec framework.CommandSpec, manifest framework.Manifest, rawArgs []string) {
-	rest, explicit, err := parseTargetFlags(rawArgs)
-	if err != nil {
-		r.reply(ctx, evt, err.Error())
-		return
-	}
-	r.dispatchParsed(ctx, evt, isDM, featureKey, spec.Name, spec, manifest, rest, explicit)
+	r.dispatchParsed(ctx, evt, isDM, featureKey, spec, manifest, rest, explicit)
 }
 
 func parseCLIArguments(spec framework.CommandSpec, positional []string) (framework.Arguments, error) {
@@ -228,7 +218,7 @@ func parseCLIArguments(spec framework.CommandSpec, positional []string) (framewo
 	return spec.ValidateArguments(input)
 }
 
-func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, featureKey, command string, spec framework.CommandSpec, manifest framework.Manifest, rest []string, explicit *explicitTarget) {
+func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, featureKey string, spec framework.CommandSpec, manifest framework.Manifest, rest []string, explicit *explicitTarget) {
 	arguments, err := parseCLIArguments(spec, rest)
 	if err != nil {
 		r.reply(ctx, evt, fmt.Sprintf("%s\nUsage: %s", err.Error(), commandUsage(featureKey, spec)))

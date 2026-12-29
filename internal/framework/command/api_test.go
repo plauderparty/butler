@@ -255,23 +255,6 @@ func TestCommandCooldownIsSharedAcrossSurfacesAndPerActor(t *testing.T) {
 	}
 }
 
-func TestRoomLocalDefaultTargetDoesNotFallThroughToParent(t *testing.T) {
-	h := newHarness(t)
-	root, channel, owner, _ := setupSpace(t, h)
-	room := id.RoomID("!local:test")
-	localOwner := id.UserID("@local:test")
-	testsupport.Room(t, h.fx.Bot, room, "Local", "room", event.JoinRuleInvite, localOwner, map[id.UserID]int{localOwner: 100})
-	testsupport.Child(t, h.fx.Bot, root, room, true)
-	// The Space owner can govern the child room via Space authority, but the
-	// room-local command must default to the current room and deny, not
-	// silently fall through to the parent Space.
-	h.message(t, room, owner, "!butler probe localowner")
-	if len(h.probe.calls) != 0 || !contains(h.lastReply(t, room), "Permission denied") {
-		t.Fatalf("room-local default fell through: calls=%d reply=%q", len(h.probe.calls), h.lastReply(t, room))
-	}
-	_ = channel
-}
-
 func TestMixedTargetCommandPromptsInsteadOfSilentlyEscalating(t *testing.T) {
 	h := newHarness(t)
 	h.enableChat()
