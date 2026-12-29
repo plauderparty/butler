@@ -44,30 +44,32 @@ type Bot struct {
 	log zerolog.Logger
 	mdb *pbutil.DB
 
-	service           *appservice.Service
-	clientMu          sync.RWMutex
-	cli               *mautrix.Client
-	cryptoMu          sync.RWMutex
-	crypto            *cryptohelper.CryptoHelper
-	processor         *appserviceProcessor
-	stickyDecrypt     stickyDecryptCache
-	workers           sync.Once
-	transactionsReady atomic.Bool
+	service                 *appservice.Service
+	clientMu                sync.RWMutex
+	cli                     *mautrix.Client
+	cryptoMu                sync.RWMutex
+	crypto                  *cryptohelper.CryptoHelper
+	processor               *appserviceProcessor
+	stickyDecrypt           stickyDecryptCache
+	workers                 sync.Once
+	transactionsReady       atomic.Bool
+	legacyCryptoCleanupDone atomic.Bool
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
 
-	persistMu      sync.Mutex
-	memberMirrorMu sync.Mutex
-	roomsMu        sync.RWMutex
-	rooms          map[id.RoomID]*RoomInfo
-	staleRooms     map[id.RoomID]struct{}
-	members        map[id.RoomID]map[id.UserID]MemberState
-	roomIDs        map[id.RoomID]string
-	accountDirect  map[id.RoomID]struct{}
-	pendingCount   map[id.RoomID]struct{}
-	lastCountWrite map[id.RoomID]time.Time
-	memberCh       chan MemberUpdate
+	persistMu          sync.Mutex
+	persistedRevisions map[id.RoomID]uint64
+	memberMirrorMu     sync.Mutex
+	roomsMu            sync.RWMutex
+	rooms              map[id.RoomID]*RoomInfo
+	staleRooms         map[id.RoomID]struct{}
+	members            map[id.RoomID]map[id.UserID]MemberState
+	roomIDs            map[id.RoomID]string
+	accountDirect      map[id.RoomID]struct{}
+	pendingCount       map[id.RoomID]struct{}
+	lastCountWrite     map[id.RoomID]time.Time
+	memberCh           chan MemberUpdate
 
 	usersMu  sync.Mutex
 	userSeen map[string]string

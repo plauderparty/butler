@@ -60,6 +60,33 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 	return b, app
 }
 
+func TestOutboxClassifiesMautrixHTTPErrors(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge} {
+		err := error(mautrix.HTTPError{Response: &http.Response{StatusCode: status}})
+		if !isPermanentSendError(err) {
+			t.Fatalf("HTTP %d not classified as permanent", status)
+		}
+	}
+	if isPermanentSendError(mautrix.HTTPError{Response: &http.Response{StatusCode: http.StatusInternalServerError}}) {
+		t.Fatal("HTTP 500 classified as permanent")
+	}
+	header := make(http.Header)
+	header.Set("Retry-After", "7")
+	delay, ok := retryAfter(error(mautrix.HTTPError{
+		Response: &http.Response{StatusCode: http.StatusTooManyRequests, Header: header},
+	}))
+	if !ok || delay != 7*time.Second {
+		t.Fatalf("Retry-After delay = %s, %v; want 7s, true", delay, ok)
+	}
+	delay, ok = retryAfter(error(mautrix.HTTPError{
+		Response:     &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header)},
+		ResponseBody: `{"retry_after_ms":2500}`,
+	}))
+	if !ok || delay != 2500*time.Millisecond {
+		t.Fatalf("JSON retry delay = %s, %v; want 2.5s, true", delay, ok)
+	}
+}
+
 // TestOutboxRefusesPlaintextInEncryptedRoom is the security regression test:
 // with E2EE unavailable, the message must be dead-lettered and nothing may
 // reach the homeserver.
@@ -95,6 +122,19 @@ func TestPersistRoomSerializesConcurrentMirrorWrites(t *testing.T) {
 	}
 	if len(records) != 1 {
 		t.Fatalf("room records = %d, want 1", len(records))
+	}
+
+	// A slower writer holding an older snapshot must not overwrite a newer row.
+	oldSnapshot := b.mutateRoom(roomID, func(info *RoomInfo) { info.Name = "Older" })
+	snap := b.mutateRoom(roomID, func(info *RoomInfo) { info.Name = "Newer" })
+	b.persistRoom(snap)
+	b.persistRoom(oldSnapshot)
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms, "room_id = {:r}", map[string]any{"r": string(roomID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.GetString(pb.FieldName); got != "Newer" {
+		t.Fatalf("stale snapshot overwrote room name: %q", got)
 	}
 }
 

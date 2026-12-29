@@ -108,6 +108,10 @@ type RoomInfo struct {
 	BlockedReason string
 	OwnerKicked   bool
 	LastEventAt   time.Time
+
+	// revision orders in-memory snapshots so a stale persist call cannot
+	// overwrite a newer row when concurrent mutations race on the writer lock.
+	revision uint64
 }
 
 // IsCreator reports whether userID is the room creator or an additional

@@ -296,7 +296,9 @@ func (b *Bot) mutateRoom(roomID id.RoomID, fn func(*RoomInfo)) RoomInfo {
 		info = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom}
 		b.rooms[roomID] = info
 	}
+	nextRevision := info.revision + 1
 	fn(info)
+	info.revision = nextRevision
 	return cloneRoomInfo(info)
 }
 
@@ -425,6 +427,12 @@ func (b *Bot) upsertMemberRecord(u MemberUpdate) error {
 func (b *Bot) persistRoom(info RoomInfo) {
 	b.persistMu.Lock()
 	defer b.persistMu.Unlock()
+	if b.persistedRevisions == nil {
+		b.persistedRevisions = make(map[id.RoomID]uint64)
+	}
+	if info.revision != 0 && info.revision <= b.persistedRevisions[info.RoomID] {
+		return
+	}
 	b.roomsMu.RLock()
 	recID := b.roomIDs[info.RoomID]
 	b.roomsMu.RUnlock()
@@ -481,6 +489,9 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	b.roomsMu.Lock()
 	b.roomIDs[info.RoomID] = rec.Id
 	b.roomsMu.Unlock()
+	if info.revision > b.persistedRevisions[info.RoomID] {
+		b.persistedRevisions[info.RoomID] = info.revision
+	}
 }
 
 func setJSONFields(b *Bot, rec *core.Record, fields map[string]any) {
@@ -606,6 +617,9 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 		}
 		if len(b.members[roomID]) > 0 {
 			info.MemberCount = countJoinedMembers(b.members[roomID])
+		}
+		if previous := b.rooms[roomID]; previous != nil {
+			info.revision = previous.revision
 		}
 		b.rooms[roomID] = info
 		b.roomIDs[roomID] = rec.Id

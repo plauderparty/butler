@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -230,7 +233,7 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 				o.fail(rec.Id, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
 				return
 			}
-			encrypted, err := crypto.Encrypt(ctx, roomID, evtType, content)
+			encrypted, err := crypto.Encrypt(sendCtx, roomID, evtType, content)
 			if err != nil {
 				o.fail(rec.Id, fmt.Errorf("encrypt message: %w", err), false)
 				return
@@ -249,6 +252,9 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 
 	if err := o.messageSent(rec.Id, eventID); err != nil {
 		o.log.Warn().Err(err).Msg("failed to mark outbox row as sent")
+		// Leave the row retryable instead of stuck in "sending" until restart.
+		// The homeserver deduplicates the retry by the persisted transaction ID.
+		o.fail(rec.Id, fmt.Errorf("record sent event: %w", err), false)
 	}
 }
 
@@ -350,12 +356,21 @@ func (o *Outbox) cancel(recID, reason string) {
 	}
 }
 
+// asHTTPError extracts the HTTP response metadata from a mautrix error.
+func asHTTPError(err error) (mautrix.HTTPError, bool) {
+	var httpErr mautrix.HTTPError
+	if err == nil || !errors.As(err, &httpErr) {
+		return mautrix.HTTPError{}, false
+	}
+	return httpErr, true
+}
+
 func isPermanentSendError(err error) bool {
 	if errors.Is(err, mautrix.MForbidden) {
 		return true
 	}
-	var httpErr *mautrix.HTTPError
-	if errors.As(err, &httpErr) && httpErr.Response != nil {
+	httpErr, ok := asHTTPError(err)
+	if ok && httpErr.Response != nil {
 		switch httpErr.Response.StatusCode {
 		case 400, 403, 404, 413:
 			return true
@@ -365,11 +380,8 @@ func isPermanentSendError(err error) bool {
 }
 
 func retryAfter(err error) (time.Duration, bool) {
-	var httpErr *mautrix.HTTPError
-	if !errors.As(err, &httpErr) {
-		return 0, false
-	}
-	if httpErr.Response == nil || httpErr.Response.StatusCode != 429 {
+	httpErr, ok := asHTTPError(err)
+	if !ok || httpErr.Response == nil || httpErr.Response.StatusCode != http.StatusTooManyRequests {
 		return 0, false
 	}
 	var body struct {
@@ -377,6 +389,16 @@ func retryAfter(err error) (time.Duration, bool) {
 	}
 	if json.Unmarshal([]byte(httpErr.ResponseBody), &body) == nil && body.RetryAfterMS > 0 {
 		return time.Duration(body.RetryAfterMS) * time.Millisecond, true
+	}
+	if value := strings.TrimSpace(httpErr.Response.Header.Get("Retry-After")); value != "" {
+		if seconds, parseErr := strconv.Atoi(value); parseErr == nil && seconds > 0 {
+			return time.Duration(seconds) * time.Second, true
+		}
+		if at, parseErr := http.ParseTime(value); parseErr == nil {
+			if delay := time.Until(at); delay > 0 {
+				return delay, true
+			}
+		}
 	}
 	return 5 * time.Second, true
 }
