@@ -610,8 +610,6 @@ func (f *Feature) finishJob(job *core.Record, status, reason, mode string) {
 		log.Info().Str("mode", job.GetString(pb.FieldJobMode)).Msg("member-follow enrollment complete")
 	case pb.JobSkipped:
 		log.Info().Str("reason", reason).Str("mode", job.GetString(pb.FieldJobMode)).Msg("member-follow job skipped")
-	default:
-		log.Info().Str("status", status).Str("reason", reason).Msg("member-follow job updated")
 	}
 }
 
@@ -625,18 +623,22 @@ func (f *Feature) deleteJob(job *core.Record, reason string) {
 }
 
 func (f *Feature) jobLog(job *core.Record) zerolog.Logger {
-	return f.log.With().
-		Str("space_id", job.GetString(pb.FieldJobSpaceID)).
-		Str("room_id", job.GetString(pb.FieldJobRoomID)).
-		Str("user_id", job.GetString(pb.FieldJobUserID)).
-		Logger()
+	return f.memberLog(
+		job.GetString(pb.FieldJobSpaceID),
+		job.GetString(pb.FieldJobRoomID),
+		job.GetString(pb.FieldJobUserID),
+	)
 }
 
-func (f *Feature) targetLog(spaceID, roomID id.RoomID, userID id.UserID) zerolog.Logger {
+func (f *Feature) targetLog(spaceID id.RoomID, roomID id.RoomID, userID id.UserID) zerolog.Logger {
+	return f.memberLog(string(spaceID), string(roomID), string(userID))
+}
+
+func (f *Feature) memberLog(spaceID, roomID, userID string) zerolog.Logger {
 	return f.log.With().
-		Str("space_id", string(spaceID)).
-		Str("room_id", string(roomID)).
-		Str("user_id", string(userID)).
+		Str("space_id", spaceID).
+		Str("room_id", roomID).
+		Str("user_id", userID).
 		Logger()
 }
 
