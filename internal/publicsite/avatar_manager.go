@@ -408,10 +408,15 @@ func (m *avatarManager) process(ctx context.Context, job avatarJob) {
 	if changed {
 		m.records[job.Token] = record
 		m.clearRetryLocked(job.Token)
+		m.pruned = false
 	}
 	err = nil
 	if changed {
 		err = m.persistLocked()
+		if err == nil {
+			m.pruneFilesLocked()
+			m.pruned = true
+		}
 	}
 	m.mu.Unlock()
 	if changed {
