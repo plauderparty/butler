@@ -101,7 +101,7 @@ var (
 			"community.openInMatrix":       "Open in Matrix",
 			"community.participantsLabel":  "People in call",
 			"community.unnamedParticipant": "Unnamed participant",
-			"community.activityNote":       "Voice presence comes from Matrix call state and may be incomplete. Participants are shown by their room display name; manually listed channels may not be publicly joinable.",
+			"community.activityNote":       "Voice presence comes from Matrix call membership events in channels Butler has joined and may be incomplete. Participants are shown by their room display name; manually listed channels may not be publicly joinable.",
 
 			"notfound.community": "This community is not published or no longer listed.",
 			"notfound.backHome":  "Back to overview",
@@ -170,7 +170,7 @@ var (
 			"community.openInMatrix":       "In Matrix öffnen",
 			"community.participantsLabel":  "Personen im Gespräch",
 			"community.unnamedParticipant": "Unbenannte Person",
-			"community.activityNote":       "Die Sprachpräsenz stammt aus dem Matrix-Anrufstatus und kann unvollständig sein. Teilnehmende werden mit ihrem Raumnamen angezeigt; manuell gelistete Kanäle sind möglicherweise nicht öffentlich beitretbar.",
+			"community.activityNote":       "Die Sprachpräsenz stammt aus Matrix-Anrufs-Mitgliedschaftsereignissen in Kanälen, denen Butler beigetreten ist, und kann unvollständig sein. Teilnehmende werden mit ihrem Raumnamen angezeigt; manuell gelistete Kanäle sind möglicherweise nicht öffentlich beitretbar.",
 
 			"notfound.community": "Diese Community ist nicht veröffentlicht oder nicht mehr gelistet.",
 			"notfound.backHome":  "Zurück zur Übersicht",
