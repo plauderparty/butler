@@ -267,6 +267,27 @@ func TestForcedJoinPassesChildViaServers(t *testing.T) {
 	}
 }
 
+func TestJoinedSubSpaceJoinsEnabledParentSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!sub:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, root, sub, false)
+	testsupport.Member(t, fx.fx.Bot, root, fx.fx.Bot.UserID(), "leave")
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	info, ok := fx.fx.Bot.RoomInfo(root)
+	if !ok || info.Membership != event.MembershipJoin {
+		t.Fatalf("parent Space not joined: %+v, ok=%v", info, ok)
+	}
+	if calls := fx.hs.AdminJoinCalls(); len(calls) == 0 || calls[0].RoomID != root {
+		t.Fatalf("admin join calls = %+v, want parent Space %s", calls, root)
+	}
+}
+
 func TestHomeserverAdminRoomIsNeverFollowedOrManaged(t *testing.T) {
 	fx := newFixture(t, true)
 	root := id.RoomID("!space:test")

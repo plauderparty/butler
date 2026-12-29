@@ -152,13 +152,85 @@ func (f *Feature) reconcile(ctx context.Context) {
 		f.log.Warn().Err(err).Msg("failed to load bot-follow settings")
 		return
 	}
+	enabled := make(map[id.RoomID]bool)
+	for _, st := range settings {
+		if st.TargetType == spaces.KindSpace {
+			enabled[st.TargetID] = true
+		}
+	}
 	available, _ := f.host.ForcedJoin().Availability(ctx)
+	available = f.joinEnabledParents(ctx, enabled, available)
 	for _, st := range settings {
 		if st.TargetType != spaces.KindSpace || ctx.Err() != nil {
 			continue
 		}
 		available = f.reconcileSpace(ctx, st.TargetID, available)
 	}
+}
+
+// joinEnabledParents climbs from any joined Space to enabled parent Spaces so
+// a manually joined sub-Space cannot leave Butler outside its enabled tree.
+func (f *Feature) joinEnabledParents(ctx context.Context, enabled map[id.RoomID]bool, forcedAvailable bool) bool {
+	queue := make([]id.RoomID, 0)
+	queued := make(map[id.RoomID]bool)
+	for _, roomID := range f.host.Bot().RoomIDs() {
+		info, ok := f.host.Bot().RoomInfo(roomID)
+		if ok && info.Membership == event.MembershipJoin && info.IsSpace() {
+			queue = append(queue, roomID)
+			queued[roomID] = true
+		}
+	}
+	attempted := make(map[id.RoomID]bool)
+	for len(queue) > 0 && ctx.Err() == nil {
+		roomID := queue[0]
+		queue = queue[1:]
+		for _, parent := range f.host.Spaces().Parents(roomID) {
+			if !enabled[parent.RoomID] {
+				continue
+			}
+			if info, ok := f.host.Bot().RoomInfo(parent.RoomID); ok && info.Membership == event.MembershipJoin {
+				if !queued[parent.RoomID] {
+					queued[parent.RoomID] = true
+					queue = append(queue, parent.RoomID)
+				}
+				continue
+			}
+			if attempted[parent.RoomID] {
+				continue
+			}
+			attempted[parent.RoomID] = true
+			key := retryKey{spaceID: parent.RoomID, roomID: roomID}
+			if !f.retries.Ready(key) {
+				continue
+			}
+			if forcedAvailable {
+				err := f.forcedJoinBot(ctx, parent.RoomID, parent.Via)
+				if err == nil {
+					f.retries.Clear(key)
+					if !queued[parent.RoomID] {
+						queued[parent.RoomID] = true
+						queue = append(queue, parent.RoomID)
+					}
+					continue
+				}
+				if errors.Is(err, forcedjoin.ErrNotServerAdmin) {
+					forcedAvailable = false
+					f.host.ForcedJoin().Invalidate()
+				}
+				f.log.Debug().Err(err).Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Msg("forced parent Space join failed")
+			}
+			f.retries.Defer(key)
+			if len(parent.Via) > 0 && f.host.Bot().EnqueueJoin(matrix.JoinRequest{
+				RoomID: parent.RoomID,
+				Via:    parent.Via,
+				Reason: "bot space parent follow",
+				Source: matrix.JoinSourceFeatureBotFollow,
+			}) {
+				f.log.Debug().Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Msg("queued join for parent Space")
+			}
+		}
+	}
+	return forcedAvailable
 }
 
 func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedAvailable bool) bool {
@@ -175,21 +247,14 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 	for _, rec := range existing {
 		records[rec.roomID] = rec
 	}
-	maxDepth := f.host.Bot().Settings().SpaceMaxDepth
-	if maxDepth <= 0 {
-		maxDepth = f.host.Bot().Config().Matrix.SpaceMaxDepth
-	}
 	walk := &spaceWalker{
 		f:               f,
 		ctx:             ctx,
 		spaceID:         spaceID,
 		forcedAvailable: forcedAvailable,
-		maxDepth:        maxDepth,
 		records:         records,
 		seen:            make(map[id.RoomID]bool),
-		visited:         map[id.RoomID]bool{spaceID: true},
 		complete:        true,
-		queue:           []walkItem{{id: spaceID}},
 	}
 	walk.run()
 	if ctx.Err() != nil {
@@ -221,11 +286,6 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 	return walk.forcedAvailable
 }
 
-type walkItem struct {
-	id    id.RoomID
-	depth int
-}
-
 // spaceWalker reconciles one enabled Space and its complete nested subtree.
 // Unknown children are joined first; their resulting state is then verified
 // before they are claimed or traversed as sub-Spaces.
@@ -234,41 +294,17 @@ type spaceWalker struct {
 	ctx             context.Context
 	spaceID         id.RoomID
 	forcedAvailable bool
-	maxDepth        int
 	records         map[id.RoomID]followRecord
 	seen            map[id.RoomID]bool
-	visited         map[id.RoomID]bool
 	complete        bool
-	queue           []walkItem
 }
 
 func (w *spaceWalker) run() {
-	for len(w.queue) > 0 {
-		if w.ctx.Err() != nil {
-			return
-		}
-		cur := w.queue[0]
-		w.queue = w.queue[1:]
-		parent, ok := w.f.host.Bot().RoomInfo(cur.id)
-		if !ok || parent.Membership != event.MembershipJoin || !parent.IsSpace() {
-			continue
-		}
-		if cur.depth >= w.maxDepth {
-			if len(parent.SpaceChildren) > 0 {
-				w.complete = false
-			}
-			continue
-		}
-		for _, child := range w.f.host.Spaces().Children(cur.id) {
-			if w.visited[child.RoomID] {
-				continue
-			}
-			w.visited[child.RoomID] = true
-			w.seen[child.RoomID] = true
-			if w.followChild(cur.id, child) {
-				w.queue = append(w.queue, walkItem{id: child.RoomID, depth: cur.depth + 1})
-			}
-		}
+	if !w.f.host.Spaces().Walk(w.ctx, w.spaceID, func(item spaces.WalkItem) bool {
+		w.seen[item.Child.RoomID] = true
+		return w.followChild(item.ParentID, item.Child)
+	}) {
+		w.complete = false
 	}
 }
 

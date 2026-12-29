@@ -172,8 +172,20 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	if err := f.host.SetEnabled(spaces.KindSpace, root, true, nil, owner); err != nil {
 		t.Fatal(err)
 	}
+	if cache := f.spaceCache(context.Background(), root); !cache.targets[root] {
+		t.Fatal("parent Space was excluded from member-follow targets")
+	}
 	f.reconcile(context.Background())
 	f.processJobs(context.Background())
+	rootJob, err := fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(root), "u": string(alice)})
+	if err != nil {
+		t.Fatalf("sub-Space-only member did not receive a parent Space job: %v", err)
+	}
+	if rootJob.GetString(pb.FieldStatus) != pb.JobDone || rootJob.GetString(pb.FieldJobMode) != "invite" {
+		t.Fatalf("parent job status=%q mode=%q err=%q", rootJob.GetString(pb.FieldStatus), rootJob.GetString(pb.FieldJobMode), rootJob.GetString(pb.FieldLastError))
+	}
 	job, err := fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
 		"room_id = {:r} && user_id = {:u}",
 		map[string]any{"r": string(channel), "u": string(alice)})
@@ -217,11 +229,11 @@ func TestMemberFollowJoinCommandForceJoinsSpecifiedUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "@testuser:test") {
+	if !contains(resp.Text, "Force-joined: 2") || !contains(resp.Text, "@testuser:test") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	if fx.hs.AdminJoins() != 1 {
-		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
+	if fx.hs.AdminJoins() != 2 {
+		t.Fatalf("admin joins = %d, want 2", fx.hs.AdminJoins())
 	}
 }
 
@@ -237,11 +249,11 @@ func TestMemberFollowJoinCommandInviteFallbackAndBans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(resp.Text, "Invited: 1") || !contains(resp.Text, "invite fallback") {
+	if !contains(resp.Text, "Invited: 2") || !contains(resp.Text, "invite fallback") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	if fx.hs.Invites(fx.channel) != 1 {
-		t.Fatalf("invites = %d, want 1", fx.hs.Invites(fx.channel))
+	if fx.hs.Invites(fx.channel) != 1 || fx.hs.Invites(fx.root) != 1 {
+		t.Fatalf("invites root=%d channel=%d, want 1 each", fx.hs.Invites(fx.root), fx.hs.Invites(fx.channel))
 	}
 
 	forced := newFixture(t, true)
@@ -255,8 +267,10 @@ func TestMemberFollowJoinCommandInviteFallbackAndBans(t *testing.T) {
 	if !contains(resp.Text, "Skipped (banned/left): 1") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	if forced.hs.AdminJoins() != 0 {
-		t.Fatal("banned user was force-joined")
+	for _, call := range forced.hs.AdminJoinCalls() {
+		if call.RoomID == forced.channel {
+			t.Fatal("banned user was force-joined to the channel")
+		}
 	}
 }
 
@@ -318,14 +332,14 @@ func TestJoinCommandExplainsRemoteUserInvite(t *testing.T) {
 	if !contains(resp.Text, "invite (remote user; Tuwunel forced join only supports local users)") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	if !contains(resp.Text, "Invited: 1") {
+	if !contains(resp.Text, "Invited: 2") {
 		t.Fatalf("response = %q", resp.Text)
 	}
 	if fx.hs.AdminJoins() != 0 {
 		t.Fatalf("remote user used forced join: %d", fx.hs.AdminJoins())
 	}
-	if fx.hs.Invites(fx.channel) != 1 {
-		t.Fatalf("remote user invites = %d, want 1", fx.hs.Invites(fx.channel))
+	if fx.hs.Invites(fx.channel) != 1 || fx.hs.Invites(fx.root) != 1 {
+		t.Fatalf("remote user invites root=%d channel=%d, want 1 each", fx.hs.Invites(fx.root), fx.hs.Invites(fx.channel))
 	}
 }
 
@@ -344,11 +358,11 @@ func TestJoinCommandContinuesForcingAfterRoomSpecificFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "Failed: 1") || !contains(resp.Text, "Mode: forced join (Tuwunel)") {
+	if !contains(resp.Text, "Force-joined: 2") || !contains(resp.Text, "Failed: 1") || !contains(resp.Text, "Mode: forced join (Tuwunel)") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	if fx.hs.AdminJoins() != 2 {
-		t.Fatalf("admin joins = %d, want 2", fx.hs.AdminJoins())
+	if fx.hs.AdminJoins() != 3 {
+		t.Fatalf("admin joins = %d, want 3", fx.hs.AdminJoins())
 	}
 	if fx.hs.Invites(fx.channel)+fx.hs.Invites(other) != 0 {
 		t.Fatal("room-specific failure fell back to invites")
@@ -368,7 +382,7 @@ func TestJoinCommandRefreshesStaleCachedJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "Already joined/invited: 0") {
+	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "Already joined/invited: 1") {
 		t.Fatalf("response = %q", resp.Text)
 	}
 	if fx.hs.AdminJoins() != 1 {

@@ -262,6 +262,68 @@ func (s *Service) joined(roomID id.RoomID, actor id.UserID) bool {
 	return false
 }
 
+// WalkItem describes one declared child encountered while walking a Space.
+type WalkItem struct {
+	ParentID id.RoomID
+	Depth    int
+	Child    Child
+}
+
+// WalkVisitor is called once for every child in a Space tree. Returning true
+// descends into that child when it is a known joined sub-Space.
+type WalkVisitor func(WalkItem) bool
+
+// Walk traverses the declared Space hierarchy breadth-first. It visits each
+// child once, bounds recursion by space_max_depth and stops on context
+// cancellation. The return value is false when part of the tree could not be
+// traversed due to the depth limit or cancellation.
+func (s *Service) Walk(ctx context.Context, spaceID id.RoomID, visit WalkVisitor) bool {
+	if spaceID == "" || visit == nil {
+		return true
+	}
+	info, ok := s.bot.RoomInfo(spaceID)
+	if !ok || !info.IsSpace() {
+		return true
+	}
+	maxDepth := s.bot.Settings().SpaceMaxDepth
+	if maxDepth <= 0 {
+		maxDepth = s.bot.Config().Matrix.SpaceMaxDepth
+	}
+	type queueItem struct {
+		id    id.RoomID
+		depth int
+	}
+	queue := []queueItem{{id: spaceID}}
+	visited := map[id.RoomID]struct{}{spaceID: {}}
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return false
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		parent, ok := s.bot.RoomInfo(cur.id)
+		if !ok || parent.Membership != event.MembershipJoin || !parent.IsSpace() {
+			continue
+		}
+		if cur.depth >= maxDepth {
+			if len(parent.SpaceChildren) > 0 {
+				return false
+			}
+			continue
+		}
+		for _, child := range s.Children(cur.id) {
+			if _, seen := visited[child.RoomID]; seen {
+				continue
+			}
+			visited[child.RoomID] = struct{}{}
+			if visit(WalkItem{ParentID: cur.id, Depth: cur.depth + 1, Child: child}) {
+				queue = append(queue, queueItem{id: child.RoomID, depth: cur.depth + 1})
+			}
+		}
+	}
+	return true
+}
+
 // Tree expands a target. A Space returns its declared subtree (including the
 // root); a room returns only that room. Reciprocal links remain recorded via
 // Node.Verified for private-channel and authority checks.
@@ -276,52 +338,82 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 	if target.Kind == KindRoom || !info.IsSpace() {
 		return []Node{{RoomID: target.ID, Kind: KindRoom, Joined: info.Membership == event.MembershipJoin, Verified: true, Info: info}}
 	}
-	maxDepth := s.bot.Settings().SpaceMaxDepth
-	if maxDepth <= 0 {
-		maxDepth = s.bot.Config().Matrix.SpaceMaxDepth
-	}
-	type queueItem struct {
-		id    id.RoomID
-		depth int
-		info  matrix.RoomInfo
-	}
 	rootJoined := info.Membership == event.MembershipJoin
 	root := Node{RoomID: target.ID, Kind: KindSpace, Joined: rootJoined, Verified: rootJoined, Info: info}
 	out := []Node{root}
-	queue := []queueItem{{id: target.ID, depth: 0, info: info}}
-	visited := map[id.RoomID]struct{}{target.ID: {}}
-	for len(queue) > 0 && len(out) < 1000 {
-		if ctx.Err() != nil {
-			break
+	s.Walk(ctx, target.ID, func(item WalkItem) bool {
+		if len(out) >= 1000 {
+			return false
 		}
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.depth >= maxDepth {
+		child := item.Child
+		node := Node{
+			RoomID:   child.RoomID,
+			Kind:     KindRoom,
+			ParentID: item.ParentID,
+			Via:      child.Via,
+			Joined:   child.Known && child.Info.Membership == event.MembershipJoin,
+			Verified: child.Known && child.Reciprocal,
+			Info:     child.Info,
+		}
+		if child.Known && child.Info.IsSpace() {
+			node.Kind = KindSpace
+		}
+		out = append(out, node)
+		return node.Kind == KindSpace && child.Known && node.Joined
+	})
+	return out
+}
+
+// Parent describes a Space that declares or is declared as a parent of a room.
+type Parent struct {
+	RoomID id.RoomID
+	Via    []string
+}
+
+// Parents returns known parent Spaces for roomID from both m.space.parent and
+// cached parent m.space.child declarations, with deterministic ordering.
+func (s *Service) Parents(roomID id.RoomID) []Parent {
+	info, ok := s.bot.RoomInfo(roomID)
+	if !ok {
+		return nil
+	}
+	viaByParent := make(map[id.RoomID][]string)
+	add := func(parentID id.RoomID, via []string) {
+		if parentID == "" || parentID == roomID {
+			return
+		}
+		if parentInfo, known := s.bot.RoomInfo(parentID); known && !parentInfo.IsSpace() {
+			return
+		}
+		viaByParent[parentID] = append(viaByParent[parentID], via...)
+	}
+	for parentID, ref := range info.SpaceParents {
+		add(parentID, ref.Via)
+	}
+	for _, candidate := range s.allRooms() {
+		if !candidate.IsSpace() {
 			continue
 		}
-		for _, child := range s.Children(cur.id) {
-			childID := child.RoomID
-			if _, seen := visited[childID]; seen {
-				continue
-			}
-			visited[childID] = struct{}{}
-			node := Node{
-				RoomID:   childID,
-				Kind:     KindRoom,
-				ParentID: cur.id,
-				Via:      child.Via,
-				Joined:   child.Known && child.Info.Membership == event.MembershipJoin,
-				Verified: child.Known && child.Reciprocal,
-				Info:     child.Info,
-			}
-			if child.Known && child.Info.IsSpace() {
-				node.Kind = KindSpace
-			}
-			out = append(out, node)
-			if node.Kind == KindSpace && child.Known && node.Joined {
-				queue = append(queue, queueItem{id: childID, depth: cur.depth + 1, info: child.Info})
+		ref, declared := candidate.SpaceChildren[roomID]
+		if !declared {
+			continue
+		}
+		add(candidate.RoomID, ref.Via)
+	}
+	ids := make([]id.RoomID, 0, len(viaByParent))
+	for parentID := range viaByParent {
+		ids = append(ids, parentID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]Parent, 0, len(ids))
+	for _, parentID := range ids {
+		via := matrixid.UniqueServerNames(viaByParent[parentID])
+		if len(via) == 0 {
+			if server := matrixid.ServerName(string(parentID)); server != "" {
+				via = []string{server}
 			}
 		}
+		out = append(out, Parent{RoomID: parentID, Via: via})
 	}
 	return out
 }

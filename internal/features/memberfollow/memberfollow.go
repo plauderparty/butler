@@ -310,24 +310,29 @@ func (c *spaceCache) sortedTargets() []id.RoomID {
 
 func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache {
 	c := &spaceCache{targets: make(map[id.RoomID]bool)}
-	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
-	for _, node := range nodes {
-		if !node.Joined {
-			continue
-		}
-		if !node.Verified && spaces.RequiresReciprocal(node.Info) {
-			continue
-		}
-		if f.host.Spaces().IsHomeserverAdminRoom(node.RoomID) {
-			continue
-		}
-		if node.Kind == spaces.KindSpace {
-			c.spaces = append(c.spaces, node.RoomID)
-		}
-		if node.RoomID != spaceID {
-			c.targets[node.RoomID] = true
-		}
+	root, ok := f.host.Bot().RoomInfo(spaceID)
+	if !ok || !root.IsSpace() || root.Membership != event.MembershipJoin || f.host.Spaces().IsHomeserverAdminRoom(spaceID) {
+		return c
 	}
+	c.spaces = append(c.spaces, spaceID)
+	c.targets[spaceID] = true
+	f.host.Spaces().Walk(ctx, spaceID, func(item spaces.WalkItem) bool {
+		child := item.Child
+		if !child.Known || child.Info.Membership != event.MembershipJoin {
+			return false
+		}
+		if !child.Reciprocal && spaces.RequiresReciprocal(child.Info) {
+			return false
+		}
+		if f.host.Spaces().IsHomeserverAdminRoom(child.RoomID) {
+			return false
+		}
+		if child.Info.IsSpace() {
+			c.spaces = append(c.spaces, child.RoomID)
+		}
+		c.targets[child.RoomID] = true
+		return child.Info.IsSpace()
+	})
 	return c
 }
 
