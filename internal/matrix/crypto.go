@@ -48,7 +48,6 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, err)
 	}
-	b.removeLegacyCryptoDevice(ctx, cli, deviceID)
 	cli.DeviceID = deviceID
 	cli.SetAppServiceDeviceID = true
 	var resetAt time.Time

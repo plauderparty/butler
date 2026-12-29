@@ -53,7 +53,6 @@ type Bot struct {
 	stickyDecrypt     stickyDecryptCache
 	workers           sync.Once
 	transactionsReady atomic.Bool
-	legacyCryptoGone  atomic.Bool
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
