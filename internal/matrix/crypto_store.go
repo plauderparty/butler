@@ -6,19 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.mau.fi/util/dbutil"
-	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/id"
 )
 
-func (b *Bot) configuredDeviceID() id.DeviceID {
-	return id.DeviceID(b.cfg.Matrix.DeviceID)
-}
-
 // openCryptoStore returns a crypto store over the shared mautrix database
-// handle. The caller owns the shared handle, so only app shutdown may close it.
+// handle. The device ID is assigned after identity resolution, before an
+// OlmAccount is created. The caller owns the shared handle, so only app
+// shutdown may close it.
 func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, error) {
 	db := b.mdb.Database()
 	if db == nil {
@@ -28,7 +26,7 @@ func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, erro
 		db,
 		dbutil.ZeroLogger(b.log.With().Str("db_section", "crypto").Logger()),
 		"",
-		b.configuredDeviceID(),
+		"",
 		b.cfg.Matrix.PickleKey,
 	)
 	if err := store.DB.Upgrade(ctx); err != nil {
@@ -37,59 +35,68 @@ func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, erro
 	return store, nil
 }
 
-// prepareCryptoDevice makes sure the local crypto store and the homeserver
-// agree on the configured E2EE device. A missing or incomplete local store is
-// treated as a fresh start: old encrypted history is unreadable and the
-// homeserver device identity is replaced under the same configured device ID.
-func (b *Bot) prepareCryptoDevice(
-	ctx context.Context,
-	cli *mautrix.Client,
-	store *crypto.SQLCryptoStore,
-) (reset bool, err error) {
-	configured := b.configuredDeviceID()
-	storedID, err := store.FindDeviceID(ctx)
+// resetCryptoStore clears every local mautrix crypto table while preserving
+// the schema/version table and all PocketBase/application tables. The store
+// handle is then prepared for a brand-new Olm account under deviceID.
+func (b *Bot) resetCryptoStore(ctx context.Context, store *crypto.SQLCryptoStore, deviceID id.DeviceID) error {
+	if store == nil || store.DB == nil || store.DB.RawDB == nil {
+		return errors.New("crypto state store is unavailable")
+	}
+	raw := store.DB.RawDB
+	tx, err := raw.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("read stored crypto device: %w", err)
+		return fmt.Errorf("begin clear crypto state: %w", err)
 	}
-	if storedID != "" && storedID != configured {
-		return false, fmt.Errorf(
-			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
-			storedID, configured,
-		)
-	}
-	account, err := store.GetAccount(ctx)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT name
+		FROM sqlite_master
+		WHERE type = 'table' AND name LIKE 'crypto_%' AND name <> 'crypto_version'
+		ORDER BY name
+	`)
 	if err != nil {
-		return false, fmt.Errorf("read stored Olm account: %w", err)
+		return fmt.Errorf("list crypto state tables: %w", err)
 	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan crypto state table: %w", err)
+		}
+		if !strings.HasPrefix(name, "crypto_") || name == "crypto_version" {
+			_ = rows.Close()
+			return fmt.Errorf("refuse to clear unexpected crypto table %q", name)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate crypto state tables: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close crypto state table list: %w", err)
+	}
+	for _, table := range tables {
+		query := `DELETE FROM "` + strings.ReplaceAll(table, `"`, `""`) + `"`
+		if _, err := tx.ExecContext(ctx, query); err != nil {
+			return fmt.Errorf("clear crypto table %s: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit clear crypto state: %w", err)
+	}
+	committed = true
 
-	if storedID == configured && account != nil && account.Shared {
-		return false, nil
-	}
-
-	b.log.Warn().
-		Str("device_id", configured.String()).
-		Msg("local E2EE state is missing or incomplete; old encrypted messages cannot be decrypted, replacing device identity")
-	if err := b.resetCryptoDevice(ctx, cli, configured); err != nil {
-		return true, err
-	}
-	return true, nil
-}
-
-// resetCryptoDevice replaces the configured E2EE device using MSC4190 device
-// management. The following whoami check in authenticate verifies that MSC4326
-// device masquerading accepts the configured device ID.
-func (b *Bot) resetCryptoDevice(
-	ctx context.Context,
-	cli *mautrix.Client,
-	deviceID id.DeviceID,
-) error {
-	cli.SetAppServiceDeviceID = false
-	deleteErr := cli.DeleteDevice(ctx, deviceID, &mautrix.ReqDeleteDevice[any]{})
-	if deleteErr != nil && !errors.Is(deleteErr, mautrix.MNotFound) {
-		return fmt.Errorf("delete stale E2EE device %q with MSC4190: %w", deviceID, deleteErr)
-	}
-	if err := cli.CreateDeviceMSC4190(ctx, deviceID, b.cfg.Matrix.DeviceName); err != nil {
-		return fmt.Errorf("create replacement E2EE device %q with MSC4190: %w", deviceID, err)
-	}
+	store.DeviceID = deviceID
+	store.Account = nil
+	store.SyncToken = ""
+	store.InitFields()
 	return nil
 }

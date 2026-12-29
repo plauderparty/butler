@@ -7,14 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
-
-	"github.com/plauderparty/butler/internal/pb"
 )
 
 // filterCryptoLogger removes the duplicate warning that mautrix's cryptohelper
@@ -47,10 +44,12 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf("open crypto state store: %w", err))
 	}
-	reset, err := b.prepareCryptoDevice(ctx, cli, store)
+	deviceID, reset, err := b.prepareCryptoDevice(ctx, cli, store)
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, err)
 	}
+	cli.DeviceID = deviceID
+	cli.SetAppServiceDeviceID = true
 	var resetAt time.Time
 	if reset {
 		resetAt = time.Now()
@@ -70,11 +69,10 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 		_ = helper.Close()
 		return b.cryptoFailure(ctx, cli, fmt.Errorf("initialise crypto as appservice device: %w", err))
 	}
-	if configured := b.configuredDeviceID(); cli.DeviceID != configured {
+	if cli.DeviceID != deviceID {
 		_ = helper.Close()
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
-			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
-			cli.DeviceID, configured))
+			"crypto initialization changed active device %q to %q", deviceID, cli.DeviceID))
 	}
 	helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
 		b.stickyDecrypt.restore(evt)
@@ -140,32 +138,6 @@ func (b *Bot) cryptoFailure(ctx context.Context, cli *mautrix.Client, err error)
 	}
 	b.log.Error().Err(err).Msg("continuing without E2EE because MATRIX_E2EE_REQUIRED is false")
 	return nil
-}
-
-func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoHelper, lastErr string) error {
-	collection, err := b.app.FindCollectionByNameOrId(pb.CollectionCryptoStatus)
-	if err != nil {
-		return err
-	}
-	rec, err := b.app.FindRecordById(pb.CollectionCryptoStatus, pb.CryptoStatusRecordID)
-	if err != nil {
-		rec = core.NewRecord(collection)
-		rec.Id = pb.CryptoStatusRecordID
-	}
-	rec.Set(pb.FieldUserID, string(b.UserID()))
-	rec.Set(pb.FieldDeviceID, string(b.DeviceID()))
-	rec.Set(pb.FieldE2EEEnabled, helper != nil)
-	rec.Set(pb.FieldLastError, lastErr)
-	if helper != nil {
-		ident := helper.Machine().OwnIdentity()
-		rec.Set(pb.FieldFingerprint, helper.Machine().Fingerprint())
-		if ident != nil {
-			rec.Set(pb.FieldIdentityKey, string(ident.IdentityKey))
-			rec.Set(pb.FieldSigningKey, string(ident.SigningKey))
-		}
-		rec.Set(pb.FieldLastKeySync, time.Now().UTC())
-	}
-	return b.app.Save(rec)
 }
 
 // IsEncrypted reports whether messages to the room must be encrypted. It is

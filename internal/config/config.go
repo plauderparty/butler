@@ -64,7 +64,6 @@ type Matrix struct {
 	AppserviceSocketMode   os.FileMode
 	AppserviceEventMode    string
 
-	DeviceID   string
 	DeviceName string
 
 	DisplayName        string
@@ -142,7 +141,6 @@ func Defaults() *Config {
 			AppserviceURL:        "unix:///run/butler/appservice.sock",
 			AppserviceSocketMode: appservice.DefaultSocketMode,
 			AppserviceEventMode:  EventModeSync,
-			DeviceID:             "BUTLER",
 			DeviceName:           "Butler",
 			DisplayName:          "Butler",
 			AvatarSyncInterval:   defaultAvatarSyncInterval,
@@ -200,7 +198,6 @@ func Load() (*Config, error) {
 		}
 		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
 	}
-	cfg.Matrix.DeviceID = envString("MATRIX_DEVICE_ID", cfg.Matrix.DeviceID)
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
 	if cfg.Matrix.AvatarSyncInterval, err = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval); err != nil {
@@ -340,9 +337,6 @@ func (m *Matrix) validateIdentity() error {
 	}
 	if m.AppserviceRegistration == "" {
 		return errors.New("MATRIX_APPSERVICE_REGISTRATION is required")
-	}
-	if m.DeviceID == "" {
-		return errors.New("MATRIX_DEVICE_ID is required; it is the stable bot identity")
 	}
 	if m.E2EE && len(m.PickleKey) == 0 {
 		return errors.New("MATRIX_CRYPTO_PICKLE_KEY is required when E2EE is enabled (generate one with: openssl rand -base64 32); it protects E2EE state")

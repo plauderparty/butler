@@ -269,13 +269,6 @@ func (b *Bot) UserID() id.UserID {
 	return ""
 }
 
-func (b *Bot) DeviceID() id.DeviceID {
-	if cli := b.Client(); cli != nil && cli.DeviceID != "" {
-		return cli.DeviceID
-	}
-	return id.DeviceID(b.cfg.Matrix.DeviceID)
-}
-
 func (b *Bot) StartedAt() time.Time { return b.startedAt }
 func (b *Bot) LastSync() time.Time {
 	ms := b.lastSyncAt.Load()
@@ -367,7 +360,6 @@ func (b *Bot) connect(ctx context.Context) error {
 		return err
 	}
 	cli := b.service.NewClient(b.cfg.Matrix.SyncTimeout)
-	cli.DeviceID = id.DeviceID(b.cfg.Matrix.DeviceID)
 	cli.Store = newPersistentSyncStore(b.app)
 	if err := b.initCrypto(ctx, cli); err != nil {
 		return err
@@ -466,9 +458,12 @@ func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
 		if who.DeviceID == "" {
 			return errors.New("homeserver returned an empty device ID; a dedicated device is required for E2EE")
 		}
-		expected := id.DeviceID(b.cfg.Matrix.DeviceID)
+		expected := cli.DeviceID
+		if expected == "" {
+			return errors.New("crypto initialisation did not select a device ID")
+		}
 		if who.DeviceID != expected {
-			return fmt.Errorf("homeserver returned device %q instead of configured MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, expected)
+			return fmt.Errorf("homeserver returned device %q instead of active E2EE device %q; using the wrong device corrupts E2EE", who.DeviceID, expected)
 		}
 		cli.DeviceID = who.DeviceID
 	}

@@ -47,18 +47,19 @@ type sentToDeviceRequest struct {
 type fakeCryptoHomeserver struct {
 	server *httptest.Server
 
-	mu            sync.Mutex
-	tokens        map[string]testDeviceIdentity
-	devices       map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
-	deviceExists  map[id.UserID]map[id.DeviceID]bool
-	oneTimeKeys   map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
-	sentToDevice  []sentToDeviceRequest
-	claimRequests int
-	asToken       string
-	deletes       int
-	deviceCreates int
-	keyUploads    int
-	failUpload    atomic.Bool
+	mu             sync.Mutex
+	tokens         map[string]testDeviceIdentity
+	devices        map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
+	deviceExists   map[id.UserID]map[id.DeviceID]bool
+	oneTimeKeys    map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
+	sentToDevice   []sentToDeviceRequest
+	claimRequests  int
+	asToken        string
+	deletes        int
+	deviceCreates  int
+	keyUploads     int
+	failUpload     atomic.Bool
+	failListDevice atomic.Bool
 }
 
 func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
@@ -102,6 +103,8 @@ func (hs *fakeCryptoHomeserver) handle(w http.ResponseWriter, r *http.Request) {
 			"presence":     map[string]any{"events": []any{}},
 			"account_data": map[string]any{"events": []any{}},
 		})
+	case r.URL.Path == clientPrefix+"/devices" && r.Method == http.MethodGet:
+		hs.handleDevicesInfo(w, r)
 	case strings.HasPrefix(r.URL.Path, clientPrefix+"/devices/") && r.Method == http.MethodPut:
 		hs.handlePutDevice(w, r)
 	case strings.HasPrefix(r.URL.Path, clientPrefix+"/devices/") && r.Method == http.MethodDelete:
@@ -147,6 +150,36 @@ func (hs *fakeCryptoHomeserver) setDeviceExistsLocked(userID id.UserID, deviceID
 		hs.deviceExists[userID] = make(map[id.DeviceID]bool)
 	}
 	hs.deviceExists[userID][deviceID] = true
+}
+
+func (hs *fakeCryptoHomeserver) handleDevicesInfo(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	if hs.failListDevice.Load() {
+		http.Error(w, `{"errcode":"M_UNKNOWN","error":"temporary device list failure"}`, http.StatusInternalServerError)
+		return
+	}
+	hs.mu.Lock()
+	devices := make([]mautrix.RespDeviceInfo, 0, len(hs.deviceExists[identity.userID]))
+	for deviceID, exists := range hs.deviceExists[identity.userID] {
+		if exists {
+			devices = append(devices, mautrix.RespDeviceInfo{DeviceID: deviceID})
+		}
+	}
+	hs.mu.Unlock()
+	slices.SortFunc(devices, func(a, b mautrix.RespDeviceInfo) int {
+		if a.DeviceID < b.DeviceID {
+			return -1
+		}
+		if a.DeviceID > b.DeviceID {
+			return 1
+		}
+		return 0
+	})
+	writeTestJSON(w, &mautrix.RespDevicesInfo{Devices: devices})
 }
 
 func (hs *fakeCryptoHomeserver) handlePutDevice(w http.ResponseWriter, r *http.Request) {
@@ -400,6 +433,19 @@ func (hs *fakeCryptoHomeserver) seedOneTimeKey(userID id.UserID, deviceID id.Dev
 		hs.oneTimeKeys[userID][deviceID] = make(map[id.KeyID]mautrix.OneTimeKey)
 	}
 	hs.oneTimeKeys[userID][deviceID][keyID] = mautrix.OneTimeKey{}
+}
+
+func (hs *fakeCryptoHomeserver) removeDevice(userID id.UserID, deviceID id.DeviceID) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	delete(hs.devices[userID], deviceID)
+	delete(hs.oneTimeKeys[userID], deviceID)
+	delete(hs.deviceExists[userID], deviceID)
+	for token, tokenIdentity := range hs.tokens {
+		if tokenIdentity.userID == userID && tokenIdentity.deviceID == deviceID {
+			delete(hs.tokens, token)
+		}
+	}
 }
 
 func (hs *fakeCryptoHomeserver) deviceKeys(userID id.UserID, deviceID id.DeviceID) (mautrix.DeviceKeys, bool) {
