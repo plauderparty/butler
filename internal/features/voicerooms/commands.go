@@ -47,6 +47,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "destination-add", Summary: "Add a Space that may contain temporary voice rooms",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+			Preflight:  f.preflightDestinationAdd,
 			Model:      &framework.ModelHint{Name: "voice_destination_add", Description: "Add a voice room destination Space"},
 			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationAdd,
@@ -54,6 +55,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "destination-remove", Summary: "Remove a destination Space from temporary voice-room configuration",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+			Preflight:  f.preflightDestinationRemove,
 			Model:      &framework.ModelHint{Name: "voice_destination_remove", Description: "Remove a voice room destination Space"},
 			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Configured Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationRemove,
@@ -61,7 +63,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "request-channel-set", Summary: "Configure a request channel for this Space; omit subspace for the global channel",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model: &framework.ModelHint{Name: "voice_channel_set", Description: "Set a voice room request channel"},
+			Preflight: f.preflightRequestChannelSet,
+			Model:     &framework.ModelHint{Name: "voice_channel_set", Description: "Set a voice room request channel"},
 			Parameters: []framework.Parameter{
 				{Name: "room", Summary: "Request channel name, #alias:server or room ID", Type: framework.ParameterWord, Required: true},
 				{Name: "subspace", Summary: "Optional destination Space for this request channel", Type: framework.ParameterWord},
@@ -71,6 +74,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "request-channel-remove", Summary: "Remove a configured request channel",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+			Preflight:  f.preflightRequestChannelRemove,
 			Model:      &framework.ModelHint{Name: "voice_channel_remove", Description: "Remove a voice room request channel"},
 			Parameters: []framework.Parameter{{Name: "room", Summary: "Request channel name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdRequestChannelRemove,
@@ -78,6 +82,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "prefix-set", Summary: "Set the room-name prefix for temporary voice rooms (default voice-)",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+			Preflight:  f.preflightPrefixSet,
 			Model:      &framework.ModelHint{Name: "voice_prefix_set", Description: "Set voice room name prefix"},
 			Parameters: []framework.Parameter{{Name: "prefix", Summary: "Room name prefix, one token", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdPrefixSet,
