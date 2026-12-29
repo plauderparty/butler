@@ -162,13 +162,14 @@ type FakeHomeserver struct {
 	ForceAvailable  bool
 	AdminJoinStatus int
 
-	mu         sync.Mutex
-	joins      map[id.RoomID]int
-	leaves     map[id.RoomID]int
-	invites    map[id.RoomID]int
-	aliases    map[id.RoomAlias]id.RoomID
-	state      map[id.RoomID][]FakeStateEvent
-	adminJoins int
+	mu              sync.Mutex
+	joins           map[id.RoomID]int
+	leaves          map[id.RoomID]int
+	invites         map[id.RoomID]int
+	aliases         map[id.RoomAlias]id.RoomID
+	state           map[id.RoomID][]FakeStateEvent
+	adminJoinStatus map[id.RoomID]int
+	adminJoins      int
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
@@ -176,6 +177,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
+		adminJoinStatus: map[id.RoomID]int{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -200,9 +202,13 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			}
 			_, _ = w.Write([]byte(`{"users":[]}`))
 		case strings.Contains(path, "/_synapse/admin/v1/join/"):
+			room := roomFromPath(path, "/_synapse/admin/v1/join/")
 			f.mu.Lock()
 			f.adminJoins++
-			status := f.AdminJoinStatus
+			status := f.adminJoinStatus[room]
+			if status == 0 {
+				status = f.AdminJoinStatus
+			}
 			f.mu.Unlock()
 			if status != 0 {
 				w.WriteHeader(status)
@@ -281,6 +287,12 @@ func (f *FakeHomeserver) AdminJoins() int {
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
 	f.mu.Lock()
 	f.AdminJoinStatus = status
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) SetAdminJoinStatusFor(room id.RoomID, status int) {
+	f.mu.Lock()
+	f.adminJoinStatus[room] = status
 	f.mu.Unlock()
 }
 

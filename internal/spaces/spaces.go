@@ -8,6 +8,7 @@ package spaces
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
@@ -78,7 +79,7 @@ type Child struct {
 
 // Children returns the direct child references of a Space in deterministic
 // order. Reciprocal is true only when both the parent's m.space.child and the
-// child's m.space.parent declare each other with a via address.
+// child's m.space.parent declare each other.
 func (s *Service) Children(parentID id.RoomID) []Child {
 	parent, ok := s.bot.RoomInfo(parentID)
 	if !ok {
@@ -111,9 +112,15 @@ func (s *Service) Child(parentID, childID id.RoomID) (Child, bool) {
 
 func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.RoomID) Child {
 	ref := parent.SpaceChildren[childID]
-	via := append([]string(nil), ref.Via...)
+	via := usableServers(ref.Via)
 	if len(via) == 0 {
-		via = []string{matrixid.ServerName(string(childID))}
+		server := matrixid.ServerName(string(childID))
+		if server == "" {
+			server = s.bot.Config().Matrix.ServerName
+		}
+		if server != "" {
+			via = []string{server}
+		}
 	}
 	childInfo, known := s.bot.RoomInfo(childID)
 	child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}
@@ -123,21 +130,39 @@ func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.R
 	return child
 }
 
+func usableServers(servers []string) []string {
+	out := make([]string, 0, len(servers))
+	seen := make(map[string]struct{}, len(servers))
+	for _, server := range servers {
+		server = strings.TrimSpace(server)
+		if server == "" {
+			continue
+		}
+		if _, ok := seen[server]; ok {
+			continue
+		}
+		seen[server] = struct{}{}
+		out = append(out, server)
+	}
+	return out
+}
+
+// reciprocal checks mutual parent/child declarations. Routing metadata such
+// as via is optional on m.space.parent and is handled separately when joining.
 func reciprocal(childID id.RoomID, child matrix.RoomInfo, parentID id.RoomID, parent matrix.RoomInfo) bool {
 	if !parent.IsSpace() || parent.Membership != event.MembershipJoin {
 		return false
 	}
-	childParent, ok := child.SpaceParents[parentID]
-	if !ok || len(childParent.Via) == 0 {
+	if _, ok := child.SpaceParents[parentID]; !ok {
 		return false
 	}
-	childRef, ok := parent.SpaceChildren[childID]
-	return ok && len(childRef.Via) > 0
+	_, ok := parent.SpaceChildren[childID]
+	return ok
 }
 
 // VerifiedParents returns parents that both declare the child and are declared
-// by the child with a via address. This reciprocal check prevents an unrelated
-// Space from claiming a private room.
+// by the child. This reciprocal check prevents an unrelated Space from claiming
+// a private room.
 func (s *Service) VerifiedParents(roomID id.RoomID) []id.RoomID {
 	child, ok := s.bot.RoomInfo(roomID)
 	if !ok || len(child.SpaceParents) == 0 {

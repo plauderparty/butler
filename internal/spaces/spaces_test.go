@@ -57,6 +57,46 @@ func TestUnverifiedParentFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCanonicalParentWithoutViaIsReciprocal(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!child:test")
+	owner := id.UserID("@owner:test")
+
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, child, "Child", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Child(t, fx.Bot, root, child, false)
+	testsupport.State(t, fx.Bot, child, event.StateSpaceParent, string(root), map[string]any{"canonical": true})
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	ref, ok := svc.Child(root, child)
+	if !ok || !ref.Reciprocal {
+		t.Fatalf("canonical parent without via was not reciprocal: %+v %v", ref, ok)
+	}
+	if got := svc.Role(spaces.Target{Kind: spaces.KindRoom, ID: child}, owner); got != access.Owner {
+		t.Fatalf("verified parent role = %s, want owner", got)
+	}
+}
+
+func TestChildViaIgnoresEmptyServersAndFallsBack(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!child:remote.test")
+	owner := id.UserID("@owner:test")
+
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.State(t, fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"order": "a", "via": []string{"", "  "}})
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	ref, ok := svc.Child(root, child)
+	if !ok {
+		t.Fatal("child reference missing")
+	}
+	if len(ref.Via) != 1 || ref.Via[0] != "remote.test" {
+		t.Fatalf("child via = %#v, want [remote.test]", ref.Via)
+	}
+}
+
 func TestStandaloneRoomOwnerAndTreeExpansion(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	standalone := id.RoomID("!standalone:test")

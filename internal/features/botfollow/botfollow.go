@@ -200,7 +200,7 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 		if walk.seen[roomID] {
 			child, ok := f.host.Bot().RoomInfo(roomID)
 			if ok && child.UpgradedTo != "" && rec.claimed {
-				f.leaveManaged(ctx, spaceID, roomID)
+				f.leaveManaged(ctx, spaceID, roomID, "managed room was replaced by a tombstone")
 			}
 			continue
 		}
@@ -210,7 +210,7 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			continue
 		}
 		if rec.claimed {
-			f.leaveManaged(ctx, spaceID, roomID)
+			f.leaveManaged(ctx, spaceID, roomID, "managed room was removed from Space")
 		} else {
 			f.deleteRecord(rec)
 			f.retries.Clear(retryKey{spaceID: spaceID, roomID: roomID})
@@ -314,7 +314,7 @@ func (w *spaceWalker) followJoined(parentID id.RoomID, child spaces.Child) bool 
 		// Privileged management of non-public rooms and sub-Spaces requires
 		// a reciprocal link so a Space cannot claim an unrelated room.
 		if rec.claimed || info.JoinSource == matrix.JoinSourceFeatureBotFollow {
-			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID)
+			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room is not verified by the Space")
 		} else {
 			w.f.deleteRecord(rec)
 		}
@@ -336,7 +336,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 	}
 	if info.UpgradedTo != "" {
 		if rec.claimed {
-			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID)
+			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room was upgraded")
 		}
 		return false
 	}
@@ -380,6 +380,11 @@ func (w *spaceWalker) queueJoin(child spaces.Child) bool {
 	if !w.f.retries.Ready(key) {
 		return false
 	}
+	if len(child.Via) == 0 {
+		w.f.log.Warn().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("cannot queue join for Space child without via servers")
+		w.f.retries.Defer(key)
+		return false
+	}
 	if !w.f.host.Bot().EnqueueJoin(matrix.JoinRequest{
 		RoomID: child.RoomID,
 		Via:    child.Via,
@@ -395,11 +400,13 @@ func (w *spaceWalker) queueJoin(child spaces.Child) bool {
 
 func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) (spaces.Child, error) {
 	if err := w.f.forcedJoinBot(w.ctx, roomID); err != nil {
-		if forcedjoin.IsCapabilityError(err) {
+		if errors.Is(err, forcedjoin.ErrNotServerAdmin) {
 			w.forcedAvailable = false
 			w.f.host.ForcedJoin().Invalidate()
 		}
-		w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join failed for Space child")
+		// ErrUnsupported from a single join is not allowed to disable forced
+		// joins for sibling children: the capability probe is authoritative.
+		w.f.log.Warn().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join failed for Space child")
 		return spaces.Child{}, err
 	}
 	refreshed, ok := w.f.host.Spaces().Child(parentID, roomID)
@@ -425,15 +432,15 @@ func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) error {
 	return nil
 }
 
-func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID) {
+func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID, reason string) {
 	info, ok := f.host.Bot().RoomInfo(roomID)
 	if ok && info.Membership == event.MembershipJoin && !info.OwnerKicked && info.JoinSource == matrix.JoinSourceFeatureBotFollow {
 		if !f.referencedByAnotherSpace(spaceID, roomID) {
-			if err := f.host.Bot().LeaveRoom(ctx, roomID, "managed channel removed from Space"); err != nil {
-				f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to leave managed room")
+			if err := f.host.Bot().LeaveRoom(ctx, roomID, reason); err != nil {
+				f.log.Warn().Err(err).Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Msg("failed to leave managed room")
 				return
 			}
-			f.log.Info().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Msg("left removed or deleted managed room")
+			f.log.Info().Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Str("reason", reason).Msg("left managed room")
 		}
 	}
 	if rec, ok := f.record(spaceID, roomID); ok {

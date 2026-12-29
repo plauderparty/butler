@@ -192,6 +192,70 @@ func TestUnknownNestedSpacesAndChannelsAreDiscovered(t *testing.T) {
 	}
 }
 
+func TestCanonicalParentWithoutViaStillTraversesSubSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!sub:test")
+	channel := id.RoomID("!channel:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, sub)
+	subState := fakeRoomState("Sub", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{channel})
+	for i := range subState {
+		if subState[i].Type == event.StateSpaceParent.Type {
+			subState[i].Content = map[string]any{"canonical": true}
+		}
+	}
+	fx.hs.SetRoomState(sub, subState...)
+	channelState := fakeRoomState("Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil)
+	for i := range channelState {
+		if channelState[i].Type == event.StateSpaceParent.Type {
+			channelState[i].Content = map[string]any{"canonical": true}
+		}
+	}
+	fx.hs.SetRoomState(channel, channelState...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	for _, roomID := range []id.RoomID{sub, channel} {
+		rec, ok := fx.f.record(root, roomID)
+		if !ok || !rec.claimed {
+			t.Fatalf("canonical-parent room %s not claimed: %+v %v", roomID, rec, ok)
+		}
+	}
+	if got := fx.hs.Leaves(sub); got != 0 {
+		t.Fatalf("verified sub-Space was left %d time(s)", got)
+	}
+}
+
+func TestPerRoomForcedJoinFailureDoesNotBlockSubSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	bad := id.RoomID("!a-bad:test")
+	sub := id.RoomID("!b-sub:test")
+	channel := id.RoomID("!c-channel:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, bad)
+	addChildRef(t, fx.fx.Bot, root, sub)
+	fx.hs.SetRoomState(sub, fakeRoomState("Sub", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{channel})...)
+	fx.hs.SetRoomState(channel, fakeRoomState("Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil)...)
+	fx.hs.SetAdminJoinStatusFor(bad, 404)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	for _, roomID := range []id.RoomID{sub, channel} {
+		rec, ok := fx.f.record(root, roomID)
+		if !ok || !rec.claimed {
+			t.Fatalf("room %s blocked by sibling join failure: %+v %v", roomID, rec, ok)
+		}
+	}
+	badRec, ok := fx.f.record(root, bad)
+	if !ok || badRec.claimed {
+		t.Fatalf("failed child must be recorded unclaimed: %+v %v", badRec, ok)
+	}
+}
+
 func TestNonReciprocalSubSpaceIsLeftAndNotTraversed(t *testing.T) {
 	fx := newFixture(t, true)
 	root := id.RoomID("!space:test")
