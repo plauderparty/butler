@@ -49,7 +49,7 @@ When the directory is enabled, Butler serves a read-only public site in English 
 - `/communities/<slug>` shows one community as a Space/channel tree with inline call participants and a sidebar for community details and current voice activity. Slugs use the first public alias, then the Space name, with a stable short token otherwise.
 - `/rooms` lists published standalone public rooms that are not part of any Space, 20 per page. Rooms inside a community appear only on that community page; there is no standalone room detail page.
 
-All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavailable or stale data fails closed. Activity ranking uses member count; call presence is best-effort display data, not a ranking signal.
+All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavailable or stale data fails closed. Activity ranking uses member count; call presence is best-effort display data validated against open MatrixRTC slots, not a ranking signal. See [docs/matrix-conformance.md](docs/matrix-conformance.md) for the supported Matrix specifications and MSCs.
 
 ## Assistant
 

@@ -50,6 +50,7 @@ type Bot struct {
 	cryptoMu          sync.RWMutex
 	crypto            *cryptohelper.CryptoHelper
 	processor         *appserviceProcessor
+	stickyDecrypt     stickyDecryptCache
 	workers           sync.Once
 	authMu            sync.Mutex
 	transactionsReady atomic.Bool

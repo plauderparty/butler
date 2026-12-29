@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
@@ -78,8 +79,8 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reg.EphemeralEvents || !reg.MSC3202 {
-		t.Fatalf("transaction registration flags missing: %+v", reg)
+	if !reg.EphemeralEvents || !reg.MSC3202 || reg.SoruEphemeralEvents {
+		t.Fatalf("transaction registration must use MSC2409 receive_ephemeral and MSC3202 only: %+v", reg)
 	}
 	socketPath := strings.TrimPrefix(cfg.Matrix.AppserviceURL, "unix://")
 	client := &http.Client{Transport: &http.Transport{
@@ -110,5 +111,32 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("transaction event was not delivered to the bot handler")
+	}
+
+	// Stable MSC4354 sticky fields in appservice transactions are adapted for
+	// mautrix and validated against stable MatrixRTC slot state.
+	rtcPayload := `{"events":[
+		{"type":"m.room.member","room_id":"!rtc:test","sender":"@alice:test","state_key":"@alice:test","origin_server_ts":1001,"event_id":"$mc","content":{"membership":"join","displayname":"Alice"}},
+		{"type":"m.rtc.slot","room_id":"!rtc:test","sender":"@admin:test","state_key":"m.call#room","origin_server_ts":1002,"event_id":"$slot","content":{"status":"open","application":{"type":"m.call"}}},
+		{"type":"m.rtc.member","room_id":"!rtc:test","sender":"@alice:test","origin_server_ts":1003,"event_id":"$rtc","sticky":{"duration_ms":600000},"unsigned":{"sticky_duration_remaining_ms":600000},"content":{"slot_id":"m.call#room","sticky_key":"m1","application":{"type":"m.call"},"member":{"id":"m1","membership":"join"}}}
+	]}`
+	rtcReq, err := http.NewRequest(http.MethodPut, "http://appservice/_matrix/app/v1/transactions/live2", strings.NewReader(rtcPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtcReq.Header.Set("Authorization", "Bearer "+reg.ServerToken)
+	rtcReq.Header.Set("Content-Type", "application/json")
+	rtcResp, err := client.Do(rtcReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtcBody, _ := io.ReadAll(rtcResp.Body)
+	_ = rtcResp.Body.Close()
+	if rtcResp.StatusCode != http.StatusOK {
+		t.Fatalf("RTC transaction status = %d body=%s", rtcResp.StatusCode, rtcBody)
+	}
+	active := bot.ActiveCallMembers(id.RoomID("!rtc:test"), time.Now())
+	if len(active) != 1 {
+		t.Fatalf("RTC transaction participants = %+v", active)
 	}
 }

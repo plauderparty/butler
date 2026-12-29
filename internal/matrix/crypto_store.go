@@ -80,7 +80,7 @@ func (b *Bot) prepareCryptoDevice(
 }
 
 // activateCryptoDevice selects how the appservice client identifies as its
-// device. MSC3202 device masquerading is preferred because homeservers with
+// device. MSC4326 device masquerading is preferred because homeservers with
 // MSC4190 device management reject appservice login; older homeservers fall
 // back to an appservice login for the same device.
 func (b *Bot) activateCryptoDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID) error {
@@ -94,10 +94,10 @@ func (b *Bot) activateCryptoDevice(ctx context.Context, cli *mautrix.Client, dev
 	return b.service.LoginDevice(ctx, cli, deviceID, b.cfg.Matrix.DeviceName)
 }
 
-// resetCryptoDevice replaces the configured E2EE device. Homeservers with
-// MSC4190 device management allow deleting and recreating the device directly
-// with the appservice token. Older homeservers fall back to appservice login
-// and uploading replacement device keys in place.
+// resetCryptoDevice replaces the configured E2EE device. MSC4190 device
+// management allows deleting and recreating the device directly with the
+// appservice token. Older homeservers fall back to appservice login and
+// uploading replacement device keys in place.
 func (b *Bot) resetCryptoDevice(
 	ctx context.Context,
 	cli *mautrix.Client,

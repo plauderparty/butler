@@ -76,10 +76,17 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
 			cli.DeviceID, configured))
 	}
-	if b.cfg.Matrix.UsesTransactions() {
-		helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
+	helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
+		b.stickyDecrypt.restore(evt)
+		if b.cfg.Matrix.UsesTransactions() {
 			b.processor.Dispatch(ctx, evt)
+			return
 		}
+		if syncer, ok := cli.Syncer.(mautrix.DispatchableSyncer); ok {
+			syncer.Dispatch(ctx, evt)
+		}
+	}
+	if b.cfg.Matrix.UsesTransactions() {
 		b.processor.Reset()
 		mach := helper.Machine()
 		mach.AddAppserviceListener(b.processor)

@@ -150,8 +150,10 @@ func ValidateRegistration(reg *appservice.Registration, serverName string) error
 	if !foundExclusive {
 		return fmt.Errorf("registration users namespaces do not exclusively include %s", botUserID)
 	}
+	// MSC4190 device management lets the appservice token create and replace
+	// its E2EE device without an application-service login token.
 	if !reg.MSC4190 {
-		return errors.New("registration must enable application-service device management with io.element.msc4190: true (regenerate it with `butler appservice registration`)")
+		return errors.New("registration must enable MSC4190 application-service device management with io.element.msc4190: true (regenerate it with `butler appservice registration`)")
 	}
 	return nil
 }
@@ -210,15 +212,17 @@ func GeneratedRegistration(opts GenerateOptions) (*appservice.Registration, erro
 		AppToken:        appToken,
 		ServerToken:     serverToken,
 		SenderLocalpart: localpart,
-		// Device management lets the appservice token replace stale E2EE
-		// device identities after a local crypto reset.
+		// MSC4190 device management lets the appservice token replace stale
+		// E2EE device identities after a local crypto reset.
 		MSC4190: true,
 	}
 	rateLimited := false
 	reg.RateLimited = &rateLimited
 	if opts.Transactions {
+		// Stable MSC2409 ephemeral delivery is required for appservice
+		// transactions. MSC3202 adds the encrypted-appservice transaction
+		// extensions (device lists and one-time-key counts).
 		reg.EphemeralEvents = true
-		reg.SoruEphemeralEvents = true
 		reg.MSC3202 = true
 	}
 	reg.Namespaces.UserIDs = appservice.NamespaceList{{

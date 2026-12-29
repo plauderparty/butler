@@ -69,6 +69,7 @@ func upInitial(app core.App) error {
 		integer(pb.FieldMemberCount),
 		jsonField(pb.FieldSpaceChildren),
 		jsonField(pb.FieldSpaceParents),
+		jsonField(pb.FieldCallSlots),
 		jsonField(pb.FieldCallMembers),
 		text(pb.FieldJoinSource, false),
 		text(pb.FieldBlockedReason, false),

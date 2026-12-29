@@ -4,6 +4,7 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -97,6 +98,7 @@ func (p *appserviceProcessor) Dispatch(ctx context.Context, evt *event.Event) {
 	if evt == nil {
 		return
 	}
+	p.bot.stickyDecrypt.stash(evt)
 	p.mu.RLock()
 	handlers := append([]asEventHandler(nil), p.handlers[evt.Type]...)
 	p.mu.RUnlock()
@@ -147,6 +149,45 @@ func prepareTransactionEvent(evt *event.Event, toDevice bool) {
 	_ = evt.Content.ParseRaw(evt.Type)
 }
 
+// appserviceTransactionExtensions contains the encrypted-appservice fields of
+// an appservice transaction. MSC4203 defines to-device delivery; MSC3202
+// defines device-list, one-time-key and fallback-key bookkeeping. Stable field
+// names win when a homeserver sends them, with the currently specified
+// unstable fields as the fallback.
+type appserviceTransactionExtensions struct {
+	toDevice     []*event.Event
+	deviceLists  *mautrix.DeviceLists
+	otkCounts    mautrixas.OTKCountMap
+	fallbackKeys mautrixas.FallbackKeyMap
+}
+
+func extractAppserviceTransactionExtensions(txn *mautrixas.Transaction) appserviceTransactionExtensions {
+	if txn == nil {
+		return appserviceTransactionExtensions{}
+	}
+	ext := appserviceTransactionExtensions{
+		toDevice:     txn.ToDeviceEvents,
+		deviceLists:  txn.DeviceLists,
+		otkCounts:    txn.DeviceOTKCount,
+		fallbackKeys: txn.FallbackKeys,
+	}
+	if ext.toDevice == nil {
+		// MSC4203 kept the de.sorunome.msc2409 prefix when it was split out
+		// of MSC2409; it is still the unstable wire name for to-device events.
+		ext.toDevice = txn.MSC2409ToDeviceEvents
+	}
+	if ext.deviceLists == nil {
+		ext.deviceLists = txn.MSC3202DeviceLists
+	}
+	if ext.otkCounts == nil {
+		ext.otkCounts = txn.MSC3202DeviceOTKCount
+	}
+	if ext.fallbackKeys == nil {
+		ext.fallbackKeys = txn.MSC3202FallbackKeys
+	}
+	return ext
+}
+
 // processTransaction is called synchronously by the appservice HTTP endpoint
 // before acknowledging a transaction. It processes encryption bookkeeping and
 // room events in order; an error makes the homeserver retry the transaction.
@@ -158,34 +199,28 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 		return errors.New("matrix client is not ready for transactions")
 	}
 	ctx = withLiveEventContext(ctx)
+	ext := extractAppserviceTransactionExtensions(txn)
 
-	toDevice := txn.ToDeviceEvents
-	if toDevice == nil {
-		toDevice = txn.MSC2409ToDeviceEvents
-	}
-	for _, evt := range toDevice {
+	for _, evt := range ext.toDevice {
 		prepareTransactionEvent(evt, true)
 		b.processor.Dispatch(ctx, evt)
 	}
-
-	deviceLists := txn.DeviceLists
-	if deviceLists == nil {
-		deviceLists = txn.MSC3202DeviceLists
+	if ext.deviceLists != nil {
+		b.processor.DispatchDeviceList(ctx, ext.deviceLists, "")
 	}
-	if deviceLists != nil {
-		b.processor.DispatchDeviceList(ctx, deviceLists, "")
-	}
-	otkCounts := txn.DeviceOTKCount
-	if otkCounts == nil {
-		otkCounts = txn.MSC3202DeviceOTKCount
-	}
-	for userID, devices := range otkCounts {
+	for userID, devices := range ext.otkCounts {
 		for deviceID, counts := range devices {
 			otk := counts
 			otk.UserID = userID
 			otk.DeviceID = deviceID
 			b.processor.DispatchOTK(ctx, &otk)
 		}
+	}
+	if len(ext.fallbackKeys) > 0 {
+		// MSC3202 also reports unused fallback-key algorithms. Butler does not
+		// publish fallback keys, and mautrix's crypto helper exposes no handler
+		// for this signal, so there is no state to update.
+		b.log.Debug().Int("users", len(ext.fallbackKeys)).Msg("received MSC3202 fallback key usage")
 	}
 
 	for _, evt := range txn.Events {
@@ -238,7 +273,58 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 		}
 	})
 	b.markRoomMetadataFresh(roomID)
+	b.bootstrapRoomRTC(ctx, roomID)
 	return nil
+}
+
+// bootstrapRoomRTC performs a bounded initial-sync read for one newly joined
+// room. MatrixRTC memberships are sticky events rather than room state, so
+// /state cannot restore existing participants; the sticky section of an
+// initial sync can. Only sticky events are processed and the stored sync
+// token is not advanced.
+func (b *Bot) bootstrapRoomRTC(ctx context.Context, roomID id.RoomID) {
+	cli := b.Client()
+	if cli == nil || roomID == "" {
+		return
+	}
+	filterJSON, err := json.Marshal(map[string]any{
+		"room": map[string]any{
+			"rooms":        []string{string(roomID)},
+			"timeline":     map[string]any{"limit": 0},
+			"state":        map[string]any{"limit": 0},
+			"ephemeral":    map[string]any{"limit": 0},
+			"account_data": map[string]any{"limit": 0},
+		},
+		"presence":     map[string]any{"limit": 0},
+		"account_data": map[string]any{"limit": 0},
+	})
+	if err != nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, err := cli.SyncRequest(syncCtx, 0, "", string(filterJSON), false, "")
+	if err != nil {
+		b.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to bootstrap MatrixRTC presence")
+		return
+	}
+	if resp == nil {
+		return
+	}
+	roomData, ok := resp.Rooms.Join[roomID]
+	if !ok {
+		return
+	}
+	for _, evt := range roomData.Sticky.Events {
+		if evt == nil {
+			continue
+		}
+		if evt.RoomID == "" {
+			evt.RoomID = roomID
+		}
+		prepareTransactionEvent(evt, false)
+		b.handleEvent(ctx, evt)
+	}
 }
 
 // fetchRoomState downloads the complete current state snapshot of one room.

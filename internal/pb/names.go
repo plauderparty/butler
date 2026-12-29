@@ -89,6 +89,7 @@ const (
 	FieldMemberCount        = "member_count"
 	FieldSpaceChildren      = "space_children"
 	FieldSpaceParents       = "space_parents"
+	FieldCallSlots          = "call_slots"
 	FieldCallMembers        = "call_members"
 	FieldJoinSource         = "join_source"
 	FieldBlockedReason      = "join_blocked_reason"

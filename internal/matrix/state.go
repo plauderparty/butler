@@ -58,8 +58,8 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 	if at := time.UnixMilli(evt.Timestamp); at.After(info.LastEventAt) {
 		info.LastEventAt = at
 	}
-	if isCallMemberStateEventType(evt.Type.Type) {
-		return applyCallMemberStateEvent(info, evt, stateKey, time.Now()), ""
+	if isRTCSlotStateEventType(evt.Type.Type) {
+		return applyRTCSlotStateEvent(info, evt, stateKey), ""
 	}
 	switch evt.Type {
 	case event.StateCreate:
@@ -67,7 +67,7 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 		switch string(content.Type) {
 		case string(event.RoomTypeSpace):
 			info.Type = pb.RoomTypeSpace
-		case "org.matrix.msc3417.call":
+		case "org.matrix.msc3417.call": // MSC3417 call room type (unstable)
 			info.Type = pb.RoomTypeCall
 		default:
 			if info.Type == "" {
@@ -211,7 +211,7 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			OwnerKicked:   info.OwnerKicked,
 			BlockedReason: info.BlockedReason,
 			LastEventAt:   info.LastEventAt,
-			CallMembers:   retainStickyCallMembers(info.CallMembers, time.Now()),
+			CallMembers:   retainCallMembers(info.CallMembers, time.Now()),
 		}
 		if next.IsDirect || info.Kind() == pb.RoomTypeDM {
 			next.Type = pb.RoomTypeDM
@@ -317,6 +317,10 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 	for k, v := range info.SpaceParents {
 		v.Via = append([]string(nil), v.Via...)
 		out.SpaceParents[k] = v
+	}
+	out.CallSlots = make(map[string]CallSlot, len(info.CallSlots))
+	for k, v := range info.CallSlots {
+		out.CallSlots[k] = v
 	}
 	out.CallMembers = make(map[string]CallMember, len(info.CallMembers))
 	for k, v := range info.CallMembers {
@@ -458,6 +462,7 @@ func (b *Bot) persistRoom(info RoomInfo) {
 		pb.FieldAdditionalCreators: info.AdditionalCreators,
 		pb.FieldSpaceChildren:      info.SpaceChildren,
 		pb.FieldSpaceParents:       info.SpaceParents,
+		pb.FieldCallSlots:          info.CallSlots,
 		pb.FieldCallMembers:        info.CallMembers,
 	})
 	rec.Set(pb.FieldMemberCount, info.MemberCount)
@@ -567,6 +572,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			LastEventAt:   pb.TimeOf(rec, pb.FieldLastEventAt),
 			SpaceChildren: make(map[id.RoomID]SpaceChild),
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
+			CallSlots:     make(map[string]CallSlot),
 			CallMembers:   make(map[string]CallMember),
 		}
 		recordutil.DecodeJSON(rec, pb.FieldAliases, &info.Aliases)
@@ -575,12 +581,16 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 		recordutil.DecodeJSON(rec, pb.FieldAdditionalCreators, &info.AdditionalCreators)
 		recordutil.DecodeJSON(rec, pb.FieldSpaceChildren, &info.SpaceChildren)
 		recordutil.DecodeJSON(rec, pb.FieldSpaceParents, &info.SpaceParents)
+		recordutil.DecodeJSON(rec, pb.FieldCallSlots, &info.CallSlots)
 		recordutil.DecodeJSON(rec, pb.FieldCallMembers, &info.CallMembers)
 		if info.SpaceChildren == nil {
 			info.SpaceChildren = make(map[id.RoomID]SpaceChild)
 		}
 		if info.SpaceParents == nil {
 			info.SpaceParents = make(map[id.RoomID]SpaceParent)
+		}
+		if info.CallSlots == nil {
+			info.CallSlots = make(map[string]CallSlot)
 		}
 		if info.CallMembers == nil {
 			info.CallMembers = make(map[string]CallMember)

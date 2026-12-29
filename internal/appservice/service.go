@@ -24,6 +24,8 @@ import (
 	mautrixas "maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/id"
 	"maunium.net/go/mautrix/sqlstatestore"
+
+	"github.com/plauderparty/butler/internal/mautrixcompat"
 )
 
 const maxTransactionBytes = 64 << 20
@@ -93,7 +95,7 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 	}
 	if cfg.Transactions && cfg.E2EE {
 		if !reg.MSC3202 || !reg.EphemeralEvents {
-			return nil, errors.New("transactions event mode with E2EE requires receive_ephemeral: true and org.matrix.msc3202: true in the registration (regenerate it with `butler appservice registration`)")
+			return nil, errors.New("transactions event mode with E2EE requires receive_ephemeral: true (MSC2409) and org.matrix.msc3202: true (MSC3202) in the registration (regenerate it with `butler appservice registration`)")
 		}
 	}
 	logger := log.With().Str("component", "appservice").Logger()
@@ -326,6 +328,7 @@ func (s *Service) NewClient(timeout time.Duration) *mautrix.Client {
 		if timeout > 0 {
 			httpClient.Timeout = timeout
 		}
+		httpClient.Transport = &mautrixcompat.StickyTransport{Base: httpClient.Transport}
 		cli.Client = &httpClient
 	}
 	return cli
@@ -398,6 +401,9 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 	if len(body) > maxTransactionBytes {
 		mautrix.MBadJSON.WithMessage("Transaction body is too large").Write(w)
 		return
+	}
+	if normalized, changed, normErr := mautrixcompat.NormalizeStickyJSON(body); normErr == nil && changed {
+		body = normalized
 	}
 	var txn mautrixas.Transaction
 	if err := json.Unmarshal(body, &txn); err != nil {

@@ -57,6 +57,7 @@ func fakeSyncServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	user := "@butler:test"
 	room := "!room:test"
+	stickyTS := time.Now().UnixMilli()
 
 	state := []map[string]any{
 		{"type": "m.room.create", "state_key": "", "sender": "@alice:test", "event_id": "$create", "origin_server_ts": 1,
@@ -69,6 +70,8 @@ func fakeSyncServer(t *testing.T) *httptest.Server {
 			"content": map[string]any{"users": map[string]any{user: 100, "@alice:test": 0}, "users_default": 0}},
 		{"type": "m.room.name", "state_key": "", "sender": "@alice:test", "event_id": "$name", "origin_server_ts": 5,
 			"content": map[string]any{"name": "Test Room"}},
+		{"type": "m.rtc.slot", "state_key": "m.call#room", "sender": "@alice:test", "event_id": "$callslot", "origin_server_ts": 6,
+			"content": map[string]any{"status": "open", "application": map[string]any{"type": "m.call"}}},
 	}
 
 	message := func(id, body string, ts int64) map[string]any {
@@ -105,14 +108,26 @@ func fakeSyncServer(t *testing.T) *httptest.Server {
 				next = since
 			}
 			time.Sleep(20 * time.Millisecond)
+			joined := map[string]any{
+				"state":     map[string]any{"events": state},
+				"timeline":  map[string]any{"events": timeline, "limited": false, "prev_batch": ""},
+				"ephemeral": map[string]any{"events": []any{}},
+			}
+			if since == "" {
+				joined["sticky"] = map[string]any{"events": []map[string]any{{
+					"type": "m.rtc.member", "sender": "@alice:test", "event_id": "$rtc", "origin_server_ts": stickyTS,
+					"sticky": map[string]any{"duration_ms": 600000},
+					"content": map[string]any{
+						"slot_id": "m.call#room", "sticky_key": "alice-1",
+						"application": map[string]any{"type": "m.call"},
+						"member":      map[string]any{"id": "alice-1", "membership": "join"},
+					},
+				}}}
+			}
 			writeJSON(map[string]any{
 				"next_batch": next,
 				"rooms": map[string]any{
-					"join": map[string]any{room: map[string]any{
-						"state":     map[string]any{"events": state},
-						"timeline":  map[string]any{"events": timeline, "limited": false, "prev_batch": ""},
-						"ephemeral": map[string]any{"events": []any{}},
-					}},
+					"join":   map[string]any{room: joined},
 					"invite": map[string]any{},
 					"leave":  map[string]any{},
 				},
@@ -222,6 +237,9 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 	}
 	if got := info.ActorPowerLevel(id.UserID("@butler:test")); got != 100 {
 		t.Errorf("bot power level = %d", got)
+	}
+	if active := bot.ActiveCallMembers("!room:test", time.Now()); len(active) != 1 {
+		t.Fatalf("stable sync sticky participants = %+v", active)
 	}
 
 	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms, "room_id = {:id}", map[string]any{"id": "!room:test"})

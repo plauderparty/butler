@@ -23,19 +23,27 @@ type SpaceParent struct {
 	Canonical bool     `json:"canonical,omitempty"`
 }
 
-// CallMember is one best-effort MatrixRTC call membership derived from a
-// m.call.member state event or a sticky m.rtc.member event. Matrix has no
-// authoritative global voice participant counter, so entries expire and are
-// counted as "in call", not as audible speakers. RoomInfo stores entries per
-// membership key (state key or sticky key); multiple devices of one user are
-// aggregated by ActiveCallMembers.
+// CallSlot is a valid, open MatrixRTC slot from an m.rtc.slot state event.
+// Slots without a usable application object, or closed slots, are absent.
+type CallSlot struct {
+	ApplicationType string `json:"application_type"`
+	EncryptionType  string `json:"encryption_type,omitempty"`
+}
+
+// CallMember is one MatrixRTC membership candidate from a sticky m.rtc.member
+// event. It is not active until ActiveCallMembers confirms that its slot is
+// open, its application matches, the sender is joined and the event's
+// encryption rules are satisfied. RoomInfo stores entries per sticky map key
+// (sender and sticky_key); multiple devices of one user are aggregated by
+// ActiveCallMembers.
 type CallMember struct {
-	UserID    id.UserID `json:"user_id,omitempty"`
-	Active    bool      `json:"active"`
-	ExpiresAt time.Time `json:"expires_at"`
-	DeviceID  string    `json:"device_id,omitempty"`
-	CallID    string    `json:"call_id,omitempty"`
-	// StickyOrder and EventID resolve the sticky m.rtc.member ephemeral map.
+	UserID          id.UserID `json:"user_id,omitempty"`
+	Active          bool      `json:"active"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	SlotID          string    `json:"slot_id,omitempty"`
+	ApplicationType string    `json:"application_type,omitempty"`
+	Encrypted       bool      `json:"encrypted,omitempty"`
+	// StickyOrder and EventID resolve the MSC4354 ephemeral map.
 	StickyOrder int64      `json:"sticky_order,omitempty"`
 	EventID     id.EventID `json:"event_id,omitempty"`
 }
@@ -90,6 +98,7 @@ type RoomInfo struct {
 
 	SpaceChildren map[id.RoomID]SpaceChild
 	SpaceParents  map[id.RoomID]SpaceParent
+	CallSlots     map[string]CallSlot
 	CallMembers   map[string]CallMember
 
 	TombstoneOf id.RoomID

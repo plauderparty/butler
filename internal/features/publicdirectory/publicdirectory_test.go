@@ -556,6 +556,33 @@ func TestSubSpaceCannotFallBackToCommunityWhenParentUnlisted(t *testing.T) {
 	}
 }
 
+func seedOpenCallSlot(t *testing.T, bot *matrix.Bot, roomID id.RoomID) {
+	t.Helper()
+	testsupport.StateFrom(t, bot, roomID, event.Type{Type: "m.rtc.slot"}, "m.call#room", id.UserID("@seed:test"), map[string]any{
+		"status":      "open",
+		"application": map[string]any{"type": "m.call"},
+	})
+}
+
+func rtcMemberEvent(roomID id.RoomID, sender id.UserID, memberID, membership string, ts time.Time, duration time.Duration) *event.Event {
+	return &event.Event{
+		ID:        id.EventID("$rtc-" + memberID + "-" + membership + "-" + ts.Format("150405.000")),
+		RoomID:    roomID,
+		Sender:    sender,
+		Type:      event.Type{Type: "m.rtc.member"},
+		Timestamp: ts.UnixMilli(),
+		Sticky:    &event.Sticky{Duration: jsontime.MS(duration)},
+		Content: event.Content{Raw: map[string]any{
+			"slot_id":    "m.call#room",
+			"sticky_key": memberID,
+			"application": map[string]any{
+				"type": "m.call",
+			},
+			"member": map[string]any{"id": memberID, "membership": membership},
+		}},
+	}
+}
+
 func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 	fx := newFixture(t, true)
 	testsupport.State(t, fx.fx.Bot, fx.root, event.StateCanonicalAlias, "", map[string]any{
@@ -575,19 +602,14 @@ func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 			"membership": "join", "displayname": name,
 		})
 	}
-	created := time.Now().UnixMilli()
-	callType := event.Type{Type: "m.call.member", Class: event.StateEventType}
-	expires := 10 * time.Minute.Milliseconds()
-	for user, duration := range map[id.UserID]int64{alice: expires, bob: expires + 1000, charlie: -time.Hour.Milliseconds()} {
-		testsupport.StateFrom(t, fx.fx.Bot, privateChannel, callType,
-			"_"+string(user)+"_DEVICE_m.call", user, map[string]any{
-				"application": "m.call", "device_id": "DEVICE",
-				"created_ts": created, "expires": duration,
-			})
-	}
-	testsupport.StateFrom(t, fx.fx.Bot, fx.pub, callType, "_"+string(alice)+"_PUB_m.call", alice, map[string]any{
-		"application": "m.call", "device_id": "PUB", "created_ts": created, "expires": expires,
-	})
+	seedOpenCallSlot(t, fx.fx.Bot, privateChannel)
+	seedOpenCallSlot(t, fx.fx.Bot, fx.pub)
+	now := time.Now().Truncate(time.Millisecond)
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(privateChannel, alice, "alice-device", "join", now, 10*time.Minute))
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(privateChannel, bob, "bob-device", "join", now, 10*time.Minute+time.Second))
+	expired := rtcMemberEvent(privateChannel, charlie, "charlie-device", "join", now.Add(-2*time.Minute), time.Minute)
+	fx.fx.Bot.RecordEvent(context.Background(), expired)
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(fx.pub, alice, "alice-pub", "join", now, 10*time.Minute))
 	if got := len(fx.fx.Bot.ActiveCallMembers(privateChannel, time.Now())); got != 2 {
 		t.Fatalf("seeded active call members = %d, want 2", got)
 	}
@@ -606,7 +628,7 @@ func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 	if root.ActivePeople != 2 {
 		t.Fatalf("community active people = %d, want 2", root.ActivePeople)
 	}
-	wantExpiry := time.UnixMilli(created).Add(10 * time.Minute)
+	wantExpiry := now.Add(10 * time.Minute)
 	if snap.NextExpiry.IsZero() || !snap.NextExpiry.Equal(wantExpiry) {
 		t.Fatalf("next expiry = %v, want %v", snap.NextExpiry, wantExpiry)
 	}
@@ -626,32 +648,11 @@ func TestCommunityPresenceSupportsCurrentMatrixRTCFormats(t *testing.T) {
 			"membership": "join", "displayname": name,
 		})
 	}
-	now := time.Now()
-	created := now.UnixMilli()
-	callType := event.Type{Type: "m.call.member", Class: event.StateEventType}
-	stateCall := func(user id.UserID, device string, minutes int) {
-		testsupport.StateFrom(t, fx.fx.Bot, fx.private, callType,
-			"_"+string(user)+"_"+device+"_m.call", user, map[string]any{
-				"application": "m.call", "device_id": device,
-				"created_ts": created, "expires": (time.Duration(minutes) * time.Minute).Milliseconds(),
-			})
-	}
-	stateCall(alice, "DEVICE_A", 5)
-	stateCall(bob, "DEVICE_B", 10)
-	sticky := &event.Event{
-		ID: "$sticky-charlie", RoomID: fx.private, Sender: charlie,
-		Type:      event.Type{Type: "m.rtc.member"},
-		Timestamp: created,
-		Sticky:    &event.Sticky{Duration: jsontime.MS(15 * time.Minute)},
-		Content: event.Content{Raw: map[string]any{
-			"slot_id": "m.call#room", "sticky_key": "charlie-device",
-			"application": map[string]any{"type": "m.call"},
-			"member": map[string]any{
-				"id": "charlie-device", "membership": "join", "user_id": string(charlie), "device_id": "DEVICE_C",
-			},
-		}},
-	}
-	fx.fx.Bot.RecordEvent(context.Background(), sticky)
+	seedOpenCallSlot(t, fx.fx.Bot, fx.private)
+	now := time.Now().Truncate(time.Millisecond)
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(fx.private, alice, "alice-device", "join", now, 5*time.Minute))
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(fx.private, bob, "bob-device", "join", now, 10*time.Minute))
+	fx.fx.Bot.RecordEvent(context.Background(), rtcMemberEvent(fx.private, charlie, "charlie-device", "join", now, 15*time.Minute))
 
 	snap := buildSnapshot(t, fx.f)
 	entry := child(snap, fx.private)
@@ -666,24 +667,14 @@ func TestCommunityPresenceSupportsCurrentMatrixRTCFormats(t *testing.T) {
 	if snap.Communities[0].ActivePeople != 3 {
 		t.Fatalf("active people = %d, want 3", snap.Communities[0].ActivePeople)
 	}
-	wantExpiry := time.UnixMilli(created).Add(5 * time.Minute)
+	wantExpiry := now.Add(5 * time.Minute)
 	if diff := snap.NextExpiry.Sub(wantExpiry); diff < -time.Second || diff > time.Second {
 		t.Fatalf("next expiry = %v, want %v", snap.NextExpiry, wantExpiry)
 	}
 
-	leave := &event.Event{
-		ID: "$leave-charlie", RoomID: fx.private, Sender: charlie,
-		Type:      event.Type{Type: "m.rtc.member"},
-		Timestamp: created + 1000,
-		Sticky:    &event.Sticky{Duration: jsontime.MS(15 * time.Minute)},
-		Content: event.Content{Raw: map[string]any{
-			"slot_id": "m.call#room", "sticky_key": "charlie-device",
-			"application": map[string]any{"type": "m.call"},
-			"member": map[string]any{
-				"id": "charlie-device", "membership": "leave", "user_id": string(charlie), "device_id": "DEVICE_C",
-			},
-		}},
-	}
+	leave := rtcMemberEvent(fx.private, charlie, "charlie-device", "leave", now.Add(time.Second), 15*time.Minute)
+	leave.Content.Raw["application"] = nil
+	delete(leave.Content.Raw, "application")
 	fx.fx.Bot.RecordEvent(context.Background(), leave)
 	entry = child(buildSnapshot(t, fx.f), fx.private)
 	if entry == nil || len(entry.Participants) != 2 {
