@@ -25,13 +25,15 @@ import (
 )
 
 const (
-	Key               = "space-cleanup"
-	maxReportEntries  = 20
-	lookupTimeout     = 15 * time.Second
-	kindMissing       = "missing room"
-	kindTombstoned    = "tombstoned room"
-	skipNoParentOwner = "you are not an owner of this Space"
-	skipNoBotPower    = "Butler lacks permission to send m.space.child in this Space"
+	Key                = "space-cleanup"
+	maxReportEntries   = 20
+	lookupTimeout      = 15 * time.Second
+	adminGrantTimeout  = 15 * time.Second
+	kindMissing        = "missing room"
+	kindTombstoned     = "tombstoned room"
+	skipNoParentOwner  = "you are not an owner of this Space"
+	skipNoBotPower     = "Butler lacks permission to send m.space.child in this Space"
+	elevationRemovable = "removable; Butler will be granted room admin permission during prune"
 )
 
 type Feature struct {
@@ -77,11 +79,12 @@ func (f *Feature) Register(host *feature.Host) error {
 }
 
 type staleFinding struct {
-	ParentID   id.RoomID
-	ChildID    id.RoomID
-	Kind       string
-	CanRemove  bool
-	SkipReason string
+	ParentID       id.RoomID
+	ChildID        id.RoomID
+	Kind           string
+	CanRemove      bool
+	NeedsElevation bool
+	SkipReason     string
 }
 
 type lookupIssue struct {
@@ -111,7 +114,16 @@ type roomLookup struct {
 type parentCapability struct {
 	actorOwner bool
 	botCanEdit bool
+	canElevate bool
 	skipReason string
+}
+
+func (c parentCapability) canRemove() bool {
+	return c.actorOwner && (c.botCanEdit || c.canElevate)
+}
+
+func (c parentCapability) needsElevation() bool {
+	return c.actorOwner && !c.botCanEdit && c.canElevate
 }
 
 func (f *Feature) cmdScan(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -138,6 +150,8 @@ func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feat
 	outcomes := make([]pruneOutcome, 0, len(result.Findings))
 	removed, skipped, failed := 0, 0, 0
 	var lastErr error
+	elevated := make(map[id.RoomID]bool)
+	elevationErrors := make(map[id.RoomID]error)
 	for _, finding := range result.Findings {
 		if !finding.CanRemove {
 			skipped++
@@ -149,6 +163,35 @@ func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feat
 			lastErr = ctx.Err()
 			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + ctx.Err().Error()})
 			continue
+		}
+		if finding.NeedsElevation {
+			if err := elevationErrors[finding.ParentID]; err != nil {
+				failed++
+				lastErr = err
+				outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + err.Error()})
+				continue
+			}
+			if !elevated[finding.ParentID] {
+				grantCtx, cancel := context.WithTimeout(ctx, adminGrantTimeout)
+				err := f.ensureRoomAdmin(grantCtx, finding.ParentID)
+				cancel()
+				if err != nil {
+					elevationErrors[finding.ParentID] = err
+					failed++
+					lastErr = err
+					outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + err.Error()})
+					f.log.Warn().Err(err).
+						Str("space_id", string(result.RootID)).
+						Str("parent_id", string(finding.ParentID)).
+						Msg("failed to grant Butler room admin permission for Space cleanup")
+					continue
+				}
+				elevated[finding.ParentID] = true
+				f.log.Info().
+					Str("space_id", string(result.RootID)).
+					Str("parent_id", string(finding.ParentID)).
+					Msg("granted Butler room admin permission for Space cleanup")
+			}
 		}
 		if err := f.host.Bot().RemoveSpaceChild(ctx, finding.ParentID, finding.ChildID); err != nil {
 			failed++
@@ -268,13 +311,14 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 		if !ok || !info.IsSpace() {
 			continue
 		}
-		capability := f.parentCapability(parentID, actor, info)
+		capability := f.parentCapability(ctx, parentID, actor, info)
 		for _, child := range f.host.Spaces().Children(parentID) {
 			switch {
 			case child.Known && child.Info.UpgradedTo != "":
 				result.Findings = append(result.Findings, staleFinding{
 					ParentID: parentID, ChildID: child.RoomID, Kind: kindTombstoned,
-					CanRemove: capability.actorOwner && capability.botCanEdit, SkipReason: capability.skipReason,
+					CanRemove: capability.canRemove(), NeedsElevation: capability.needsElevation(),
+					SkipReason: capability.skipReason,
 				})
 			case !child.Known:
 				lookupResult := lookup(child.RoomID)
@@ -287,7 +331,8 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 				if !lookupResult.exists {
 					result.Findings = append(result.Findings, staleFinding{
 						ParentID: parentID, ChildID: child.RoomID, Kind: kindMissing,
-						CanRemove: capability.actorOwner && capability.botCanEdit, SkipReason: capability.skipReason,
+						CanRemove: capability.canRemove(), NeedsElevation: capability.needsElevation(),
+						SkipReason: capability.skipReason,
 					})
 				}
 			}
@@ -314,18 +359,46 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 	return result, nil
 }
 
-func (f *Feature) parentCapability(spaceID id.RoomID, actor id.UserID, info matrix.RoomInfo) parentCapability {
+func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor id.UserID, info matrix.RoomInfo) parentCapability {
 	capability := parentCapability{
 		actorOwner: f.host.Spaces().Role(spaces.Target{Kind: spaces.KindSpace, ID: spaceID}, actor).AtLeast(access.Owner),
 		botCanEdit: canEditSpaceChildren(info, f.host.Bot().UserID()),
 	}
-	switch {
-	case !capability.actorOwner:
+	if !capability.actorOwner {
 		capability.skipReason = skipNoParentOwner
-	case !capability.botCanEdit:
-		capability.skipReason = skipNoBotPower
+		return capability
+	}
+	if capability.botCanEdit {
+		return capability
+	}
+	available, err := f.host.ForcedJoin().Availability(ctx)
+	if available {
+		capability.canElevate = true
+		return capability
+	}
+	capability.skipReason = skipNoBotPower + " and server-admin elevation is unavailable"
+	if err != nil {
+		capability.skipReason += " (" + err.Error() + ")"
 	}
 	return capability
+}
+
+func (f *Feature) ensureRoomAdmin(ctx context.Context, parentID id.RoomID) error {
+	botID := f.host.Bot().UserID()
+	if err := f.host.ForcedJoin().MakeRoomAdmin(ctx, parentID, botID); err != nil {
+		return fmt.Errorf("grant Butler room admin in %s: %w", parentID, err)
+	}
+	if err := f.host.Bot().RefreshRoomMetadata(ctx, parentID); err != nil {
+		return fmt.Errorf("refresh Space %s after room admin grant: %w", parentID, err)
+	}
+	info, ok := f.host.Bot().RoomInfo(parentID)
+	if !ok || !info.IsSpace() {
+		return fmt.Errorf("Space %s metadata unavailable after room admin grant", parentID)
+	}
+	if !canEditSpaceChildren(info, botID) {
+		return fmt.Errorf("Butler still lacks permission to send m.space.child in %s after room admin grant", parentID)
+	}
+	return nil
 }
 
 func canEditSpaceChildren(info matrix.RoomInfo, userID id.UserID) bool {
@@ -377,7 +450,11 @@ func appendFindings(b *strings.Builder, findings []staleFinding) {
 		}
 		fmt.Fprintf(b, "\n- %s in %s: %s", finding.ChildID, finding.ParentID, finding.Kind)
 		if finding.CanRemove {
-			b.WriteString(" (removable)")
+			if finding.NeedsElevation {
+				fmt.Fprintf(b, " (%s)", elevationRemovable)
+			} else {
+				b.WriteString(" (removable)")
+			}
 		} else {
 			fmt.Fprintf(b, " (skipped: %s)", finding.SkipReason)
 		}

@@ -236,8 +236,9 @@ func TestOwnerOfParentIsRequiredPerSpace(t *testing.T) {
 	}
 }
 
-func TestBotPowerLevelIsRequired(t *testing.T) {
+func TestBotPowerLevelIsRequiredWithoutAdminElevation(t *testing.T) {
 	fx := newFixture(t)
+	fx.hs.ForceAvailable = false
 	root := id.RoomID("!space:test")
 	missing := id.RoomID("!missing:test")
 	fx.seedJoinedSpace(t, root, "Space", 0, map[id.RoomID][]string{missing: {"test"}})
@@ -251,6 +252,82 @@ func TestBotPowerLevelIsRequired(t *testing.T) {
 	}
 	if len(fx.hs.StatePuts()) != 0 {
 		t.Fatalf("state modified without bot power: %+v", fx.hs.StatePuts())
+	}
+	if calls := fx.hs.AdminRoomAdminCalls(); len(calls) != 0 {
+		t.Fatalf("elevation attempted without server-admin capability: %+v", calls)
+	}
+}
+
+func TestPruneElevatesButlerOncePerParentViaServerAdmin(t *testing.T) {
+	fx := newFixture(t)
+	root := id.RoomID("!space:test")
+	missingA := id.RoomID("!missing-a:test")
+	missingB := id.RoomID("!missing-b:test")
+	fx.seedJoinedSpace(t, root, "Space", 0, map[id.RoomID][]string{missingA: {"test"}, missingB: {"test"}})
+
+	resp, err := fx.f.cmdScan(context.Background(), fx.commandContext(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, elevationRemovable) {
+		t.Fatalf("scan did not report admin elevation requirement: %q", resp.Text)
+	}
+	if calls := fx.hs.AdminRoomAdminCalls(); len(calls) != 0 {
+		t.Fatalf("scan attempted room admin elevation: %+v", calls)
+	}
+
+	resp, err = fx.f.cmdPrune(context.Background(), fx.commandContext(root, "confirm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Removed: 2") {
+		t.Fatalf("prune did not remove stale children after elevation: %q", resp.Text)
+	}
+	calls := fx.hs.AdminRoomAdminCalls()
+	if len(calls) != 1 || calls[0].RoomID != root || calls[0].UserID != fx.bot {
+		t.Fatalf("make_room_admin calls = %+v, want one grant to Butler in %s", calls, root)
+	}
+	if puts := fx.hs.StatePuts(); len(puts) != 2 {
+		t.Fatalf("state writes = %+v, want both stale children removed", puts)
+	}
+}
+
+func TestRoomAdminElevationFailureFailsClosed(t *testing.T) {
+	fx := newFixture(t)
+	root := id.RoomID("!space:test")
+	missing := id.RoomID("!missing:test")
+	fx.seedJoinedSpace(t, root, "Space", 0, map[id.RoomID][]string{missing: {"test"}})
+	fx.hs.SetAdminRoomAdminResponseFor(root, 500, "M_UNKNOWN", "boom")
+
+	resp, err := fx.f.cmdPrune(context.Background(), fx.commandContext(root, "confirm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Failed: 1") || !strings.Contains(resp.Text, "boom") {
+		t.Fatalf("elevation failure was not reported: %q", resp.Text)
+	}
+	if len(fx.hs.StatePuts()) != 0 {
+		t.Fatalf("state modified after failed elevation: %+v", fx.hs.StatePuts())
+	}
+}
+
+func TestUnownedSpaceIsNotElevated(t *testing.T) {
+	fx := newFixture(t)
+	root := id.RoomID("!space:test")
+	missing := id.RoomID("!missing:test")
+	fx.seedJoinedSpace(t, root, "Space", 0, map[id.RoomID][]string{missing: {"test"}})
+	cmd := fx.commandContext(root, "confirm")
+	cmd.Actor = id.UserID("@other:test")
+
+	resp, err := fx.f.cmdPrune(context.Background(), cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Skipped: 1") || !strings.Contains(resp.Text, skipNoParentOwner) {
+		t.Fatalf("unowned Space was not skipped: %q", resp.Text)
+	}
+	if calls := fx.hs.AdminRoomAdminCalls(); len(calls) != 0 {
+		t.Fatalf("unowned Space triggered elevation: %+v", calls)
 	}
 }
 
