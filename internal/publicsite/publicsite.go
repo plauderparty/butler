@@ -38,28 +38,22 @@ type Participant struct {
 
 type Entry struct {
 	RoomID       id.RoomID
-	Alias        id.RoomAlias
 	Aliases      []id.RoomAlias
 	Name         string
 	Topic        string
 	Kind         string
-	JoinRule     string
 	MemberCount  int
-	CallCount    int
 	Participants []Participant
 	ActivePeople int
 	Slug         string
 	Anchor       string
 	ParentID     id.RoomID
-	RootID       id.RoomID
-	TopLevel     bool
 	Listed       bool
 	Public       bool
 	Manual       bool
 	Children     []*Entry
 	MatrixURL    string
 	IconClass    string
-	KindLabel    string
 	Initial      string
 	ChannelCount int
 }
@@ -72,14 +66,13 @@ type Target struct {
 }
 
 type Snapshot struct {
-	Spaces     []*Entry
-	ByID       map[id.RoomID]*Entry
-	BySlug     map[string]*Entry
-	FetchedAt  time.Time
-	NextExpiry time.Time
-	Error      string
-	Available  bool
-	Total      int
+	Communities []*Entry
+	bySlug      map[string]*Entry
+	FetchedAt   time.Time
+	NextExpiry  time.Time
+	Error       string
+	Available   bool
+	Total       int
 
 	byRoom   map[id.RoomID]Target
 	byOpaque map[string]Target
@@ -267,7 +260,7 @@ func limitSnapshot(snap *Snapshot, maxEntries int) {
 		}
 		return out
 	}
-	snap.Spaces = keep(snap.Spaces)
+	snap.Communities = keep(snap.Communities)
 }
 
 func (s *Service) publish(snap *Snapshot) {
@@ -343,7 +336,7 @@ func (s *Service) Status() Status {
 	st := Status{Refreshing: s.refreshing, LastError: s.lastError, LastAttempt: s.lastAttempt, LastSuccess: s.lastSuccess}
 	if s.snap != nil {
 		st.Available = s.snap.Available
-		st.Spaces = len(s.snap.Spaces)
+		st.Communities = len(s.snap.Communities)
 		st.Rooms = s.snap.Total
 	}
 	return st
@@ -351,7 +344,7 @@ func (s *Service) Status() Status {
 
 type Status struct {
 	Available   bool
-	Spaces      int
+	Communities int
 	Rooms       int
 	Refreshing  bool
 	LastError   string
@@ -375,13 +368,10 @@ func Enrich(e *Entry) {
 	e.Initial = initial(e.Name)
 	switch e.Kind {
 	case pb.RoomTypeSpace:
-		e.KindLabel = "Space"
 		e.IconClass = "fa-solid fa-people-group"
 	case pb.RoomTypeCall:
-		e.KindLabel = "Voice / call"
 		e.IconClass = "fa-solid fa-phone"
 	default:
-		e.KindLabel = "Channel"
 		e.IconClass = "fa-solid fa-hashtag"
 	}
 }
@@ -392,17 +382,16 @@ func SortAndIndex(snap *Snapshot) {
 	if snap == nil {
 		return
 	}
-	snap.ByID = make(map[id.RoomID]*Entry)
-	snap.BySlug = make(map[string]*Entry)
+	snap.bySlug = make(map[string]*Entry)
 	snap.byRoom = make(map[id.RoomID]Target)
 	snap.byOpaque = make(map[string]Target)
 	snap.byAlias = make(map[string]Target)
 	snap.byName = make(map[string]Target)
 	snap.Total = 0
 
-	sortEntries(snap.Spaces)
-	used := make(map[string]struct{}, len(snap.Spaces))
-	for _, space := range snap.Spaces {
+	sortEntries(snap.Communities)
+	used := make(map[string]struct{}, len(snap.Communities))
+	for _, space := range snap.Communities {
 		if space == nil {
 			continue
 		}
@@ -419,10 +408,10 @@ func SortAndIndex(snap *Snapshot) {
 		}
 		used[slug] = struct{}{}
 		space.Slug = slug
-		snap.BySlug[slug] = space
+		snap.bySlug[slug] = space
 	}
 
-	for _, space := range snap.Spaces {
+	for _, space := range snap.Communities {
 		if space == nil {
 			continue
 		}
@@ -437,22 +426,11 @@ func SortAndIndex(snap *Snapshot) {
 			}
 			seen[e.RoomID] = struct{}{}
 			Enrich(e)
-			if root != nil {
-				e.RootID = root.RoomID
-				if e != root {
-					e.Slug = ""
-				}
-			}
-			if _, exists := snap.ByID[e.RoomID]; !exists {
-				snap.ByID[e.RoomID] = e
+			if e != root {
+				e.Slug = ""
 			}
 			snap.Total++
-			target := Target{Community: root, Entry: e}
-			if root == nil {
-				target.Community = e
-				target.Entry = e
-			}
-			snap.indexTarget(e, target)
+			snap.indexTarget(e, Target{Community: root, Entry: e})
 			sortEntries(e.Children)
 			for _, child := range e.Children {
 				if child != nil && child.Listed {
@@ -501,7 +479,7 @@ func (s *Snapshot) indexTarget(e *Entry, target Target) {
 	if e.Kind != pb.RoomTypeSpace {
 		return
 	}
-	for _, alias := range publicAliases(e) {
+	for _, alias := range e.Aliases {
 		lower := strings.ToLower(string(alias))
 		if _, exists := s.byAlias[lower]; !exists {
 			s.byAlias[lower] = target
@@ -532,7 +510,7 @@ func Resolve(snap *Snapshot, identifier string) (Target, bool) {
 	if identifier == "" {
 		return Target{}, false
 	}
-	if root, ok := snap.BySlug[identifier]; ok {
+	if root, ok := snap.bySlug[identifier]; ok {
 		return Target{Community: root, Entry: root}, true
 	}
 	if target, ok := snap.byRoom[id.RoomID(identifier)]; ok {
@@ -557,7 +535,7 @@ func Resolve(snap *Snapshot, identifier string) (Target, bool) {
 }
 
 func readableSlug(e *Entry) string {
-	for _, alias := range publicAliases(e) {
+	for _, alias := range e.Aliases {
 		if slug := normalizedSlug(aliasLocalpart(string(alias))); slug != "" {
 			return slug
 		}
@@ -566,19 +544,6 @@ func readableSlug(e *Entry) string {
 		return slug
 	}
 	return Slug(e.RoomID)
-}
-
-func publicAliases(e *Entry) []id.RoomAlias {
-	if e == nil {
-		return nil
-	}
-	if len(e.Aliases) > 0 {
-		return e.Aliases
-	}
-	if e.Alias != "" {
-		return []id.RoomAlias{e.Alias}
-	}
-	return nil
 }
 
 func aliasLocalpart(alias string) string {

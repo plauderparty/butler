@@ -66,7 +66,6 @@ func (r JoinRules) Clone() JoinRules {
 // RoomInfo is the in-memory mirror of room state.
 type RoomInfo struct {
 	RoomID      id.RoomID
-	Alias       id.RoomAlias
 	Aliases     []id.RoomAlias
 	Name        string
 	Topic       string
@@ -113,6 +112,14 @@ func (r *RoomInfo) IsSpace() bool { return r != nil && r.Kind() == pb.RoomTypeSp
 
 func (r *RoomInfo) IsDM() bool { return r != nil && (r.IsDirect || r.Kind() == pb.RoomTypeDM) }
 
+// CanonicalAlias returns the primary advertised alias, if any.
+func (r *RoomInfo) CanonicalAlias() id.RoomAlias {
+	if r != nil && len(r.Aliases) > 0 {
+		return r.Aliases[0]
+	}
+	return ""
+}
+
 // DisplayName returns the best human-readable label for a room.
 func (r *RoomInfo) DisplayName() string {
 	if r == nil {
@@ -121,8 +128,8 @@ func (r *RoomInfo) DisplayName() string {
 	if r.Name != "" {
 		return r.Name
 	}
-	if r.Alias != "" {
-		return string(r.Alias)
+	if alias := r.CanonicalAlias(); alias != "" {
+		return string(alias)
 	}
 	return string(r.RoomID)
 }

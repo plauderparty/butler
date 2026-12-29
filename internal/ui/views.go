@@ -115,8 +115,8 @@ func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
 	if snap == nil || !snap.Available {
 		return nil
 	}
-	entries := make([]*publicsite.Entry, 0, len(snap.Spaces))
-	for _, space := range snap.Spaces {
+	entries := make([]*publicsite.Entry, 0, len(snap.Communities))
+	for _, space := range snap.Communities {
 		if space != nil && space.Listed {
 			entries = append(entries, space)
 		}

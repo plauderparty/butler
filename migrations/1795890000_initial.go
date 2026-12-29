@@ -53,7 +53,6 @@ func upInitial(app core.App) error {
 	rooms := core.NewBaseCollection(pb.CollectionRooms)
 	rooms.Fields.Add(
 		text(pb.FieldRoomID, true),
-		text(pb.FieldAlias, false),
 		jsonField(pb.FieldAliases),
 		text(pb.FieldName, false),
 		longText(pb.FieldTopic),

@@ -20,7 +20,7 @@ func TestSortAndIndexSortsNestedChildren(t *testing.T) {
 		{RoomID: "!a:test", Name: "Alpha", Kind: "room", Listed: true, ParentID: sub.RoomID},
 	}
 	space.Children = []*Entry{sub}
-	snap := &Snapshot{Spaces: []*Entry{space}, Available: true}
+	snap := &Snapshot{Communities: []*Entry{space}, Available: true}
 	SortAndIndex(snap)
 	if got := sub.Children[0].Name; got != "Alpha" {
 		t.Fatalf("first nested child = %q, want Alpha", got)
@@ -36,7 +36,7 @@ func TestLimitSnapshotCapsEntries(t *testing.T) {
 		{RoomID: "!one:test", Name: "One", Listed: true},
 		{RoomID: "!two:test", Name: "Two", Listed: true},
 	}
-	snap := &Snapshot{Spaces: []*Entry{space}}
+	snap := &Snapshot{Communities: []*Entry{space}}
 	limitSnapshot(snap, 2)
 	SortAndIndex(snap)
 	if snap.Total != 2 {
@@ -54,7 +54,7 @@ func TestReadableSlugUsesFirstAdvertisedAliasThenName(t *testing.T) {
 	}
 	named := &Entry{RoomID: "!named:test", Name: "Grüne  Community!", Kind: "space", Listed: true}
 	opaque := &Entry{RoomID: "!opaque:test", Kind: "space", Listed: true}
-	snap := &Snapshot{Spaces: []*Entry{aliased, named, opaque}, Available: true}
+	snap := &Snapshot{Communities: []*Entry{aliased, named, opaque}, Available: true}
 	SortAndIndex(snap)
 	if aliased.Slug != "kandru" {
 		t.Fatalf("alias slug = %q, want kandru", aliased.Slug)
@@ -70,7 +70,7 @@ func TestReadableSlugUsesFirstAdvertisedAliasThenName(t *testing.T) {
 func TestDuplicateReadableNamesGetDeterministicSuffix(t *testing.T) {
 	first := &Entry{RoomID: "!a:test", Name: "Garden", Kind: "space", Listed: true}
 	second := &Entry{RoomID: "!b:test", Name: "Garden", Kind: "space", Listed: true}
-	snap := &Snapshot{Spaces: []*Entry{second, first}, Available: true}
+	snap := &Snapshot{Communities: []*Entry{second, first}, Available: true}
 	SortAndIndex(snap)
 	if first.Slug != "garden" {
 		t.Fatalf("first slug = %q", first.Slug)
@@ -109,7 +109,7 @@ func TestResolveIDsAliasesNamesAndSubspaces(t *testing.T) {
 	channel := &Entry{RoomID: "!channel:test", Name: "General", Kind: "room", Listed: true, ParentID: sub.RoomID}
 	sub.Children = []*Entry{channel}
 	root.Children = []*Entry{sub}
-	snap := &Snapshot{Spaces: []*Entry{root}, Available: true}
+	snap := &Snapshot{Communities: []*Entry{root}, Available: true}
 	SortAndIndex(snap)
 
 	for _, identifier := range []string{"kandru", "Kandru", "#kandru:test", string(root.RoomID), Slug(root.RoomID), "Root"} {

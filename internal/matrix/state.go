@@ -91,7 +91,6 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 		dirty = true
 	case event.StateCanonicalAlias:
 		content := evt.Content.AsCanonicalAlias()
-		info.Alias = content.Alias
 		info.Aliases = advertisedAliases(content.Alias, content.AltAliases)
 		dirty = true
 	case event.StateEncryption:
@@ -492,7 +491,6 @@ func (b *Bot) persistRoom(info RoomInfo) {
 		rec = core.NewRecord(collection)
 		rec.Set(pb.FieldRoomID, string(info.RoomID))
 	}
-	rec.Set(pb.FieldAlias, string(info.Alias))
 	rec.Set(pb.FieldName, info.Name)
 	rec.Set(pb.FieldTopic, info.Topic)
 	rec.Set(pb.FieldRoomType, info.Kind())
@@ -600,7 +598,6 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 		roomCount++
 		info := &RoomInfo{
 			RoomID:        roomID,
-			Alias:         id.RoomAlias(rec.GetString(pb.FieldAlias)),
 			Name:          rec.GetString(pb.FieldName),
 			Topic:         rec.GetString(pb.FieldTopic),
 			Type:          rec.GetString(pb.FieldRoomType),
@@ -620,9 +617,6 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			CallMembers:   make(map[id.UserID]CallMember),
 		}
 		recordutil.DecodeJSON(rec, pb.FieldAliases, &info.Aliases)
-		if len(info.Aliases) == 0 && info.Alias != "" {
-			info.Aliases = []id.RoomAlias{info.Alias}
-		}
 		recordutil.DecodeJSON(rec, pb.FieldJoinRules, &info.JoinRules)
 		recordutil.DecodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)
 		recordutil.DecodeJSON(rec, pb.FieldAdditionalCreators, &info.AdditionalCreators)

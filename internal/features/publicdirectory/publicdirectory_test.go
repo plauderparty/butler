@@ -71,8 +71,22 @@ func newFixture(t *testing.T, global bool) *fixture {
 }
 
 func child(snap *publicsite.Snapshot, id id.RoomID) *publicsite.Entry {
-	if e, ok := snap.ByID[id]; ok && e.RoomID != snap.Spaces[0].RoomID {
-		return e
+	var find func(*publicsite.Entry) *publicsite.Entry
+	find = func(entry *publicsite.Entry) *publicsite.Entry {
+		for _, candidate := range entry.Children {
+			if candidate.RoomID == id {
+				return candidate
+			}
+			if found := find(candidate); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	for _, root := range snap.Communities {
+		if found := find(root); found != nil {
+			return found
+		}
 	}
 	return nil
 }
@@ -84,8 +98,8 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	publicsite.SortAndIndex(snap)
-	if len(snap.Spaces) != 1 {
-		t.Fatalf("spaces = %d", len(snap.Spaces))
+	if len(snap.Communities) != 1 {
+		t.Fatalf("spaces = %d", len(snap.Communities))
 	}
 	if e := child(snap, fx.pub); e == nil || !e.Listed || !e.Public || e.Manual {
 		t.Fatalf("public channel = %+v", e)
@@ -132,7 +146,7 @@ func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
 	}
 	publicsite.SortAndIndex(snap)
 	var rootEntry, root2Entry *publicsite.Entry
-	for _, space := range snap.Spaces {
+	for _, space := range snap.Communities {
 		switch space.RoomID {
 		case fx.root:
 			rootEntry = space
@@ -141,7 +155,7 @@ func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
 		}
 	}
 	if rootEntry == nil || root2Entry == nil {
-		t.Fatalf("published spaces missing: %+v", snap.Spaces)
+		t.Fatalf("published spaces missing: %+v", snap.Communities)
 	}
 	foundManual := false
 	for _, child := range rootEntry.Children {
@@ -457,7 +471,7 @@ func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {
 	testsupport.Room(t, fx.fx.Bot, privateSpace, "Private Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 
 	contains := func(snap *publicsite.Snapshot, id id.RoomID) bool {
-		for _, space := range snap.Spaces {
+		for _, space := range snap.Communities {
 			if space.RoomID == id {
 				return true
 			}
@@ -508,8 +522,8 @@ func TestSubSpaceSharesTopLevelRulesAndNeverBecomesCommunity(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := buildSnapshot(t, fx.f)
-	if len(snap.Spaces) != 1 || snap.Spaces[0].RoomID != fx.root {
-		t.Fatalf("sub-Space became a top-level community: %+v", snap.Spaces)
+	if len(snap.Communities) != 1 || snap.Communities[0].RoomID != fx.root {
+		t.Fatalf("sub-Space became a top-level community: %+v", snap.Communities)
 	}
 	subEntry := child(snap, sub)
 	if subEntry == nil || !subEntry.Listed || !subEntry.Manual {
@@ -535,8 +549,8 @@ func TestSubSpaceCannotFallBackToCommunityWhenParentUnlisted(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := buildSnapshot(t, fx.f)
-	if len(snap.Spaces) != 0 {
-		t.Fatalf("sub-Space with an unlisted verified parent became a community: %+v", snap.Spaces)
+	if len(snap.Communities) != 0 {
+		t.Fatalf("sub-Space with an unlisted verified parent became a community: %+v", snap.Communities)
 	}
 }
 
@@ -572,12 +586,12 @@ func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 		t.Fatalf("seeded active call members = %d, want 2", got)
 	}
 	snap := buildSnapshot(t, fx.f)
-	root := snap.Spaces[0]
+	root := snap.Communities[0]
 	if root.Slug != "kandru" {
 		t.Fatalf("canonical slug = %q, want kandru", root.Slug)
 	}
 	entry := child(snap, privateChannel)
-	if entry == nil || !entry.Listed || !entry.Manual || entry.CallCount != 2 {
+	if entry == nil || !entry.Listed || !entry.Manual || len(entry.Participants) != 2 {
 		t.Fatalf("manually listed channel presence = %+v", entry)
 	}
 	if len(entry.Participants) != 2 || entry.Participants[0].Name != "Alice" || entry.Participants[1].Name != "Bob" {
@@ -606,7 +620,7 @@ func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := false
-	for _, root := range buildSnapshot(t, fx.f).Spaces {
+	for _, root := range buildSnapshot(t, fx.f).Communities {
 		if root.RoomID == publicSpace {
 			found = true
 		}

@@ -93,7 +93,7 @@ func (f *websiteFixture) get(t *testing.T, target string, headers ...string) *ht
 func testSpace(roomID, name, topic string, members, calls, channels int) *publicsite.Entry {
 	space := &publicsite.Entry{
 		RoomID: id.RoomID(roomID), Name: name, Topic: topic, Kind: pb.RoomTypeSpace,
-		Listed: true, Public: true, MemberCount: members, CallCount: calls, ActivePeople: calls,
+		Listed: true, Public: true, MemberCount: members, ActivePeople: calls,
 	}
 	for i := 0; i < channels; i++ {
 		space.Children = append(space.Children, &publicsite.Entry{
@@ -295,7 +295,7 @@ func TestHomeListsActiveCommunitiesAndFooterTopThree(t *testing.T) {
 		testSpace("!rising:test", "Rising", "Calls", 10, 9, 1),
 		{RoomID: "!hidden:test", Name: "Hidden", Kind: pb.RoomTypeSpace, Listed: false},
 	}
-	f := newWebsiteFixture(t, &publicsite.Snapshot{Spaces: spaces}, true, nil)
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: spaces}, true, nil)
 
 	res := f.get(t, "/en/", "Accept-Language", "de-DE")
 	if res.Code != http.StatusOK {
@@ -373,9 +373,8 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	space.Aliases = []id.RoomAlias{"#community:test", "#alternate:test"}
 	channel := space.Children[0]
 	channel.Name = "Lounge"
-	channel.Alias = id.RoomAlias("#lounge:test")
+	channel.Aliases = []id.RoomAlias{"#lounge:test"}
 	channel.Participants = []publicsite.Participant{{Name: "Alice"}, {Name: ""}}
-	channel.CallCount = 2
 	space.Children = append(space.Children, &publicsite.Entry{
 		RoomID: "!sub:test", Name: "Nested Space", Aliases: []id.RoomAlias{"#nested:test"},
 		Kind: pb.RoomTypeSpace, Listed: true, Public: true, ParentID: space.RoomID,
@@ -384,7 +383,7 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 			Listed: true, Public: true, ParentID: "!sub:test",
 		}},
 	})
-	f := newWebsiteFixture(t, &publicsite.Snapshot{Spaces: []*publicsite.Entry{space}}, true, nil)
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
 
 	community := f.get(t, "/de/c/community")
 	if community.Code != http.StatusOK {
@@ -483,7 +482,7 @@ func TestAssetsAndConditionalRequests(t *testing.T) {
 }
 
 func TestPageConditionalRequestAndCacheInvalidation(t *testing.T) {
-	f := newWebsiteFixture(t, &publicsite.Snapshot{Spaces: []*publicsite.Entry{testSpace("!a:test", "Alpha", "", 1, 0, 0)}}, true, nil)
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{testSpace("!a:test", "Alpha", "", 1, 0, 0)}}, true, nil)
 	first := f.get(t, "/en/")
 	etag := first.Header().Get("ETag")
 	if etag == "" || first.Header().Get("Cache-Control") == "no-store" {

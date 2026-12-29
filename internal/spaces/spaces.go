@@ -254,14 +254,18 @@ func (s *Service) hasDeclaredParent(roomID id.RoomID, info matrix.RoomInfo) bool
 // as a managed child room.
 func (s *Service) IsHomeserverAdminRoom(roomID id.RoomID) bool {
 	info, ok := s.bot.RoomInfo(roomID)
-	if !ok || info.Alias == "" {
+	if !ok {
+		return false
+	}
+	alias := info.CanonicalAlias()
+	if alias == "" {
 		return false
 	}
 	server := matrixid.ServerName(string(s.bot.UserID()))
 	if server == "" {
 		server = s.bot.Config().Matrix.ServerName
 	}
-	return server != "" && string(info.Alias) == "#admins:"+server
+	return server != "" && string(alias) == "#admins:"+server
 }
 
 func (s *Service) joined(roomID id.RoomID, actor id.UserID) bool {

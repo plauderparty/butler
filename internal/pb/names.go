@@ -73,7 +73,6 @@ const (
 // matrix_rooms fields.
 const (
 	FieldRoomID             = "room_id"
-	FieldAlias              = "alias"
 	FieldAliases            = "aliases"
 	FieldName               = "name"
 	FieldTopic              = "topic"

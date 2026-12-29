@@ -119,11 +119,12 @@ func (f *Feature) cmdUnlist(_ context.Context, c *feature.CommandContext) (featu
 }
 
 func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-	public := f.publiclyJoinable(c.Target.ID)
-	st, explicit, err := f.host.Setting(c.Target.Kind, c.Target.ID)
+	settings, err := loadListingSettings(f.host)
 	if err != nil {
 		return feature.Response{}, err
 	}
+	public := newJoinRuleCache(f.host.Bot()).isPublicRoom(c.Target.ID)
+	st, explicit := settings.get(c.Target.Kind, c.Target.ID)
 	state := "not listed"
 	switch {
 	case explicit && !st.Enabled:
@@ -140,7 +141,7 @@ func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (featu
 		if len(f.host.Spaces().VerifiedParents(c.Target.ID)) == 0 {
 			position = ", top-level community"
 		} else {
-			position = ", shown inside its top-level community"
+			position = ", nested sub-Space"
 		}
 	}
 	return feature.Response{Text: fmt.Sprintf("%s %s%s\nDirectory state: %s\nServer-wide switch: %t", kind, c.Target.ID, position, state, f.host.Bot().Settings().DirectoryEnabled)}, nil
@@ -150,14 +151,23 @@ func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (featu
 // channel through verified parent links. The channel's manual listing is
 // scoped to that community so it cannot leak into another community.
 func (f *Feature) listedCommunityFor(roomID id.RoomID) (id.RoomID, bool, error) {
+	settings, err := loadListingSettings(f.host)
+	if err != nil {
+		return "", false, err
+	}
+	rules := newJoinRuleCache(f.host.Bot())
 	roots := f.topLevelRoots(roomID)
 	sort.Slice(roots, func(i, j int) bool { return roots[i] < roots[j] })
 	for _, root := range roots {
-		listed, err := f.rootListed(root)
+		info, ok := f.host.Bot().RoomInfo(root)
+		if !ok || !info.IsSpace() || !f.host.Bot().RoomMetadataFresh(root) {
+			continue
+		}
+		decision, err := settings.decide(spaces.KindSpace, root, root, rules.isPublicRoom(root))
 		if err != nil {
 			return "", false, err
 		}
-		if listed {
+		if decision.Listed {
 			return root, true, nil
 		}
 	}
@@ -189,39 +199,6 @@ func (f *Feature) topLevelRoots(roomID id.RoomID) []id.RoomID {
 	return out
 }
 
-func (f *Feature) rootListed(rootID id.RoomID) (bool, error) {
-	info, ok := f.host.Bot().RoomInfo(rootID)
-	if !ok || !info.IsSpace() || !f.host.Bot().RoomMetadataFresh(rootID) {
-		return false, nil
-	}
-	st, explicit, err := f.host.Setting(spaces.KindSpace, rootID)
-	if err != nil {
-		return false, err
-	}
-	if explicit {
-		return st.Enabled, nil
-	}
-	return f.publiclyJoinable(rootID), nil
-}
-
-func (f *Feature) publiclyJoinable(roomID id.RoomID) bool {
-	cache := make(map[id.RoomID]spaces.JoinRuleState)
-	var resolve func(id.RoomID) (spaces.JoinRuleState, bool)
-	resolve = func(current id.RoomID) (spaces.JoinRuleState, bool) {
-		if state, ok := cache[current]; ok {
-			return state, true
-		}
-		info, ok := f.host.Bot().RoomInfo(current)
-		if !ok || !f.host.Bot().RoomMetadataFresh(current) {
-			return spaces.JoinRuleState{}, false
-		}
-		state := spaces.JoinRuleStateFromRoomInfo(info)
-		cache[current] = state
-		return state, true
-	}
-	return spaces.PubliclyJoinable(roomID, resolve)
-}
-
 // Build implements publicsite.Provider.
 func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 	if !f.host.Bot().Settings().DirectoryEnabled {
@@ -230,26 +207,16 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 	if !f.host.Bot().Ready() {
 		return nil, publicsite.ErrWaitingForMatrix
 	}
-	all, err := f.host.Settings()
+	settings, err := loadListingSettings(f.host)
 	if err != nil {
 		return nil, err
 	}
 	build := &directoryBuild{
-		f: f, ctx: ctx, fresh: make(map[id.RoomID]spaces.JoinRuleState),
-		spaceSettings: make(map[id.RoomID]feature.Setting),
-		roomSettings:  make(map[id.RoomID]feature.Setting),
-		users:         make(map[*publicsite.Entry][]id.UserID),
-		now:           time.Now(),
+		f: f, ctx: ctx, settings: settings, rules: newJoinRuleCache(f.host.Bot()),
+		users: make(map[*publicsite.Entry][]id.UserID),
+		now:   time.Now(),
 	}
-	for _, st := range all {
-		switch st.TargetType {
-		case spaces.KindSpace:
-			build.spaceSettings[st.TargetID] = st
-		case spaces.KindRoom:
-			build.roomSettings[st.TargetID] = st
-		}
-	}
-	snap := &publicsite.Snapshot{Spaces: make([]*publicsite.Entry, 0)}
+	snap := &publicsite.Snapshot{Communities: make([]*publicsite.Entry, 0)}
 	roomIDs := f.host.Bot().RoomIDs()
 	sort.Slice(roomIDs, func(i, j int) bool { return roomIDs[i] < roomIDs[j] })
 	for _, roomID := range roomIDs {
@@ -265,12 +232,12 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		if len(f.host.Spaces().VerifiedParents(roomID)) > 0 {
 			continue
 		}
-		public := build.isPublic(roomID, spaces.JoinRuleStateFromRoomInfo(info))
-		listed, manual, err := build.listed(spaces.KindSpace, roomID, roomID, public)
+		public := build.rules.isPublic(roomID, spaces.JoinRuleStateFromRoomInfo(info))
+		decision, err := build.settings.decide(spaces.KindSpace, roomID, roomID, public)
 		if err != nil {
 			return nil, err
 		}
-		if !listed {
+		if !decision.Listed {
 			continue
 		}
 		build.rootID = roomID
@@ -279,49 +246,26 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		entry := build.entryFromInfo(info)
 		entry.Listed = true
 		entry.Public = public
-		entry.Manual = manual
-		entry.TopLevel = true
+		entry.Manual = decision.Manual
 		if err := build.appendChildren(roomID, entry, seen, 0); err != nil {
 			return nil, err
 		}
 		entry.ActivePeople = build.uniqueUsers(entry)
-		snap.Spaces = append(snap.Spaces, entry)
+		snap.Communities = append(snap.Communities, entry)
 	}
 	snap.NextExpiry = build.nextExpiry
 	return snap, nil
 }
 
 type directoryBuild struct {
-	f             *Feature
-	ctx           context.Context
-	fresh         map[id.RoomID]spaces.JoinRuleState
-	spaceSettings map[id.RoomID]feature.Setting
-	roomSettings  map[id.RoomID]feature.Setting
-	users         map[*publicsite.Entry][]id.UserID
-	rootID        id.RoomID
-	now           time.Time
-	nextExpiry    time.Time
-}
-
-func (d *directoryBuild) resolver(roomID id.RoomID) (spaces.JoinRuleState, bool) {
-	if info, ok := d.f.host.Bot().RoomInfo(roomID); ok && info.Membership == event.MembershipJoin {
-		if !d.f.host.Bot().RoomMetadataFresh(roomID) {
-			return spaces.JoinRuleState{}, false
-		}
-		return spaces.JoinRuleStateFromRoomInfo(info), true
-	}
-	state, ok := d.fresh[roomID]
-	return state, ok
-}
-
-func (d *directoryBuild) remember(roomID id.RoomID, state spaces.JoinRuleState) {
-	state.Join = state.Join.Clone()
-	d.fresh[roomID] = state
-}
-
-func (d *directoryBuild) isPublic(roomID id.RoomID, state spaces.JoinRuleState) bool {
-	d.remember(roomID, state)
-	return spaces.PubliclyJoinable(roomID, d.resolver)
+	f          *Feature
+	ctx        context.Context
+	settings   *listingSettings
+	rules      *joinRuleCache
+	users      map[*publicsite.Entry][]id.UserID
+	rootID     id.RoomID
+	now        time.Time
+	nextExpiry time.Time
 }
 
 func (f *Feature) maxSpaceDepth() int {
@@ -372,61 +316,32 @@ func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.E
 // appends one listed child to its parent. It returns nil when the room is
 // hidden.
 func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info matrix.RoomInfo, state spaces.JoinRuleState, verified bool, seen map[id.RoomID]bool) (*publicsite.Entry, error) {
-	public := d.isPublic(info.RoomID, state)
+	public := d.rules.isPublic(info.RoomID, state)
 	kind := spaces.KindRoom
 	if info.IsSpace() {
 		kind = spaces.KindSpace
 	}
-	listed, manual, err := d.listed(kind, info.RoomID, d.rootID, public)
+	decision, err := d.settings.decide(kind, info.RoomID, d.rootID, public)
 	if err != nil {
 		return nil, err
 	}
-	if !listed {
+	if !decision.Listed {
 		return nil, nil
 	}
 	// Publicly joinable rooms are public metadata even without a reciprocal
 	// parent link. Manual listings require verification so an unrelated Space
 	// cannot expose a private room.
-	if !verified && (manual || !public) {
+	if !verified && (decision.Manual || !public) {
 		return nil, nil
 	}
 	seen[info.RoomID] = true
 	entry := d.entryFromInfo(info)
 	entry.Listed = true
 	entry.Public = public
-	entry.Manual = manual
+	entry.Manual = decision.Manual
 	entry.ParentID = parentID
 	parent.Children = append(parent.Children, entry)
 	return entry, nil
-}
-
-func (d *directoryBuild) listed(kind spaces.Kind, roomID, rootID id.RoomID, public bool) (listed, manual bool, err error) {
-	var st feature.Setting
-	var explicit bool
-	if kind == spaces.KindSpace {
-		st, explicit = d.spaceSettings[roomID]
-	} else {
-		st, explicit = d.roomSettings[roomID]
-	}
-	if !explicit {
-		return public, false, nil
-	}
-	if !st.Enabled {
-		return false, false, nil
-	}
-	if kind == spaces.KindSpace {
-		return true, !public, nil
-	}
-	var cfg struct {
-		SpaceID string `json:"space_id"`
-	}
-	if err := st.DecodeConfig(&cfg); err != nil {
-		return false, false, err
-	}
-	if cfg.SpaceID == "" || cfg.SpaceID == string(rootID) {
-		return true, !public, nil
-	}
-	return public, false, nil
 }
 
 func (d *directoryBuild) appendVerifiedChildren(parentID id.RoomID, parent *publicsite.Entry, byParent map[id.RoomID][]spaces.Node, seen map[id.RoomID]bool, depth int) error {
@@ -490,7 +405,7 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 	// Register every chunk before evaluating rules so a restricted room can
 	// resolve an allowed public Space returned on the same or a later page.
 	for _, chunk := range rooms {
-		d.remember(chunk.RoomID, hierarchyJoinRuleState(chunk))
+		d.rules.remember(chunk.RoomID, hierarchyJoinRuleState(chunk))
 	}
 	for _, chunk := range rooms {
 		if known[chunk.RoomID] || seen[chunk.RoomID] {
@@ -498,8 +413,11 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 		}
 		state := hierarchyJoinRuleState(chunk)
 		info := matrix.RoomInfo{
-			RoomID: chunk.RoomID, Alias: id.RoomAlias(chunk.CanonicalAlias), Name: chunk.Name, Topic: chunk.Topic,
+			RoomID: chunk.RoomID, Name: chunk.Name, Topic: chunk.Topic,
 			JoinRules: state.Join.Clone(), MemberCount: chunk.NumJoinedMembers, Type: pb.RoomTypeRoom,
+		}
+		if chunk.CanonicalAlias != "" {
+			info.Aliases = []id.RoomAlias{id.RoomAlias(chunk.CanonicalAlias)}
 		}
 		if state.IsSpace {
 			info.Type = pb.RoomTypeSpace
@@ -562,13 +480,9 @@ func uniqueRoomIDs(ids []id.RoomID) []id.RoomID {
 }
 
 func (d *directoryBuild) entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
-	aliases := append([]id.RoomAlias(nil), info.Aliases...)
-	if len(aliases) == 0 && info.Alias != "" {
-		aliases = []id.RoomAlias{info.Alias}
-	}
 	entry := &publicsite.Entry{
-		RoomID: info.RoomID, Alias: info.Alias, Aliases: aliases, Name: info.DisplayName(), Topic: info.Topic,
-		Kind: info.Kind(), JoinRule: string(info.JoinRules.Rule), MemberCount: info.MemberCount,
+		RoomID: info.RoomID, Aliases: append([]id.RoomAlias(nil), info.Aliases...), Name: info.DisplayName(), Topic: info.Topic,
+		Kind: info.Kind(), MemberCount: info.MemberCount,
 	}
 	type activeParticipant struct {
 		name      string
@@ -605,7 +519,6 @@ func (d *directoryBuild) entryFromInfo(info matrix.RoomInfo) *publicsite.Entry {
 	for _, participant := range participants {
 		entry.Participants = append(entry.Participants, publicsite.Participant{Name: participant.name})
 	}
-	entry.CallCount = len(entry.Participants)
 	d.users[entry] = userIDs
 	return entry
 }
