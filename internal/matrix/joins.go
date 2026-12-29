@@ -4,6 +4,8 @@ package matrix
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -12,11 +14,34 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
+// ErrRoomUnresolvable marks a join target that the homeserver explicitly
+// reported as unknown/not found. Callers may stop aggressive retries until the
+// routing metadata changes, but must not treat all room-specific failures this
+// way (for example bans or missing permissions remain ordinary errors).
+var ErrRoomUnresolvable = errors.New("room is unknown to this homeserver")
+
+// IsRoomUnresolvableError reports whether err is an explicit M_NOT_FOUND room
+// resolution failure from a join operation. mautrix's HTTPError/RespError
+// chain already implements errors.Is for standard Matrix error codes.
+func IsRoomUnresolvableError(err error) bool {
+	return err != nil && (errors.Is(err, ErrRoomUnresolvable) || errors.Is(err, mautrix.MNotFound))
+}
+
+// ClassifyRoomJoinError wraps explicit M_NOT_FOUND join failures with the
+// shared ErrRoomUnresolvable sentinel. Other failures are returned unchanged.
+func ClassifyRoomJoinError(err error) error {
+	if err == nil || errors.Is(err, ErrRoomUnresolvable) || !errors.Is(err, mautrix.MNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRoomUnresolvable, err)
+}
+
 type JoinRequest struct {
-	RoomID id.RoomID
-	Via    []string
-	Reason string
-	Source string
+	RoomID    id.RoomID
+	Via       []string
+	Reason    string
+	Source    string
+	OnFailure func(error)
 }
 
 // JoinQueue serialises feature-driven joins with a minimum interval. Duplicate
@@ -74,6 +99,9 @@ func (q *JoinQueue) Run(ctx context.Context) {
 		q.done(req.RoomID)
 		if err != nil {
 			q.bot.log.Warn().Err(err).Str("room_id", string(req.RoomID)).Strs("via", req.Via).Str("source", req.Source).Msg("queued join failed")
+			if req.OnFailure != nil {
+				req.OnFailure(err)
+			}
 		}
 	}
 }
@@ -112,7 +140,7 @@ func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, r
 	joinCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	if _, err := cli.JoinRoom(joinCtx, string(roomID), &mautrix.ReqJoinRoom{Via: via, Reason: reason}); err != nil {
-		return err
+		return ClassifyRoomJoinError(err)
 	}
 	b.clearIntentionalLeave(roomID)
 	hydrateErr := b.hydrateRoomState(ctx, roomID)

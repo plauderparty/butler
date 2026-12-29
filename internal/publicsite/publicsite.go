@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,11 @@ import (
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 )
+
+// ErrWaitingForMatrix marks the expected startup state before Butler has
+// reconciled its room cache from the homeserver. It is a transient, fail-closed
+// condition rather than a directory failure.
+var ErrWaitingForMatrix = errors.New("public directory is waiting for Matrix room reconciliation")
 
 type Entry struct {
 	RoomID       id.RoomID
@@ -266,7 +272,11 @@ func (s *Service) publishUnavailable(message string) {
 }
 
 func (s *Service) fail(err error) error {
-	s.log.Warn().Err(err).Msg("public directory refresh failed")
+	if errors.Is(err, ErrWaitingForMatrix) {
+		s.log.Debug().Err(err).Msg("public directory refresh deferred")
+	} else {
+		s.log.Warn().Err(err).Msg("public directory refresh failed")
+	}
 	s.publishUnavailable(err.Error())
 	return err
 }

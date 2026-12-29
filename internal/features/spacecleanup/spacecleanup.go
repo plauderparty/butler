@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package spacecleanup implements the explicit owner-only command to find and
+// remove stale m.space.child references from a Space and its declared
+// sub-Spaces. It never deletes rooms and fails closed when it cannot prove a
+// target room is missing.
+package spacecleanup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/access"
+	"github.com/plauderparty/butler/internal/feature"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/spaces"
+)
+
+const (
+	Key               = "space-cleanup"
+	maxReportEntries  = 20
+	lookupTimeout     = 15 * time.Second
+	kindMissing       = "missing room"
+	kindTombstoned    = "tombstoned room"
+	skipNoParentOwner = "you are not an owner of this Space"
+	skipNoBotPower    = "Butler lacks permission to send m.space.child in this Space"
+)
+
+type Feature struct {
+	host *feature.Host
+	log  zerolog.Logger
+}
+
+func New() *Feature { return &Feature{} }
+
+func (f *Feature) Manifest() feature.Manifest {
+	return feature.Manifest{
+		Key:         Key,
+		Name:        "Space cleanup",
+		Description: "Find and remove stale room references from a Space and its sub-Spaces.",
+		Role:        access.Owner,
+	}
+}
+
+func (f *Feature) Register(host *feature.Host) error {
+	f.host = host
+	f.log = host.Bot().Log().With().Str("component", "feature.space_cleanup").Logger()
+	if err := host.Command(feature.CommandSpec{
+		Name:    "scan",
+		Usage:   "!butler space-cleanup scan [--space <id|alias>]",
+		Summary: "Report stale room references in a Space and its sub-Spaces without changing anything",
+		Targets: []spaces.Kind{spaces.KindSpace},
+		Default: true,
+		Handler: f.cmdScan,
+	}); err != nil {
+		return err
+	}
+	return host.Command(feature.CommandSpec{
+		Name:    "prune",
+		Usage:   "!butler space-cleanup prune confirm [--space <id|alias>]",
+		Summary: "Remove stale room references found by scan (requires explicit confirm)",
+		Targets: []spaces.Kind{spaces.KindSpace},
+		Handler: f.cmdPrune,
+	})
+}
+
+type staleFinding struct {
+	ParentID   id.RoomID
+	ChildID    id.RoomID
+	Kind       string
+	CanRemove  bool
+	SkipReason string
+}
+
+type lookupIssue struct {
+	ParentID id.RoomID
+	ChildID  id.RoomID
+	Err      error
+}
+
+type treeNote struct {
+	SpaceID id.RoomID
+	Reason  string
+}
+
+type scanResult struct {
+	RootID        id.RoomID
+	SpacesChecked int
+	Findings      []staleFinding
+	Unverified    []lookupIssue
+	Notes         []treeNote
+}
+
+type roomLookup struct {
+	exists bool
+	err    error
+}
+
+type parentCapability struct {
+	actorOwner bool
+	botCanEdit bool
+	skipReason string
+}
+
+func (f *Feature) cmdScan(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if len(c.Args) > 0 {
+		return feature.Response{}, errors.New("usage: !butler space-cleanup scan [--space <id|alias>]")
+	}
+	result, err := f.scan(ctx, c.Target.ID, c.Actor)
+	if err != nil {
+		return feature.Response{}, err
+	}
+	return feature.Response{Text: formatScan(result)}, nil
+}
+
+type pruneOutcome struct {
+	Finding staleFinding
+	Status  string
+}
+
+func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if len(c.Args) != 1 || !strings.EqualFold(c.Args[0], "confirm") {
+		return feature.Response{}, errors.New("usage: !butler space-cleanup prune confirm [--space <id|alias>]")
+	}
+	result, err := f.scan(ctx, c.Target.ID, c.Actor)
+	if err != nil {
+		return feature.Response{}, err
+	}
+	outcomes := make([]pruneOutcome, 0, len(result.Findings))
+	removed, skipped, failed := 0, 0, 0
+	var lastErr error
+	for _, finding := range result.Findings {
+		if !finding.CanRemove {
+			skipped++
+			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "skipped: " + finding.SkipReason})
+			continue
+		}
+		if ctx.Err() != nil {
+			failed++
+			lastErr = ctx.Err()
+			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + ctx.Err().Error()})
+			continue
+		}
+		if err := f.host.Bot().RemoveSpaceChild(ctx, finding.ParentID, finding.ChildID); err != nil {
+			failed++
+			lastErr = err
+			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + err.Error()})
+			f.log.Warn().Err(err).
+				Str("space_id", string(result.RootID)).
+				Str("parent_id", string(finding.ParentID)).
+				Str("room_id", string(finding.ChildID)).
+				Msg("failed to remove stale Space child")
+			continue
+		}
+		removed++
+		outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "removed"})
+		f.log.Info().
+			Str("space_id", string(result.RootID)).
+			Str("parent_id", string(finding.ParentID)).
+			Str("room_id", string(finding.ChildID)).
+			Str("reason", finding.Kind).
+			Msg("removed stale Space child")
+	}
+	return feature.Response{Text: formatPrune(result, outcomes, removed, skipped, failed, lastErr)}, nil
+}
+
+func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (*scanResult, error) {
+	if rootID == "" || actor == "" {
+		return nil, errors.New("Space target and actor are required")
+	}
+	maxDepth := f.host.Spaces().MaxDepth()
+	if err := f.host.Bot().RefreshRoomMetadata(ctx, rootID); err != nil {
+		return nil, fmt.Errorf("refresh Space %s: %w", rootID, err)
+	}
+	rootInfo, ok := f.host.Bot().RoomInfo(rootID)
+	if !ok || !rootInfo.IsSpace() || rootInfo.Membership != event.MembershipJoin || rootInfo.OwnerKicked {
+		return nil, fmt.Errorf("target %s is not a joined Space", rootID)
+	}
+
+	result := &scanResult{RootID: rootID, SpacesChecked: 1}
+	parents := map[id.RoomID]bool{rootID: true}
+	lookups := make(map[id.RoomID]roomLookup)
+	lookup := func(roomID id.RoomID) roomLookup {
+		if cached, ok := lookups[roomID]; ok {
+			return cached
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+		exists, err := f.host.ForcedJoin().RoomExists(lookupCtx, roomID)
+		cancel()
+		res := roomLookup{exists: exists, err: err}
+		lookups[roomID] = res
+		return res
+	}
+
+	// Walk discovers the declared joined sub-Spaces using the shared Space
+	// traversal limits. Each sub-Space is refreshed before Walk enumerates its
+	// children, and all inspected parents are scanned in a second pass so a
+	// stale child declared by multiple parents is reported for every parent.
+	walkComplete := f.host.Spaces().Walk(ctx, rootID, func(item spaces.WalkItem) bool {
+		child := item.Child
+		if !child.Known || !child.Info.IsSpace() || child.Info.UpgradedTo != "" {
+			return false
+		}
+		if child.Info.Membership != event.MembershipJoin || child.Info.OwnerKicked {
+			result.Notes = append(result.Notes, treeNote{
+				SpaceID: child.RoomID,
+				Reason:  "sub-Space is not joined by Butler; descendants were not inspected",
+			})
+			return false
+		}
+		if err := f.host.Bot().RefreshRoomMetadata(ctx, child.RoomID); err != nil {
+			result.Notes = append(result.Notes, treeNote{
+				SpaceID: child.RoomID,
+				Reason:  "metadata refresh failed: " + err.Error(),
+			})
+			return false
+		}
+		info, ok := f.host.Bot().RoomInfo(child.RoomID)
+		if !ok || !info.IsSpace() || info.Membership != event.MembershipJoin || info.OwnerKicked {
+			result.Notes = append(result.Notes, treeNote{
+				SpaceID: child.RoomID,
+				Reason:  "not a joined Space; descendants were not inspected",
+			})
+			return false
+		}
+		result.SpacesChecked++
+		if item.Depth >= maxDepth {
+			if len(info.SpaceChildren) > 0 {
+				result.Notes = append(result.Notes, treeNote{
+					SpaceID: child.RoomID,
+					Reason:  "descendants exceed space_max_depth and were not inspected",
+				})
+			}
+			return false
+		}
+		parents[child.RoomID] = true
+		return true
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !walkComplete {
+		result.Notes = append(result.Notes, treeNote{
+			SpaceID: rootID,
+			Reason:  "Space tree walk was incomplete; some descendants were not inspected",
+		})
+	}
+
+	parentIDs := make([]id.RoomID, 0, len(parents))
+	for parentID := range parents {
+		parentIDs = append(parentIDs, parentID)
+	}
+	sort.Slice(parentIDs, func(i, j int) bool { return parentIDs[i] < parentIDs[j] })
+	for _, parentID := range parentIDs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		info, ok := f.host.Bot().RoomInfo(parentID)
+		if !ok || !info.IsSpace() {
+			continue
+		}
+		capability := f.parentCapability(parentID, actor, info)
+		for _, child := range f.host.Spaces().Children(parentID) {
+			switch {
+			case child.Known && child.Info.UpgradedTo != "":
+				result.Findings = append(result.Findings, staleFinding{
+					ParentID: parentID, ChildID: child.RoomID, Kind: kindTombstoned,
+					CanRemove: capability.actorOwner && capability.botCanEdit, SkipReason: capability.skipReason,
+				})
+			case !child.Known:
+				lookupResult := lookup(child.RoomID)
+				if lookupResult.err != nil {
+					result.Unverified = append(result.Unverified, lookupIssue{
+						ParentID: parentID, ChildID: child.RoomID, Err: lookupResult.err,
+					})
+					continue
+				}
+				if !lookupResult.exists {
+					result.Findings = append(result.Findings, staleFinding{
+						ParentID: parentID, ChildID: child.RoomID, Kind: kindMissing,
+						CanRemove: capability.actorOwner && capability.botCanEdit, SkipReason: capability.skipReason,
+					})
+				}
+			}
+		}
+	}
+	sort.Slice(result.Findings, func(i, j int) bool {
+		if result.Findings[i].ParentID != result.Findings[j].ParentID {
+			return result.Findings[i].ParentID < result.Findings[j].ParentID
+		}
+		return result.Findings[i].ChildID < result.Findings[j].ChildID
+	})
+	sort.Slice(result.Unverified, func(i, j int) bool {
+		if result.Unverified[i].ParentID != result.Unverified[j].ParentID {
+			return result.Unverified[i].ParentID < result.Unverified[j].ParentID
+		}
+		return result.Unverified[i].ChildID < result.Unverified[j].ChildID
+	})
+	sort.Slice(result.Notes, func(i, j int) bool {
+		if result.Notes[i].SpaceID != result.Notes[j].SpaceID {
+			return result.Notes[i].SpaceID < result.Notes[j].SpaceID
+		}
+		return result.Notes[i].Reason < result.Notes[j].Reason
+	})
+	return result, nil
+}
+
+func (f *Feature) parentCapability(spaceID id.RoomID, actor id.UserID, info matrix.RoomInfo) parentCapability {
+	capability := parentCapability{
+		actorOwner: f.host.Spaces().Role(spaces.Target{Kind: spaces.KindSpace, ID: spaceID}, actor).AtLeast(access.Owner),
+		botCanEdit: canEditSpaceChildren(info, f.host.Bot().UserID()),
+	}
+	switch {
+	case !capability.actorOwner:
+		capability.skipReason = skipNoParentOwner
+	case !capability.botCanEdit:
+		capability.skipReason = skipNoBotPower
+	}
+	return capability
+}
+
+func canEditSpaceChildren(info matrix.RoomInfo, userID id.UserID) bool {
+	if info.PowerLevels == nil {
+		return false
+	}
+	return info.ActorPowerLevel(userID) >= info.PowerLevels.GetEventLevel(event.StateSpaceChild)
+}
+
+func formatScan(result *scanResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Space cleanup scan for %s\nSpaces checked: %d\nStale children: %d",
+		result.RootID, result.SpacesChecked, len(result.Findings))
+	appendFindings(&b, result.Findings)
+	appendScanDetails(&b, result)
+	return b.String()
+}
+
+func formatPrune(result *scanResult, outcomes []pruneOutcome, removed, skipped, failed int, lastErr error) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Space cleanup prune for %s\nSpaces checked: %d\nStale children: %d\nRemoved: %d\nSkipped: %d\nFailed: %d",
+		result.RootID, result.SpacesChecked, len(result.Findings), removed, skipped, failed)
+	if lastErr != nil {
+		fmt.Fprintf(&b, "\nLast error: %v", lastErr)
+	}
+	if len(outcomes) > 0 {
+		b.WriteString("\nResults:")
+		for i, outcome := range outcomes {
+			if i >= maxReportEntries {
+				fmt.Fprintf(&b, "\n- ... and %d more", len(outcomes)-maxReportEntries)
+				break
+			}
+			fmt.Fprintf(&b, "\n- %s in %s: %s (%s)", outcome.Finding.ChildID, outcome.Finding.ParentID, outcome.Finding.Kind, outcome.Status)
+		}
+	}
+	appendScanDetails(&b, result)
+	return b.String()
+}
+
+func appendFindings(b *strings.Builder, findings []staleFinding) {
+	if len(findings) == 0 {
+		return
+	}
+	b.WriteString("\nFindings:")
+	for i, finding := range findings {
+		if i >= maxReportEntries {
+			fmt.Fprintf(b, "\n- ... and %d more", len(findings)-maxReportEntries)
+			break
+		}
+		fmt.Fprintf(b, "\n- %s in %s: %s", finding.ChildID, finding.ParentID, finding.Kind)
+		if finding.CanRemove {
+			b.WriteString(" (removable)")
+		} else {
+			fmt.Fprintf(b, " (skipped: %s)", finding.SkipReason)
+		}
+	}
+}
+
+func appendScanDetails(b *strings.Builder, result *scanResult) {
+	if len(result.Unverified) > 0 {
+		fmt.Fprintf(b, "\nUnverified children: %d", len(result.Unverified))
+		for i, issue := range result.Unverified {
+			if i >= maxReportEntries {
+				fmt.Fprintf(b, "\n- ... and %d more", len(result.Unverified)-maxReportEntries)
+				break
+			}
+			fmt.Fprintf(b, "\n- %s in %s: %v", issue.ChildID, issue.ParentID, issue.Err)
+		}
+	}
+	if len(result.Notes) > 0 {
+		fmt.Fprintf(b, "\nNotes: %d", len(result.Notes))
+		for i, note := range result.Notes {
+			if i >= maxReportEntries {
+				fmt.Fprintf(b, "\n- ... and %d more", len(result.Notes)-maxReportEntries)
+				break
+			}
+			fmt.Fprintf(b, "\n- %s: %s", note.SpaceID, note.Reason)
+		}
+	}
+}

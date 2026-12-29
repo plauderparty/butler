@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package forcedjoin isolates homeserver-specific privileged joins. It never
-// exposes generic account administration. Tuwunel supports the narrow admin
-// join endpoint; other homeservers fall back to invitations.
+// Package forcedjoin isolates homeserver-specific privileged operations.
+// Tuwunel supports the narrow admin join endpoint and a read-only room
+// existence lookup; other homeservers fall back to invitations and fail closed
+// for admin-dependent cleanup checks. It never exposes generic account
+// administration.
 package forcedjoin
 
 import (
@@ -135,7 +137,7 @@ func (s *Service) classifyJoinError(ctx context.Context, err error) error {
 	case status == http.StatusNotFound && code == mautrix.MNotFound.ErrCode:
 		// Tuwunel reports an unknown/unresolvable room as M_NOT_FOUND. The
 		// admin endpoint itself is available.
-		return err
+		return matrix.ClassifyRoomJoinError(err)
 	case status == http.StatusUnauthorized, status == http.StatusForbidden, status == http.StatusNotFound:
 		// The join endpoint uses the same authorization as the admin probe.
 		// Probe again to tell a missing admin capability from a room-specific
@@ -151,6 +153,39 @@ func (s *Service) classifyJoinError(ctx context.Context, err error) error {
 		return err
 	default:
 		return err
+	}
+}
+
+// RoomExists performs a read-only Tuwunel/Synapse-compatible admin lookup.
+// A resolved room returns (true, nil); an explicit M_NOT_FOUND returns
+// (false, nil). Unsupported endpoints, missing admin capability and transport
+// errors are returned as errors so callers can fail closed.
+func (s *Service) RoomExists(ctx context.Context, roomID id.RoomID) (bool, error) {
+	if roomID == "" {
+		return false, errors.New("room id is required")
+	}
+	cli := s.bot.Client()
+	if cli == nil {
+		return false, errors.New("matrix client is not connected")
+	}
+	endpoint := s.adminURL("/_synapse/admin/v1/rooms/"+url.PathEscape(string(roomID)), "")
+	_, err := cli.MakeRequest(ctx, http.MethodGet, endpoint, nil, nil)
+	if err == nil {
+		return true, nil
+	}
+	status := httpStatus(err)
+	code := httpErrorCode(err)
+	switch {
+	case status == http.StatusNotFound && code == mautrix.MNotFound.ErrCode:
+		return false, nil
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return false, fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
+	case status == http.StatusMethodNotAllowed, status == http.StatusNotFound, code == mautrix.MUnrecognized.ErrCode:
+		// M_NOT_FOUND was handled above; any other 404 or an explicit
+		// M_UNRECOGNIZED means the read-only admin lookup is unavailable.
+		return false, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	default:
+		return false, err
 	}
 }
 

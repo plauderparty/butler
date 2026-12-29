@@ -4,6 +4,7 @@ package publicdirectory
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -166,6 +167,14 @@ func TestEnableCommandRequiresGlobalSwitch(t *testing.T) {
 	}
 	if _, err := fx.f.Build(context.Background()); err == nil {
 		t.Fatal("build succeeded while server-wide directory switch was off")
+	}
+}
+
+func TestBuildBeforeMatrixReadyReturnsWaitingSentinel(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.fx.Bot.SetReadyForTest(false)
+	if _, err := fx.f.Build(context.Background()); !errors.Is(err, publicsite.ErrWaitingForMatrix) {
+		t.Fatalf("build before ready = %v, want waiting sentinel", err)
 	}
 }
 

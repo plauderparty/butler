@@ -282,6 +282,16 @@ type WalkItem struct {
 // descends into that child when it is a known joined sub-Space.
 type WalkVisitor func(WalkItem) bool
 
+// MaxDepth returns the configured Space tree traversal limit, falling back to
+// the static configuration when no runtime setting is present.
+func (s *Service) MaxDepth() int {
+	maxDepth := s.bot.Settings().SpaceMaxDepth
+	if maxDepth <= 0 {
+		maxDepth = s.bot.Config().Matrix.SpaceMaxDepth
+	}
+	return maxDepth
+}
+
 // Walk traverses the declared Space hierarchy breadth-first. It visits each
 // child once, bounds recursion by space_max_depth and stops on context
 // cancellation. The return value is false when part of the tree could not be
@@ -294,10 +304,7 @@ func (s *Service) Walk(ctx context.Context, spaceID id.RoomID, visit WalkVisitor
 	if !ok || !info.IsSpace() {
 		return true
 	}
-	maxDepth := s.bot.Settings().SpaceMaxDepth
-	if maxDepth <= 0 {
-		maxDepth = s.bot.Config().Matrix.SpaceMaxDepth
-	}
+	maxDepth := s.MaxDepth()
 	type queueItem struct {
 		id    id.RoomID
 		depth int

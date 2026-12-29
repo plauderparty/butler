@@ -479,6 +479,110 @@ func TestServerlessPublicChildWithoutViaQueuesLocalJoin(t *testing.T) {
 	})
 }
 
+func TestUnresolvableChildIsBlockedAndReported(t *testing.T) {
+	fx := newFixture(t, true)
+	now := time.Now()
+	fx.f.retries.now = func() time.Time { return now }
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!missing:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child)
+	fx.hs.SetAdminJoinResponseFor(child, 404, "M_NOT_FOUND", "Room is unknown to this server")
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+
+	fx.f.reconcile(context.Background())
+	if got := len(fx.hs.AdminJoinCalls()); got != 1 {
+		t.Fatalf("admin join calls = %d, want 1", got)
+	}
+	if got := fx.hs.Joins(child); got != 0 {
+		t.Fatalf("duplicate normal join attempts = %d, want 0", got)
+	}
+	unresolved := fx.f.retries.UnresolvedForSpace(root)
+	if len(unresolved) != 1 || unresolved[0].RoomID != child || unresolved[0].ParentID != root {
+		t.Fatalf("unresolved state = %+v", unresolved)
+	}
+	if got := slices.Clone(unresolved[0].Via); !slices.Equal(got, []string{"test"}) {
+		t.Fatalf("unresolved via = %#v", got)
+	}
+
+	fx.f.reconcile(context.Background())
+	if got := len(fx.hs.AdminJoinCalls()); got != 1 {
+		t.Fatalf("blocked child was retried immediately: %d calls", got)
+	}
+
+	resp, err := fx.f.cmdStatus(context.Background(), &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Unresolved children: 1") ||
+		!contains(resp.Text, string(child)) || !contains(resp.Text, string(root)) {
+		t.Fatalf("status did not report unresolved child: %q", resp.Text)
+	}
+
+	now = now.Add(defaultUnresolvableDelay + time.Second)
+	fx.f.reconcile(context.Background())
+	if got := len(fx.hs.AdminJoinCalls()); got != 2 {
+		t.Fatalf("blocked child was not retried after long interval: %d calls", got)
+	}
+}
+
+func TestUnresolvableChildRetriesWhenViaChanges(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!missing:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child)
+	fx.hs.SetAdminJoinResponseFor(child, 404, "M_NOT_FOUND", "Room is unknown to this server")
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	if got := len(fx.hs.AdminJoinCalls()); got != 1 {
+		t.Fatalf("admin join calls = %d, want 1", got)
+	}
+
+	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"via": []string{"remote.test"}})
+	fx.f.reconcile(context.Background())
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 2 {
+		t.Fatalf("admin join calls after via change = %d, want 2", len(calls))
+	}
+	if !slices.Equal(calls[1].ServerName, []string{"remote.test"}) {
+		t.Fatalf("new via servers = %#v", calls[1].ServerName)
+	}
+	unresolved := fx.f.retries.UnresolvedForSpace(root)
+	if len(unresolved) != 1 || !slices.Equal(unresolved[0].Via, []string{"remote.test"}) {
+		t.Fatalf("blocked via was not refreshed: %+v", unresolved)
+	}
+}
+
+func TestQueuedUnresolvableJoinIsBlocked(t *testing.T) {
+	fx := newFixture(t, false)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!missing:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child)
+	fx.hs.SetJoinResponseFor(child, 404, "M_NOT_FOUND", "Room is unknown to this server")
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.fx.Bot.RunJoinQueueForTest(t.Context())
+	fx.f.reconcile(context.Background())
+	waitFor(t, func() bool { return len(fx.f.retries.UnresolvedForSpace(root)) == 1 })
+	if got := fx.hs.Joins(child); got != 1 {
+		t.Fatalf("normal join attempts = %d, want 1", got)
+	}
+	fx.f.reconcile(context.Background())
+	if got := fx.hs.Joins(child); got != 1 {
+		t.Fatalf("blocked queued child was retried: %d attempts", got)
+	}
+}
+
 func addChildRef(t *testing.T, bot *matrix.Bot, parent, child id.RoomID) {
 	t.Helper()
 	testsupport.State(t, bot, parent, event.StateSpaceChild, string(child), map[string]any{"via": []string{"test"}})

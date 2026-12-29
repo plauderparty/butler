@@ -158,7 +158,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		return nil, errors.New("public directory is disabled")
 	}
 	if !f.host.Bot().Ready() {
-		return nil, errors.New("public directory is waiting for Matrix room reconciliation")
+		return nil, publicsite.ErrWaitingForMatrix
 	}
 	settings, err := f.host.EnabledSettings()
 	if err != nil {

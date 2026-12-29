@@ -3,12 +3,14 @@
 package forcedjoin_test
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
 
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/testsupport"
 )
@@ -72,6 +74,38 @@ func TestJoinRoomNotFoundIsRoomSpecificFailure(t *testing.T) {
 	err := svc.JoinLocalUser(t.Context(), room, fx.Bot.UserID())
 	if err == nil || forcedjoin.IsCapabilityError(err) {
 		t.Fatalf("room resolution failure classified as capability failure: %v", err)
+	}
+	if !matrix.IsRoomUnresolvableError(err) {
+		t.Fatalf("room resolution failure not classified as unresolvable: %v", err)
+	}
+}
+
+func TestRoomExistsClassifiesMissingExistingAndUnsupported(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = true
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	svc := forcedjoin.New(fx.Bot)
+
+	present := id.RoomID("!present:test")
+	missing := id.RoomID("!missing:test")
+	unsupported := id.RoomID("!unsupported:test")
+	forbidden := id.RoomID("!forbidden:test")
+	hs.SetRoomState(present, testsupport.FakeStateEvent{Type: "m.room.create", Content: map[string]any{}})
+	hs.SetAdminRoomResponseFor(unsupported, http.StatusNotFound, "M_UNRECOGNIZED", "unsupported")
+	hs.SetAdminRoomResponseFor(forbidden, http.StatusForbidden, "M_FORBIDDEN", "denied")
+
+	if exists, err := svc.RoomExists(t.Context(), present); err != nil || !exists {
+		t.Fatalf("present room = %v, %v", exists, err)
+	}
+	if exists, err := svc.RoomExists(t.Context(), missing); err != nil || exists {
+		t.Fatalf("missing room = %v, %v", exists, err)
+	}
+	if _, err := svc.RoomExists(t.Context(), unsupported); !errors.Is(err, forcedjoin.ErrUnsupported) {
+		t.Fatalf("unsupported lookup = %v", err)
+	}
+	if _, err := svc.RoomExists(t.Context(), forbidden); !errors.Is(err, forcedjoin.ErrNotServerAdmin) {
+		t.Fatalf("forbidden lookup = %v", err)
 	}
 }
 

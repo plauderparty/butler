@@ -26,6 +26,7 @@ import (
 	"github.com/plauderparty/butler/internal/features/botfollow"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
+	"github.com/plauderparty/butler/internal/features/spacecleanup"
 	"github.com/plauderparty/butler/internal/guard"
 	"github.com/plauderparty/butler/internal/httpapi"
 	"github.com/plauderparty/butler/internal/matrix"
@@ -161,7 +162,7 @@ func (a *App) start(pbApp core.App) error {
 	a.site = publicsite.New(bot, a.log)
 	a.registry = feature.NewRegistry()
 	pd := publicdirectory.New(a.site)
-	for _, f := range []feature.Feature{botfollow.New(), memberfollow.New(), pd} {
+	for _, f := range []feature.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), pd} {
 		if err := a.registry.Add(f); err != nil {
 			a.shutdown()
 			return err

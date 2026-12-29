@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
 	"maunium.net/go/mautrix/event"
@@ -15,6 +16,18 @@ import (
 
 	"github.com/plauderparty/butler/internal/pb"
 )
+
+// filterCryptoLogger removes the duplicate warning that mautrix's cryptohelper
+// emits before invoking DecryptErrorCallback. Butler's callback is the single
+// reporting path and applies the reset timestamp rule for undecryptable
+// history.
+func filterCryptoLogger(log zerolog.Logger) zerolog.Logger {
+	return log.Hook(zerolog.HookFunc(func(evt *zerolog.Event, _ zerolog.Level, message string) {
+		if message == "Failed to decrypt event" {
+			evt.Discard()
+		}
+	}))
+}
 
 // initCrypto wires mautrix's cryptohelper to the shared PocketBase database.
 // The helper creates its own tables inside data.db, so a PocketBase backup
@@ -45,6 +58,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	// Pass the concrete crypto store instead of the shared dbutil.Database.
 	// cryptohelper then treats the store as unmanaged and its Close method
 	// never closes the database owned by pbutil.
+	cli.Log = filterCryptoLogger(cli.Log)
 	helper, err := cryptohelper.NewCryptoHelper(cli, b.cfg.Matrix.PickleKey, store)
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf("create crypto helper: %w", err))

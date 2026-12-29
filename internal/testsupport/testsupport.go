@@ -190,6 +190,14 @@ type AdminJoinCall struct {
 	ServerName []string
 }
 
+// StatePutCall records one client state event sent by Butler.
+type StatePutCall struct {
+	RoomID   id.RoomID
+	Type     string
+	StateKey string
+	Content  map[string]any
+}
+
 type adminJoinResult struct {
 	status  int
 	errcode string
@@ -215,6 +223,11 @@ type FakeHomeserver struct {
 	adminJoinResults           map[id.RoomID]adminJoinResult
 	adminJoinCalls             []AdminJoinCall
 	adminJoinAffectsMembership bool
+	joinResults                map[id.RoomID]adminJoinResult
+	adminRoomResults           map[id.RoomID]adminJoinResult
+	adminRoomCalls             []id.RoomID
+	statePuts                  []StatePutCall
+	statePutResults            map[id.RoomID]adminJoinResult
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
@@ -226,6 +239,9 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 		members:                    map[id.RoomID]map[id.UserID]event.Membership{},
 		adminJoinResults:           map[id.RoomID]adminJoinResult{},
 		adminJoinAffectsMembership: true,
+		joinResults:                map[id.RoomID]adminJoinResult{},
+		adminRoomResults:           map[id.RoomID]adminJoinResult{},
+		statePutResults:            map[id.RoomID]adminJoinResult{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -256,6 +272,28 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				return
 			}
 			_, _ = w.Write([]byte(`{"users":[]}`))
+		case strings.HasPrefix(path, "/_synapse/admin/v1/rooms/"):
+			room := roomFromPath(path, "/_synapse/admin/v1/rooms/")
+			f.mu.Lock()
+			f.adminRoomCalls = append(f.adminRoomCalls, room)
+			result, ok := f.adminRoomResults[room]
+			if !ok {
+				result, ok = f.adminRoomResults[""]
+			}
+			if !ok {
+				if len(f.state[room]) > 0 || len(f.members[room]) > 0 {
+					result = adminJoinResult{status: http.StatusOK}
+				} else {
+					result = adminJoinResult{status: http.StatusNotFound, errcode: "M_NOT_FOUND", message: "Room not found"}
+				}
+			}
+			f.mu.Unlock()
+			if result.status != 0 && result.status != http.StatusOK {
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room})
 		case strings.Contains(path, "/_synapse/admin/v1/join/"):
 			room := roomFromPath(path, "/_synapse/admin/v1/join/")
 			var body struct {
@@ -285,7 +323,16 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			room := roomFromPath(path, "/join/")
 			f.mu.Lock()
 			f.joins[room]++
+			result, exists := f.joinResults[room]
+			if !exists {
+				result, exists = f.joinResults[""]
+			}
 			f.mu.Unlock()
+			if exists && result.status != 0 {
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room})
 		case strings.HasSuffix(path, "/leave"):
 			room := roomBeforeLast(path)
@@ -368,6 +415,51 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				out = append(out, item)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"rooms": out})
+		case r.Method == http.MethodPut && strings.Contains(path, "/state/"):
+			room := roomBetween(path, "/rooms/", "/state/")
+			marker := "/state/"
+			rest := path[strings.Index(path, marker)+len(marker):]
+			parts := strings.SplitN(rest, "/", 2)
+			if room == "" || len(parts) != 2 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"errcode":"M_INVALID_PARAM","error":"invalid state path"}`))
+				return
+			}
+			var content map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&content)
+			if content == nil {
+				content = map[string]any{}
+			}
+			f.mu.Lock()
+			result, exists := f.statePutResults[room]
+			if !exists {
+				result, exists = f.statePutResults[""]
+			}
+			if exists && result.status != 0 {
+				f.mu.Unlock()
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
+				return
+			}
+			f.statePuts = append(f.statePuts, StatePutCall{
+				RoomID: room, Type: parts[0], StateKey: parts[1], Content: content,
+			})
+			events := f.state[room]
+			updated := false
+			for i := range events {
+				if events[i].Type == parts[0] && events[i].StateKey == parts[1] {
+					events[i].Content = content
+					updated = true
+					break
+				}
+			}
+			if !updated {
+				events = append(events, FakeStateEvent{Type: parts[0], StateKey: parts[1], Sender: "@butler:test", Content: content})
+			}
+			f.state[room] = events
+			putID := len(f.statePuts)
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "$state-put-" + strconv.Itoa(putID)})
 		case strings.HasSuffix(path, "/state"):
 			room := roomBetween(path, "/rooms/", "/state")
 			f.mu.Lock()
@@ -450,6 +542,70 @@ func (f *FakeHomeserver) SetAdminJoinAffectsMembership(effects bool) {
 	f.mu.Lock()
 	f.adminJoinAffectsMembership = effects
 	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) SetJoinResponseFor(room id.RoomID, status int, errcode, message string) {
+	if errcode == "" {
+		errcode = fakeAdminErrCode(status)
+	}
+	if message == "" {
+		message = "join failed"
+	}
+	f.mu.Lock()
+	f.joinResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
+	f.mu.Unlock()
+}
+
+// SetAdminRoomResponseFor configures the read-only admin room lookup.
+func (f *FakeHomeserver) SetAdminRoomResponseFor(room id.RoomID, status int, errcode, message string) {
+	if message == "" {
+		message = "room lookup failed"
+	}
+	f.mu.Lock()
+	f.adminRoomResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
+	f.mu.Unlock()
+}
+
+// SetStatePutResponseFor makes state writes to room fail with the given status.
+func (f *FakeHomeserver) SetStatePutResponseFor(room id.RoomID, status int, errcode, message string) {
+	if errcode == "" {
+		errcode = fakeAdminErrCode(status)
+	}
+	if message == "" {
+		message = "state write failed"
+	}
+	f.mu.Lock()
+	f.statePutResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) AdminRoomCalls() []id.RoomID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]id.RoomID(nil), f.adminRoomCalls...)
+}
+
+func (f *FakeHomeserver) StatePuts() []StatePutCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]StatePutCall, len(f.statePuts))
+	for i, call := range f.statePuts {
+		out[i] = call
+		if call.Content != nil {
+			content := make(map[string]any, len(call.Content))
+			for k, v := range call.Content {
+				content[k] = v
+			}
+			out[i].Content = content
+		}
+	}
+	return out
+}
+
+func (f *FakeHomeserver) RoomState(room id.RoomID) []FakeStateEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FakeStateEvent(nil), f.state[room]...)
 }
 
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
