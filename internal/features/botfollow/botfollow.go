@@ -311,7 +311,7 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 func (w *spaceWalker) followJoined(child spaces.Child) bool {
 	info := child.Info
 	rec := w.records[child.RoomID]
-	if !child.Reciprocal && !info.IsSpace() && !joinableRule(info.JoinRule) {
+	if !child.Reciprocal && requiresReciprocal(info) {
 		// Privileged management of non-public channels requires a reciprocal
 		// link so a Space cannot claim an unrelated private room. Sub-Spaces
 		// are traversed from the followed parent's m.space.child declaration.
@@ -352,7 +352,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 		w.queueJoin(child)
 		return false
 	}
-	canForce := child.Reciprocal || info.IsSpace()
+	canForce := child.Reciprocal || !requiresReciprocal(info)
 	if w.forcedAvailable && canForce && w.f.retries.Ready(key) {
 		if refreshed, err := w.forcedJoinChild(parentID, child, key); err == nil {
 			return w.followChild(parentID, refreshed)
@@ -387,6 +387,7 @@ func (w *spaceWalker) retryHydration(parentID id.RoomID, child spaces.Child, key
 		return false
 	}
 	w.f.retries.Clear(key)
+	w.f.reasons.Clear(key)
 	if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
 		return w.followChild(parentID, refreshed)
 	}
@@ -587,4 +588,11 @@ func (f *Feature) deleteRecord(rec followRecord) {
 
 func joinableRule(rule event.JoinRule) bool {
 	return rule == event.JoinRulePublic || rule == event.JoinRuleRestricted
+}
+
+// requiresReciprocal reports whether following this room needs a reverse
+// m.space.parent link. Sub-Spaces and public/restricted channels are declared
+// by the followed parent; private channels need the stronger verification.
+func requiresReciprocal(info matrix.RoomInfo) bool {
+	return !info.IsSpace() && !joinableRule(info.JoinRule)
 }

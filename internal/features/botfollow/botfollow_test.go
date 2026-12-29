@@ -199,20 +199,8 @@ func TestCanonicalParentWithoutViaStillTraversesSubSpace(t *testing.T) {
 	channel := id.RoomID("!channel:test")
 	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	addChildRef(t, fx.fx.Bot, root, sub)
-	subState := fakeRoomState("Sub", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{channel})
-	for i := range subState {
-		if subState[i].Type == event.StateSpaceParent.Type {
-			subState[i].Content = map[string]any{"canonical": true}
-		}
-	}
-	fx.hs.SetRoomState(sub, subState...)
-	channelState := fakeRoomState("Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil)
-	for i := range channelState {
-		if channelState[i].Type == event.StateSpaceParent.Type {
-			channelState[i].Content = map[string]any{"canonical": true}
-		}
-	}
-	fx.hs.SetRoomState(channel, channelState...)
+	fx.hs.SetRoomState(sub, canonicalOnlyParents(fakeRoomState("Sub", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{channel}))...)
+	fx.hs.SetRoomState(channel, canonicalOnlyParents(fakeRoomState("Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil))...)
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
@@ -370,6 +358,15 @@ func fakeRoomState(name, kind string, joinRule event.JoinRule, owner id.UserID, 
 			Type: event.StateSpaceChild.Type, StateKey: string(child), Sender: owner,
 			Content: map[string]any{"via": []string{"test"}},
 		})
+	}
+	return events
+}
+
+func canonicalOnlyParents(events []testsupport.FakeStateEvent) []testsupport.FakeStateEvent {
+	for i := range events {
+		if events[i].Type == event.StateSpaceParent.Type {
+			events[i].Content = map[string]any{"canonical": true}
+		}
 	}
 	return events
 }
