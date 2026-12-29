@@ -92,6 +92,10 @@ func (h *Host) Authorize(actor id.UserID, kind Kind, roomID id.RoomID, required 
 	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor).AtLeast(required)
 }
 
+// IsProtectedUser reports whether a Matrix account is one of the sealed
+// protected accounts. Features use this to avoid enrolling or inviting them.
+func (h *Host) IsProtectedUser(userID id.UserID) bool { return h.bot.IsProtectedUser(userID) }
+
 // Subscribe registers a normalised event handler.
 func (h *Host) Subscribe(sub events.Subscription) {
 	if sub.Name == "" {
@@ -198,8 +202,20 @@ func (d *FeatureDocuments) Put(ctx context.Context, key string, value any) error
 	return d.store.PutDocument(ctx, d.feature, d.namespace, key, value)
 }
 
+// Update atomically reads, mutates and writes one document. Callback work runs
+// inside a database transaction and must not perform external I/O.
+func (d *FeatureDocuments) Update(ctx context.Context, key string, update store.DocumentUpdate) error {
+	return d.store.UpdateDocument(ctx, d.feature, d.namespace, key, update)
+}
+
 func (d *FeatureDocuments) Delete(ctx context.Context, key string) error {
 	return d.store.DeleteDocument(ctx, d.feature, d.namespace, key)
+}
+
+// DeleteIf atomically deletes one document only when match accepts its current
+// value. It returns whether a row was removed.
+func (d *FeatureDocuments) DeleteIf(ctx context.Context, key string, match store.DocumentMatch) (bool, error) {
+	return d.store.DeleteDocumentIf(ctx, d.feature, d.namespace, key, match)
 }
 
 func (d *FeatureDocuments) List(ctx context.Context) ([]Document, error) {
@@ -209,14 +225,31 @@ func (d *FeatureDocuments) List(ctx context.Context) ([]Document, error) {
 // GetChannelPolicy reads the optional narrowing policy for a feature in a
 // channel. It returns false when the default policy applies.
 func (h *Host) GetChannelPolicy(ctx context.Context, feature string, roomID id.RoomID) (Policy, bool, error) {
+	if h.bot.IsProtectedRoom(roomID) {
+		return Policy{}, false, ErrProtectedRoom
+	}
 	return h.store.GetPolicy(ctx, feature, roomID)
 }
 
-func (h *Host) SetChannelPolicy(ctx context.Context, policy Policy) error {
-	return h.store.SetPolicy(ctx, policy)
+// UpdateChannelPolicy atomically applies a mutation to one channel policy.
+// The initial policy is used only when no override exists yet.
+func (h *Host) UpdateChannelPolicy(
+	ctx context.Context,
+	feature string,
+	roomID id.RoomID,
+	initial Policy,
+	update func(*Policy) error,
+) (Policy, error) {
+	if h.bot.IsProtectedRoom(roomID) {
+		return Policy{}, ErrProtectedRoom
+	}
+	return h.store.UpdatePolicy(ctx, feature, roomID, initial, update)
 }
 
 func (h *Host) DeleteChannelPolicy(ctx context.Context, feature string, roomID id.RoomID) error {
+	if h.bot.IsProtectedRoom(roomID) {
+		return ErrProtectedRoom
+	}
 	return h.store.DeletePolicy(ctx, feature, roomID)
 }
 

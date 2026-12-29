@@ -680,6 +680,54 @@ func TestConfigPermissionsAndChannelClaim(t *testing.T) {
 	}
 }
 
+func TestConcurrentSetupCannotClaimSameRequestChannel(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	root2 := id.RoomID("!space2:test")
+	botID := fx.fx.Bot.UserID()
+	testsupport.Room(t, fx.fx.Bot, root2, "Other Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100, botID: 100})
+	testsupport.Child(t, fx.fx.Bot, root2, fx.global, true)
+
+	ctx := context.Background()
+	// Hold the configuration lock so both callers enter setup before either can
+	// save. The second serialized caller must observe the first claim.
+	fx.f.configMu.Lock()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, spaceID := range []id.RoomID{fx.root, root2} {
+		go func(spaceID id.RoomID) {
+			<-start
+			_, err := fx.f.cmdSetup(ctx, adminCtx(fx.owner, spaceID, map[string]string{"room": "Request"}))
+			results <- err
+		}(spaceID)
+	}
+	close(start)
+	time.Sleep(50 * time.Millisecond)
+	fx.f.configMu.Unlock()
+
+	successes := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("concurrent setup successes = %d, want 1", successes)
+	}
+	spaces, err := fx.f.allSpaceSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := 0
+	for _, setting := range spaces {
+		if _, ok := setting.Config.channelForRoom(string(fx.global)); ok {
+			claims++
+		}
+	}
+	if claims != 1 {
+		t.Fatalf("channel claims = %d, want 1", claims)
+	}
+}
+
 func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "")
@@ -699,6 +747,50 @@ func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
 		"visibility": "private", "subspace": string(fx.sub1),
 	})); err != nil {
 		t.Fatalf("create by Space ID: %v", err)
+	}
+}
+
+func TestAtomicRecordUpdatesPreserveIndependentFields(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	ctx := context.Background()
+	rec := RoomRecord{
+		RoomID: "!room:test", Owner: string(fx.alice),
+		SpaceID: string(fx.root), DestinationID: string(fx.sub1),
+	}
+	if err := fx.f.putRecord(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.f.updateRecord(ctx, fx.alice, func(current *RoomRecord) (bool, error) {
+		current.DestinationID = string(fx.sub2)
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.f.updateRecord(ctx, fx.alice, func(current *RoomRecord) (bool, error) {
+		current.Closing = true
+		current.CloseReason = "test"
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := fx.f.getRecord(ctx, fx.alice)
+	if err != nil || !ok {
+		t.Fatalf("record missing: ok=%v err=%v", ok, err)
+	}
+	if got.DestinationID != string(fx.sub2) || !got.Closing || got.CloseReason != "test" {
+		t.Fatalf("atomic updates lost fields: %+v", got)
+	}
+	if err := fx.f.deleteRecordIfRoom(ctx, fx.alice, fx.root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := fx.f.getRecord(ctx, fx.alice); !ok {
+		t.Fatal("mismatched conditional delete removed record")
+	}
+	if err := fx.f.deleteRecordIfRoom(ctx, fx.alice, id.RoomID(rec.RoomID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := fx.f.getRecord(ctx, fx.alice); ok {
+		t.Fatal("matching conditional delete kept record")
 	}
 }
 

@@ -76,12 +76,8 @@ func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandC
 			return framework.Node{}, framework.Node{}, fmt.Errorf("this channel must belong to the Space: %w", err)
 		}
 	}
-	if err := f.validateSpaceNode(channelNode, c.Target.ID, false); err != nil {
+	if err := f.ensureNotManagedRoom(ctx, channelNode.RoomID); err != nil {
 		return framework.Node{}, framework.Node{}, err
-	}
-	records, _ := f.listRecords(ctx)
-	if _, managed := recordByRoom(records, channelNode.RoomID); managed {
-		return framework.Node{}, framework.Node{}, errors.New("a temporary voice room cannot be used as a request channel")
 	}
 	claimedBy, err := f.channelClaimedElsewhere(string(channelNode.RoomID), string(c.Target.ID))
 	if err != nil {
@@ -93,6 +89,17 @@ func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandC
 	return destNode, channelNode, nil
 }
 
+func (f *Feature) ensureNotManagedRoom(ctx context.Context, roomID id.RoomID) error {
+	records, err := f.listRecords(ctx)
+	if err != nil {
+		return err
+	}
+	if _, managed := recordByRoom(records, roomID); managed {
+		return errors.New("a temporary voice room cannot be used as a request channel")
+	}
+	return nil
+}
+
 func (f *Feature) preflightSetup(ctx context.Context, c *framework.CommandContext) error {
 	_, _, err := f.resolveSetupTargets(ctx, c)
 	return err
@@ -102,12 +109,14 @@ func (f *Feature) cmdSetup(ctx context.Context, c *framework.CommandContext) (fr
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
+	// Hold the configuration lock across target resolution, channel-claim
+	// checking, validation and save so two Spaces cannot claim one channel.
+	f.configMu.Lock()
+	defer f.configMu.Unlock()
 	destNode, channelNode, err := f.resolveSetupTargets(ctx, c)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	f.configMu.Lock()
-	defer f.configMu.Unlock()
 	setting, _, err := f.loadSpaceConfig(ctx, c.Target.ID)
 	if err != nil {
 		return framework.Response{}, err
@@ -207,7 +216,10 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 		}
 		channels = append(channels, fmt.Sprintf("%s -> %s", f.roomLabel(id.RoomID(ch.RoomID)), scope))
 	}
-	records, _ := f.listRecords(ctx)
+	records, err := f.listRecords(ctx)
+	if err != nil {
+		return framework.Response{}, err
+	}
 	active := 0
 	for _, rec := range records {
 		if rec.SpaceID == string(c.Target.ID) && !rec.Closing {
@@ -324,9 +336,8 @@ func (f *Feature) requestChannelSetTarget(ctx context.Context, c *framework.Comm
 	if err != nil {
 		return framework.Node{}, spaceSetting{}, "", "", err
 	}
-	records, _ := f.listRecords(ctx)
-	if _, managed := recordByRoom(records, channelNode.RoomID); managed {
-		return framework.Node{}, spaceSetting{}, "", "", errors.New("a temporary voice room cannot be used as a request channel")
+	if err := f.ensureNotManagedRoom(ctx, channelNode.RoomID); err != nil {
+		return framework.Node{}, spaceSetting{}, "", "", err
 	}
 	setting, _, err := f.loadSpaceConfig(ctx, c.Target.ID)
 	if err != nil {

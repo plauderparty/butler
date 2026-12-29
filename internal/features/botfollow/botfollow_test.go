@@ -583,6 +583,41 @@ func TestQueuedUnresolvableJoinIsBlocked(t *testing.T) {
 	}
 }
 
+func TestUntraversedSubSpaceDoesNotTriggerDescendantCleanup(t *testing.T) {
+	fx := newFixture(t, false)
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!sub:test")
+	channel := id.RoomID("!nested-channel:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, channel, "Channel", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, root, sub, true)
+	testsupport.Child(t, fx.fx.Bot, sub, channel, true)
+	fx.fx.Bot.UpdateRoomMeta(channel, func(info *matrix.RoomInfo) { info.JoinSource = "feature:bot-follow" })
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	if got := fx.hs.Leaves(channel); got != 0 {
+		t.Fatalf("initial reconcile left managed channel %d time(s)", got)
+	}
+	if _, ok := fx.f.record(root, channel); !ok {
+		t.Fatal("managed channel record missing after initial reconcile")
+	}
+
+	// Make the nested Space temporarily untraversable but joinable. The walker
+	// cannot inspect descendants yet, so it must not interpret them as removed.
+	testsupport.JoinRule(t, fx.fx.Bot, sub, event.JoinRulePublic)
+	testsupport.Member(t, fx.fx.Bot, sub, fx.fx.Bot.UserID(), "leave")
+	fx.f.reconcile(context.Background())
+	if got := fx.hs.Leaves(channel); got != 0 {
+		t.Fatalf("untraversed sub-Space caused managed channel leave: %d", got)
+	}
+	if _, ok := fx.f.record(root, channel); !ok {
+		t.Fatal("untraversed sub-Space caused descendant record deletion")
+	}
+}
+
 func addChildRef(t *testing.T, bot *matrix.Bot, parent, child id.RoomID) {
 	t.Helper()
 	testsupport.State(t, bot, parent, event.StateSpaceChild, string(child), map[string]any{"via": []string{"test"}})

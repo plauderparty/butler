@@ -225,7 +225,7 @@ func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, s
 		!strings.HasPrefix(subspaceArg, "@") {
 		// Allow an unconfigured word to fall through as a username. A valid
 		// destination is still resolved below and reported when ambiguous.
-		if _, _, resolveErr := f.resolveConfiguredDestination(ctx, reqCtx.SpaceID, reqCtx.Config, subspaceArg); resolveErr != nil && strings.Contains(resolveErr.Error(), "unknown destination") {
+		if _, _, resolveErr := f.resolveConfiguredDestination(ctx, reqCtx.SpaceID, reqCtx.Config, subspaceArg); errors.Is(resolveErr, errUnknownDestination) {
 			usersRaw, subspaceArg = subspaceArg, ""
 		}
 	}
@@ -472,35 +472,67 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 	if err != nil {
 		return framework.Response{}, err
 	}
-	newUsers := make([]id.UserID, 0, len(users))
-	for _, userID := range users {
-		if rec.hasManagedInvite(userID) {
-			continue
-		}
-		newUsers = append(newUsers, userID)
-	}
+	newUsers := pendingManagedInvites(&rec, users)
 	if len(newUsers) == 0 {
 		return framework.Response{Text: fmt.Sprintf("No new invitations queued for %s: all named users are already managed by Butler or are yourself.", f.recordLabel(rec))}, nil
 	}
-	if len(rec.ManagedInvites)+len(newUsers) > f.maxInvites {
-		return framework.Response{}, fmt.Errorf("this temporary voice room already has %d bot-managed invitations; at most %d are allowed per room", len(rec.ManagedInvites), f.maxInvites)
+	if err := f.checkInviteCapacity(len(rec.ManagedInvites), len(newUsers)); err != nil {
+		return framework.Response{}, err
 	}
 	if err := f.validateSpaceMemberUsers(ctx, reqCtx.SpaceID, newUsers); err != nil {
 		return framework.Response{}, err
 	}
-	for _, userID := range newUsers {
-		rec.ManagedInvites = append(rec.ManagedInvites, string(userID))
-	}
-	if err := f.putRecord(ctx, rec); err != nil {
+	var added []id.UserID
+	updated, err := f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
+		if current.RoomID != rec.RoomID {
+			return false, errors.New("your temporary voice room changed; please try again")
+		}
+		if current.Closing {
+			return false, errors.New("your temporary voice room is being closed")
+		}
+		pending := pendingManagedInvites(current, newUsers)
+		if len(pending) == 0 {
+			return false, nil
+		}
+		if err := f.checkInviteCapacity(len(current.ManagedInvites), len(pending)); err != nil {
+			return false, err
+		}
+		for _, userID := range pending {
+			current.ManagedInvites = append(current.ManagedInvites, string(userID))
+		}
+		added = pending
+		return true, nil
+	})
+	if err != nil {
 		return framework.Response{}, err
 	}
-	queued, queueErr := f.enqueueInvites(ctx, rec, newUsers)
+	if len(added) == 0 {
+		return framework.Response{Text: fmt.Sprintf("No new invitations queued for %s: all named users are already managed by Butler or are yourself.", f.recordLabel(updated))}, nil
+	}
+	queued, queueErr := f.enqueueInvites(ctx, updated, added)
 	f.Wake()
-	text := fmt.Sprintf("Queued %d invitation(s) for %s. Bot-managed invitations for this room: %d/%d.", queued, f.recordLabel(rec), len(rec.ManagedInvites), f.maxInvites)
+	text := fmt.Sprintf("Queued %d invitation(s) for %s. Bot-managed invitations for this room: %d/%d.", queued, f.recordLabel(updated), len(updated.ManagedInvites), f.maxInvites)
 	if queueErr != nil {
 		text += "\nSome invitations could not be queued: " + queueErr.Error()
 	}
 	return framework.Response{Text: text}, nil
+}
+
+func pendingManagedInvites(rec *RoomRecord, users []id.UserID) []id.UserID {
+	pending := make([]id.UserID, 0, len(users))
+	for _, userID := range users {
+		if !rec.hasManagedInvite(userID) {
+			pending = append(pending, userID)
+		}
+	}
+	return pending
+}
+
+func (f *Feature) checkInviteCapacity(existing, added int) error {
+	if existing+added > f.maxInvites {
+		return fmt.Errorf("this temporary voice room already has %d bot-managed invitations; at most %d are allowed per room", existing, f.maxInvites)
+	}
+	return nil
 }
 
 func (f *Feature) cmdMove(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -533,16 +565,23 @@ func (f *Feature) cmdMove(ctx context.Context, c *framework.CommandContext) (fra
 		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
 		return framework.Response{}, fmt.Errorf("remove room from %s: %w", f.spaceLabel(oldDest), err)
 	}
-	previousDest := rec.DestinationID
-	rec.DestinationID = string(destID)
-	if err := f.putRecord(ctx, rec); err != nil {
+	moved, err := f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
+		if current.RoomID != rec.RoomID || current.DestinationID != rec.DestinationID {
+			return false, errors.New("your temporary voice room changed while moving; please try again")
+		}
+		if current.Closing {
+			return false, errors.New("your temporary voice room is being closed")
+		}
+		current.DestinationID = string(destID)
+		return true, nil
+	})
+	if err != nil {
 		_ = f.host.Actions().AddSpaceChild(ctx, oldDest, roomID)
 		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
-		rec.DestinationID = previousDest
 		return framework.Response{}, err
 	}
 	f.Wake()
-	return framework.Response{Text: fmt.Sprintf("Moved temporary voice room %s to %s.", f.recordLabel(rec), destName)}, nil
+	return framework.Response{Text: fmt.Sprintf("Moved temporary voice room %s to %s.", f.recordLabel(moved), destName)}, nil
 }
 
 func (f *Feature) cmdMine(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {

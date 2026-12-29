@@ -361,6 +361,34 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	}
 }
 
+func TestJoinCommandRequiresEnabledFeatureAndRejectsProtectedUsers(t *testing.T) {
+	fx := newFixture(t, false)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, fx.root, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+	}
+	if _, err := fx.f.cmdJoin(context.Background(), ctx); err == nil {
+		t.Fatal("join-all succeeded while member follow was disabled")
+	}
+	ctx.Arguments = feature.Arguments{"user": "alice"}
+	if _, err := fx.f.cmdJoin(context.Background(), ctx); err == nil {
+		t.Fatal("explicit join succeeded while member follow was disabled")
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, fx.root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	ctx.Arguments = feature.Arguments{"user": "@conduit:test"}
+	if _, err := fx.f.cmdJoin(context.Background(), ctx); err == nil || !contains(err.Error(), "protected") {
+		t.Fatalf("protected user join error = %v", err)
+	}
+	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 {
+		t.Fatalf("rejected join had side effects: forced=%d invites=%d", fx.hs.AdminJoins(), fx.hs.Invites(fx.channel))
+	}
+}
+
 func TestJoinCommandRejectsRemoteUserWithoutInvite(t *testing.T) {
 	fx := newFixture(t, false)
 	remote := id.UserID("@kalle:remote.test")

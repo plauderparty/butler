@@ -11,6 +11,7 @@ package memberfollow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -137,6 +138,13 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 // homeserver are eligible. Forced joins are used on Tuwunel; invitations are
 // the fallback for local users only. Remote users are never invited.
 func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	enabled, err := f.host.Enabled(framework.KindSpace, c.Target.ID)
+	if err != nil {
+		return framework.Response{}, err
+	}
+	if !enabled {
+		return framework.Response{}, errors.New("enable member follow for this Space first")
+	}
 	userArg := c.Arguments.String("user")
 	if userArg == "" {
 		cache := f.spaceCache(ctx, c.Target.ID)
@@ -152,6 +160,9 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 	}
 	if userID == f.host.UserID() {
 		return framework.Response{}, fmt.Errorf("cannot join Butler itself")
+	}
+	if f.host.IsProtectedUser(userID) {
+		return framework.Response{}, fmt.Errorf("%s is a protected server account and cannot be enrolled", userID)
 	}
 	if !f.enrollableUser(userID) {
 		return framework.Response{}, fmt.Errorf("%s is not on Butler's homeserver; %s", userID, remoteEnrollmentBlocked)
@@ -703,7 +714,7 @@ func (f *Feature) forceJoin(ctx context.Context, roomID id.RoomID, userID id.Use
 }
 
 func (f *Feature) enrollableUser(userID id.UserID) bool {
-	if userID == f.host.UserID() {
+	if userID == f.host.UserID() || f.host.IsProtectedUser(userID) {
 		return false
 	}
 	server := framework.ServerName(string(userID))

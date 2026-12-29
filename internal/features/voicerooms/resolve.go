@@ -159,7 +159,12 @@ func (f *Feature) resolveSpaceNode(ctx context.Context, spaceID id.RoomID, raw s
 	return framework.Node{}, fmt.Errorf("ambiguous name %q; please use a more specific name or alias", raw)
 }
 
-func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []string, label string) (id.RoomID, error) {
+var (
+	errUnknownDestination    = errors.New("unknown destination Space")
+	errUnknownRequestChannel = errors.New("unknown request channel")
+)
+
+func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []string, label string, notFound error) (id.RoomID, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", fmt.Errorf("%s is required", label)
@@ -187,11 +192,11 @@ func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []st
 	if len(matches) > 1 {
 		return "", fmt.Errorf("ambiguous %s name %q", label, raw)
 	}
-	return "", fmt.Errorf("unknown %s %q", label, raw)
+	return "", fmt.Errorf("%w %q", notFound, raw)
 }
 
 func (f *Feature) matchConfiguredDestination(ctx context.Context, cfg SpaceConfig, raw string) (id.RoomID, error) {
-	return f.matchConfiguredRooms(ctx, raw, cfg.Destinations, "destination Space")
+	return f.matchConfiguredRooms(ctx, raw, cfg.Destinations, "destination Space", errUnknownDestination)
 }
 
 func (f *Feature) matchConfiguredChannel(ctx context.Context, cfg SpaceConfig, raw string) (id.RoomID, error) {
@@ -199,7 +204,7 @@ func (f *Feature) matchConfiguredChannel(ctx context.Context, cfg SpaceConfig, r
 	for _, ch := range cfg.RequestChannels {
 		ids = append(ids, ch.RoomID)
 	}
-	return f.matchConfiguredRooms(ctx, raw, ids, "request channel")
+	return f.matchConfiguredRooms(ctx, raw, ids, "request channel", errUnknownRequestChannel)
 }
 
 func (f *Feature) resolveConfiguredDestination(ctx context.Context, spaceID id.RoomID, cfg SpaceConfig, raw string) (id.RoomID, string, error) {

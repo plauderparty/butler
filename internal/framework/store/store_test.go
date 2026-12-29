@@ -101,6 +101,75 @@ func TestPolicyStoreRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUpdateDocumentAndPolicyPreserveConcurrentFields(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	var doc struct {
+		Count int  `json:"count"`
+		Flag  bool `json:"flag"`
+	}
+	if err := st.UpdateDocument(ctx, "feature", "ns", "k", func(raw json.RawMessage, exists bool) (any, bool, error) {
+		if exists {
+			t.Fatal("update reported existing document for new key")
+		}
+		return map[string]any{"count": 1, "flag": false}, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateDocument(ctx, "feature", "ns", "k", func(raw json.RawMessage, exists bool) (any, bool, error) {
+		if !exists || json.Unmarshal(raw, &doc) != nil {
+			t.Fatalf("existing document malformed: %s", raw)
+		}
+		doc.Flag = true
+		return doc, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateDocument(ctx, "feature", "ns", "k", func(raw json.RawMessage, exists bool) (any, bool, error) {
+		doc.Count = 2
+		return doc, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, _ := st.GetDocument(ctx, "feature", "ns", "k")
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Count != 2 || !doc.Flag {
+		t.Fatalf("document = %+v err=%v", doc, err)
+	}
+	if deleted, err := st.DeleteDocumentIf(ctx, "feature", "ns", "k", func(json.RawMessage) (bool, error) {
+		return false, nil
+	}); err != nil || deleted {
+		t.Fatalf("rejected conditional delete = %v, %v", deleted, err)
+	}
+	if _, ok, _ := st.GetDocument(ctx, "feature", "ns", "k"); !ok {
+		t.Fatal("rejected conditional delete removed document")
+	}
+	if deleted, err := st.DeleteDocumentIf(ctx, "feature", "ns", "k", func(json.RawMessage) (bool, error) {
+		return true, nil
+	}); err != nil || !deleted {
+		t.Fatalf("conditional delete = %v, %v", deleted, err)
+	}
+
+	room := id.RoomID("!room:test")
+	initial := Policy{Feature: "probe", RoomID: room, Allowed: false, Chat: "inherit"}
+	if _, err := st.UpdatePolicy(ctx, "probe", room, initial, func(policy *Policy) error {
+		policy.Chat = "deny"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.UpdatePolicy(ctx, "probe", room, initial, func(policy *Policy) error {
+		policy.Allowed = true
+		policy.Commands = []string{"show"}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.Allowed || updated.Chat != "deny" || len(updated.Commands) != 1 {
+		t.Fatalf("updated policy = %+v", updated)
+	}
+}
+
 func TestDocumentsAndJobsUsePocketBaseState(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

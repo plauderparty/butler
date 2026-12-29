@@ -348,6 +348,7 @@ func (w *spaceWalker) followChild(parentID id.RoomID, child framework.Child) boo
 	if w.f.host.Rooms().Protected(child.RoomID) {
 		// Relinquish any previous claim without leaving: the bot may have
 		// been added to the server admin room manually to grant forced joins.
+		w.markDeferredSpace(child)
 		w.f.upsertRecord(w.spaceID, child.RoomID, false)
 		w.f.retries.Clear(key)
 		w.logSkip(parentID, child, key, "protected room is never followed")
@@ -436,10 +437,12 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child framework.Child,
 	info := child.Info
 	rec := w.records[child.RoomID]
 	if info.OwnerKicked {
+		w.markDeferredSpace(child)
 		w.logSkip(parentID, child, key, "owner kicked bot")
 		return false
 	}
 	if info.UpgradedTo != "" {
+		w.markDeferredSpace(child)
 		if rec.claimed {
 			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room was upgraded")
 		}
@@ -447,6 +450,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child framework.Child,
 		return false
 	}
 	if framework.JoinableRule(info.JoinRules.Rule) {
+		w.markDeferredSpace(child)
 		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
 		w.queueJoin(parentID, child)
 		return false
@@ -464,9 +468,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child framework.Child,
 		w.f.retries.Defer(key)
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
-	if info.IsSpace() {
-		w.complete = false
-	}
+	w.markDeferredSpace(child)
 	reason := "join not attempted"
 	switch {
 	case !w.f.retries.Ready(key):
@@ -480,6 +482,15 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child framework.Child,
 	}
 	w.logSkip(parentID, child, key, reason)
 	return false
+}
+
+// markDeferredSpace marks the walk incomplete when a known sub-Space could not
+// be traversed. Records below an untraversed Space must never be interpreted as
+// removed from the followed Space.
+func (w *spaceWalker) markDeferredSpace(child framework.Child) {
+	if child.Known && child.Info.IsSpace() {
+		w.complete = false
+	}
 }
 
 func (w *spaceWalker) retryHydration(parentID id.RoomID, child framework.Child, key retryKey) bool {

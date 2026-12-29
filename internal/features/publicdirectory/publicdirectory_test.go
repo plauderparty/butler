@@ -395,6 +395,122 @@ func TestHierarchyChildrenUseEffectiveJoinRules(t *testing.T) {
 	}
 }
 
+func TestHierarchyCyclesDoNotDuplicateAncestors(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	hs := testsupport.NewFakeHomeserver(t)
+	subA := id.RoomID("!hcyclea:test")
+	subB := id.RoomID("!hcycleb:test")
+	hs.SetHierarchy(fx.root,
+		testsupport.FakeHierarchyRoom{RoomID: fx.root, Name: "Self", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+		testsupport.FakeHierarchyRoom{RoomID: subA, Name: "Cycle A", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+	)
+	hs.SetHierarchy(subA,
+		testsupport.FakeHierarchyRoom{RoomID: subB, Name: "Cycle B", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+	)
+	hs.SetHierarchy(subB,
+		testsupport.FakeHierarchyRoom{RoomID: subA, Name: "Cycle A", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+		testsupport.FakeHierarchyRoom{RoomID: fx.root, Name: "Root", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+	)
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+	snap := buildSnapshot(t, fx.f)
+	var root *publicsite.Entry
+	for _, community := range snap.Communities {
+		if community.RoomID == fx.root {
+			root = community
+		}
+	}
+	if root == nil {
+		t.Fatal("root community missing")
+	}
+	if root.Children[0].RoomID == fx.root {
+		t.Fatal("root was listed as its own child")
+	}
+	seen := map[id.RoomID]int{}
+	var walk func(*publicsite.Entry)
+	walk = func(entry *publicsite.Entry) {
+		if entry == nil {
+			return
+		}
+		seen[entry.RoomID]++
+		for _, child := range entry.Children {
+			walk(child)
+		}
+	}
+	walk(root)
+	for _, roomID := range []id.RoomID{fx.root, subA, subB} {
+		if seen[roomID] != 1 {
+			t.Fatalf("room %s appeared %d times in tree", roomID, seen[roomID])
+		}
+	}
+}
+
+func TestHierarchyDepthHonorsConfiguredLimit(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	settings := pb.DefaultSettings(fx.fx.Cfg)
+	settings.DirectoryEnabled = true
+	settings.SpaceMaxDepth = 1
+	if err := pb.SaveSettings(fx.fx.App, fx.fx.Cfg, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.fx.Bot.ReloadSettings(); err != nil {
+		t.Fatal(err)
+	}
+	hs := testsupport.NewFakeHomeserver(t)
+	sub := id.RoomID("!hdepthsub:test")
+	grand := id.RoomID("!hdepthgrand:test")
+	hs.SetHierarchy(fx.root, testsupport.FakeHierarchyRoom{RoomID: sub, Name: "Sub", JoinRule: event.JoinRulePublic, RoomType: "m.space"})
+	hs.SetHierarchy(sub, testsupport.FakeHierarchyRoom{RoomID: grand, Name: "Grand", JoinRule: event.JoinRulePublic})
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+	snap := buildSnapshot(t, fx.f)
+	if entry := child(snap, sub); entry == nil {
+		t.Fatal("direct hierarchy sub-Space missing")
+	}
+	if entry := child(snap, grand); entry != nil {
+		t.Fatalf("grandchild exceeded configured Space depth: %+v", entry)
+	}
+}
+
+func TestHierarchyRoomsWithProtectedMemberAreHidden(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	hs := testsupport.NewFakeHomeserver(t)
+	public := id.RoomID("!hpublic:test")
+	protected := id.RoomID("!hprotected:test")
+	hs.SetHierarchy(fx.root,
+		testsupport.FakeHierarchyRoom{RoomID: public, Name: "Public room", JoinRule: event.JoinRulePublic},
+		testsupport.FakeHierarchyRoom{RoomID: protected, Name: "Protected room", JoinRule: event.JoinRulePublic},
+	)
+	hs.SetMemberState(protected, "@conduit:test", event.MembershipJoin)
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+	snap := buildSnapshot(t, fx.f)
+	if entry := child(snap, public); entry == nil {
+		t.Fatal("ordinary public hierarchy room missing")
+	}
+	if entry := child(snap, protected); entry != nil {
+		t.Fatalf("protected hierarchy room was listed: %+v", entry)
+	}
+}
+
+func TestTombstonedTopLevelSpaceIsHidden(t *testing.T) {
+	fx := newFixture(t, true)
+	oldSpace := id.RoomID("!oldspace:test")
+	testsupport.Room(t, fx.fx.Bot, oldSpace, "Old Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, oldSpace, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	testsupport.State(t, fx.fx.Bot, oldSpace, event.StateTombstone, "", map[string]any{
+		"body": "moved", "replacement_room": string(fx.root),
+	})
+	snap := buildSnapshot(t, fx.f)
+	for _, community := range snap.Communities {
+		if community.RoomID == oldSpace {
+			t.Fatalf("tombstoned Space listed as community: %+v", community)
+		}
+	}
+}
+
 func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 	fx := newFixture(t, true)
 	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)

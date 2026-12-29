@@ -35,6 +35,13 @@ type RoomsAPI struct {
 // invisible through every other method and action.
 func (r *RoomsAPI) Protected(roomID id.RoomID) bool { return r.bot.IsProtectedRoom(roomID) }
 
+// HasProtectedMember verifies protected-account membership, including rooms
+// Butler has not joined. Errors mean membership is unknown and callers must
+// fail closed.
+func (r *RoomsAPI) HasProtectedMember(ctx context.Context, roomID id.RoomID) (bool, error) {
+	return r.bot.HasProtectedMember(ctx, roomID)
+}
+
 func (r *RoomsAPI) IDs() []id.RoomID {
 	all := r.bot.RoomIDs()
 	out := all[:0]
@@ -147,11 +154,17 @@ type HierarchyRoom struct {
 // Hierarchy fetches a bounded, paginated child-room list. Callers treat
 // failures as best-effort metadata unavailability.
 func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int) ([]HierarchyRoom, error) {
+	if r.Protected(roomID) {
+		return nil, ErrProtectedRoom
+	}
 	cli := r.bot.Client()
 	if cli == nil {
 		return nil, nil
 	}
-	depthLimit := 1
+	depthLimit := maxDepth
+	if depthLimit < 1 {
+		depthLimit = 1
+	}
 	from := ""
 	chunks := make([]*mautrix.ChildRoomsChunk, 0)
 	var clientErr error
@@ -168,7 +181,7 @@ func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int
 			break
 		}
 		for _, chunk := range resp.Rooms {
-			if chunk != nil && chunk.RoomID != "" {
+			if chunk != nil && chunk.RoomID != "" && !r.Protected(id.RoomID(chunk.RoomID)) {
 				chunks = append(chunks, chunk)
 			}
 		}

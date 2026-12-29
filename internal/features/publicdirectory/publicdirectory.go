@@ -237,7 +237,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 			return nil, err
 		}
 		info, ok := f.host.Rooms().Info(roomID)
-		if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked || !f.host.Rooms().Fresh(roomID) {
+		if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked || info.UpgradedTo != "" || !f.host.Rooms().Fresh(roomID) {
 			continue
 		}
 		// A community must be top-level in the structural Matrix hierarchy,
@@ -257,7 +257,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		}
 		build.rootID = roomID
 		build.users = make(map[*publicsite.Entry][]id.UserID)
-		seen := make(map[id.RoomID]bool)
+		seen := map[id.RoomID]bool{roomID: true}
 		entry := build.entryFromInfo(info)
 		entry.Public = public
 		if err := build.appendChildren(roomID, entry, seen, 0); err != nil {
@@ -311,7 +311,7 @@ type directoryBuild struct {
 func (f *Feature) maxSpaceDepth() int { return f.host.Spaces().MaxDepth() }
 
 func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.Entry, seen map[id.RoomID]bool, depth int) error {
-	if depth > d.f.maxSpaceDepth() {
+	if depth >= d.f.maxSpaceDepth() {
 		return nil
 	}
 	if err := d.ctx.Err(); err != nil {
@@ -339,14 +339,15 @@ func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.E
 	}
 	// Children of a joined Space may not be joined by Butler. Discover them
 	// through the standard hierarchy endpoint and list publicly joinable or
-	// explicitly listed metadata.
+	// explicitly listed metadata after verifying protected-account membership.
 	return d.appendHierarchyChildren(parentID, parent, known, seen, depth)
 }
 
 // addChild applies explicit overrides and public-joinability rules, then
 // appends one listed child to its parent. It returns nil when the room is
-// hidden.
-func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info framework.RoomInfo, state framework.JoinRuleState, verified bool, order string, seen map[id.RoomID]bool) (*publicsite.Entry, error) {
+// hidden. Hierarchy-only rooms are checked for protected-account membership
+// before publication; lookup failures fail closed.
+func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info framework.RoomInfo, state framework.JoinRuleState, verified bool, order string, seen map[id.RoomID]bool, verifyProtection bool) (*publicsite.Entry, error) {
 	public := d.rules.isPublic(info.RoomID, state)
 	kind := framework.KindRoom
 	if info.IsSpace() {
@@ -365,6 +366,18 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 	if !verified && !public {
 		return nil, nil
 	}
+	if verifyProtection {
+		protected, checkErr := d.f.host.Rooms().HasProtectedMember(d.ctx, info.RoomID)
+		if checkErr != nil {
+			logger := d.f.host.Log()
+			logger.Debug().Err(checkErr).Str("room_id", string(info.RoomID)).Msg("skipping hierarchy room whose protected-account status is unknown")
+			protected = true
+		}
+		if protected {
+			seen[info.RoomID] = true
+			return nil, nil
+		}
+	}
 	seen[info.RoomID] = true
 	entry := d.entryFromInfo(info)
 	entry.Order = order
@@ -378,7 +391,7 @@ func (d *directoryBuild) appendVerifiedChildren(parentID id.RoomID, parent *publ
 		if !node.Joined || seen[node.RoomID] {
 			continue
 		}
-		entry, err := d.addChild(parentID, parent, node.Info, framework.JoinRuleStateFromRoomInfo(node.Info), node.Verified, node.Order, seen)
+		entry, err := d.addChild(parentID, parent, node.Info, framework.JoinRuleStateFromRoomInfo(node.Info), node.Verified, node.Order, seen, false)
 		if err != nil {
 			return err
 		}
@@ -395,11 +408,11 @@ func (d *directoryBuild) appendVerifiedChildren(parentID id.RoomID, parent *publ
 }
 
 func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *publicsite.Entry, known map[id.RoomID]bool, seen map[id.RoomID]bool, depth int) error {
+	if depth >= d.f.maxSpaceDepth() {
+		return nil
+	}
 	if err := d.ctx.Err(); err != nil {
 		return err
-	}
-	if depth > d.f.maxSpaceDepth() {
-		return nil
 	}
 	rooms, err := d.f.host.Rooms().Hierarchy(d.ctx, parentID, 1)
 	if err != nil {
@@ -434,7 +447,7 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 		if order == "" {
 			order = chunk.Order
 		}
-		entry, err := d.addChild(parentID, parent, info, state, d.f.isVerifiedParent(parentID, chunk.RoomID), order, seen)
+		entry, err := d.addChild(parentID, parent, info, state, d.f.isVerifiedParent(parentID, chunk.RoomID), order, seen, true)
 		if err != nil {
 			return err
 		}

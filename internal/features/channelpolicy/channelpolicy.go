@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"maunium.net/go/mautrix/id"
-
 	"github.com/plauderparty/butler/internal/framework"
 )
 
@@ -97,18 +95,28 @@ func (f *Feature) validateFeature(key string, command string) error {
 	return fmt.Errorf("feature %s has no command %q", key, command)
 }
 
-func (f *Feature) policyBase(ctx context.Context, feature string, roomID id.RoomID, actor id.UserID) (framework.Policy, error) {
-	existing, ok, err := f.host.GetChannelPolicy(ctx, feature, roomID)
-	if err != nil {
-		return framework.Policy{}, err
-	}
+func (f *Feature) updatePolicy(
+	ctx context.Context,
+	c *framework.CommandContext,
+	feature string,
+	mutate func(*framework.Policy),
+) (framework.Policy, error) {
+	manifest, ok := f.host.FeatureManifest(feature)
 	if !ok {
-		existing = framework.Policy{
-			Feature: feature, RoomID: roomID, Allowed: true, Chat: framework.PolicyChatInherit,
-		}
+		return framework.Policy{}, fmt.Errorf("unknown feature %q", feature)
 	}
-	existing.ChangedBy = actor
-	return existing, nil
+	initial := framework.Policy{
+		Feature:   feature,
+		RoomID:    c.Target.ID,
+		Allowed:   manifest.ChannelAccess != framework.ChannelAllowlist,
+		Chat:      framework.PolicyChatInherit,
+		ChangedBy: c.Actor,
+	}
+	return f.host.UpdateChannelPolicy(ctx, feature, c.Target.ID, initial, func(policy *framework.Policy) error {
+		policy.ChangedBy = c.Actor
+		mutate(policy)
+		return nil
+	})
 }
 
 func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -178,13 +186,10 @@ func (f *Feature) cmdAllow(ctx context.Context, c *framework.CommandContext) (fr
 			return framework.Response{}, fmt.Errorf("commands must contain at least one command name")
 		}
 	}
-	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	policy.Allowed = true
-	policy.Commands = commands
-	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
+	if _, err := f.updatePolicy(ctx, c, feature, func(policy *framework.Policy) {
+		policy.Allowed = true
+		policy.Commands = commands
+	}); err != nil {
 		return framework.Response{}, err
 	}
 	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s allowed for commands: %s.", f.host.TargetLabel(c.Target), feature, formatCommands(commands))}, nil
@@ -195,12 +200,9 @@ func (f *Feature) cmdDeny(ctx context.Context, c *framework.CommandContext) (fra
 	if err := f.validateFeature(feature, ""); err != nil {
 		return framework.Response{}, err
 	}
-	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	policy.Allowed = false
-	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
+	if _, err := f.updatePolicy(ctx, c, feature, func(policy *framework.Policy) {
+		policy.Allowed = false
+	}); err != nil {
 		return framework.Response{}, err
 	}
 	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s disabled.", f.host.TargetLabel(c.Target), feature)}, nil
@@ -212,12 +214,9 @@ func (f *Feature) cmdChat(ctx context.Context, c *framework.CommandContext) (fra
 		return framework.Response{}, err
 	}
 	mode := c.Arguments.String("mode")
-	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	policy.Chat = mode
-	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
+	if _, err := f.updatePolicy(ctx, c, feature, func(policy *framework.Policy) {
+		policy.Chat = mode
+	}); err != nil {
 		return framework.Response{}, err
 	}
 	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s chat policy set to %s.", f.host.TargetLabel(c.Target), feature, mode)}, nil

@@ -43,7 +43,7 @@ func Register(deps Deps) func(http.ResponseWriter, *http.Request) {
 			}
 		}
 		if deps.Site != nil {
-			resp.PublicDirectoryAvailable = deps.Site.Status().Available
+			resp.PublicDirectoryAvailable = deps.Site.Current().Available
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if resp.Status != "ok" {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -45,30 +46,85 @@ func (s *Store) GetPolicy(ctx context.Context, feature string, roomID id.RoomID)
 	return policyFromRecord(rec), true, nil
 }
 
-func (s *Store) SetPolicy(ctx context.Context, policy Policy) error {
+func validPolicyChat(value string) bool {
+	switch value {
+	case "", pb.PolicyChatInherit, pb.PolicyChatAllow, pb.PolicyChatDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+func writePolicy(tx core.App, rec *core.Record, policy Policy) error {
 	if policy.Chat == "" {
 		policy.Chat = pb.PolicyChatInherit
 	}
+	if !validPolicyChat(policy.Chat) {
+		return fmt.Errorf("invalid policy chat mode %q", policy.Chat)
+	}
+	rec.Set(pb.FieldPolicyAllowed, policy.Allowed)
+	rec.Set(pb.FieldPolicyChat, policy.Chat)
+	if err := recordutil.SetJSON(rec, pb.FieldPolicyCommands, policy.Commands); err != nil {
+		return err
+	}
+	rec.Set(pb.FieldChangedBy, string(policy.ChangedBy))
+	rec.Set(pb.FieldChangedAt, pb.Now())
+	return tx.Save(rec)
+}
+
+func (s *Store) SetPolicy(ctx context.Context, policy Policy) error {
+	_, err := s.UpdatePolicy(ctx, policy.Feature, policy.RoomID, policy, func(target *Policy) error {
+		*target = policy
+		return nil
+	})
+	return err
+}
+
+// UpdatePolicy atomically loads or creates one narrowing policy, applies update
+// inside the write transaction, and returns the resulting policy. This avoids
+// concurrent commands overwriting independent fields such as chat and allowed.
+func (s *Store) UpdatePolicy(
+	ctx context.Context,
+	feature string,
+	roomID id.RoomID,
+	initial Policy,
+	update func(*Policy) error,
+) (Policy, error) {
+	var result Policy
 	txApp := s.app.WithContext(ctx)
-	return txApp.RunInTransaction(func(tx core.App) error {
+	err := txApp.RunInTransaction(func(tx core.App) error {
 		rec, created, err := recordutil.FindOrNew(tx, pb.CollectionFeaturePolicies, policyFilter,
-			dbx.Params{"f": policy.Feature, "r": string(policy.RoomID)})
+			dbx.Params{"f": feature, "r": string(roomID)})
 		if err != nil {
 			return err
 		}
+		var policy Policy
 		if created {
-			rec.Set(pb.FieldFeature, policy.Feature)
-			rec.Set(pb.FieldPolicyRoomID, string(policy.RoomID))
+			policy = initial
+			policy.Feature = feature
+			policy.RoomID = roomID
+			rec.Set(pb.FieldFeature, feature)
+			rec.Set(pb.FieldPolicyRoomID, string(roomID))
+		} else {
+			policy = policyFromRecord(rec)
 		}
-		rec.Set(pb.FieldPolicyAllowed, policy.Allowed)
-		rec.Set(pb.FieldPolicyChat, policy.Chat)
-		if err := recordutil.SetJSON(rec, pb.FieldPolicyCommands, policy.Commands); err != nil {
+		if policy.Chat == "" {
+			policy.Chat = pb.PolicyChatInherit
+		}
+		if update != nil {
+			if err := update(&policy); err != nil {
+				return err
+			}
+		}
+		policy.Feature = feature
+		policy.RoomID = roomID
+		if err := writePolicy(tx, rec, policy); err != nil {
 			return err
 		}
-		rec.Set(pb.FieldChangedBy, string(policy.ChangedBy))
-		rec.Set(pb.FieldChangedAt, pb.Now())
-		return tx.Save(rec)
+		result = policy
+		return nil
 	})
+	return result, err
 }
 
 func (s *Store) DeletePolicy(ctx context.Context, feature string, roomID id.RoomID) error {

@@ -309,19 +309,63 @@ func (f *Feature) recordsDocs() *framework.FeatureDocuments {
 	return f.host.Documents(recordsNamespace)
 }
 
+var errRecordMissing = errors.New("voice-room record no longer exists")
+
+func decodeRoomRecord(raw json.RawMessage) (RoomRecord, error) {
+	var rec RoomRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return RoomRecord{}, fmt.Errorf("decode voice-room record: %w", err)
+	}
+	if rec.Owner == "" || rec.RoomID == "" {
+		return RoomRecord{}, errors.New("voice-room record is incomplete")
+	}
+	return rec, nil
+}
+
 func (f *Feature) getRecord(ctx context.Context, owner id.UserID) (RoomRecord, bool, error) {
 	raw, ok, err := f.recordsDocs().GetRaw(ctx, string(owner))
 	if err != nil || !ok {
 		return RoomRecord{}, ok, err
 	}
-	var rec RoomRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return RoomRecord{}, false, fmt.Errorf("decode voice-room record: %w", err)
-	}
-	if rec.Owner == "" || rec.RoomID == "" {
-		return RoomRecord{}, false, errors.New("voice-room record is incomplete")
+	rec, err := decodeRoomRecord(raw)
+	if err != nil {
+		return RoomRecord{}, false, err
 	}
 	return rec, true, nil
+}
+
+// updateRecord atomically mutates an existing record. The callback receives a
+// fresh snapshot and returns whether the mutation should be written; side
+// effects must be performed by the caller after this returns.
+func (f *Feature) updateRecord(ctx context.Context, owner id.UserID, mutate func(*RoomRecord) (bool, error)) (RoomRecord, error) {
+	var result RoomRecord
+	found := false
+	err := f.recordsDocs().Update(ctx, string(owner), func(current json.RawMessage, exists bool) (any, bool, error) {
+		if !exists {
+			return nil, false, errRecordMissing
+		}
+		rec, err := decodeRoomRecord(current)
+		if err != nil {
+			return nil, false, err
+		}
+		write, err := mutate(&rec)
+		if err != nil {
+			return nil, false, err
+		}
+		result = rec
+		found = true
+		if !write {
+			return nil, false, nil
+		}
+		return rec, true, nil
+	})
+	if err != nil {
+		return RoomRecord{}, err
+	}
+	if !found {
+		return RoomRecord{}, errRecordMissing
+	}
+	return result, nil
 }
 
 func (f *Feature) putRecord(ctx context.Context, rec RoomRecord) error {
@@ -331,8 +375,40 @@ func (f *Feature) putRecord(ctx context.Context, rec RoomRecord) error {
 	return f.recordsDocs().Put(ctx, rec.Owner, rec)
 }
 
-func (f *Feature) deleteRecord(ctx context.Context, owner string) error {
-	return f.recordsDocs().Delete(ctx, owner)
+// mutateRecordIfRoom atomically mutates the record only when it still
+// describes rec.RoomID. The boolean reports whether the record was present and
+// matched; missing or replaced records are safe no-ops for reconciliation.
+func (f *Feature) mutateRecordIfRoom(
+	ctx context.Context,
+	rec RoomRecord,
+	mutate func(*RoomRecord) (bool, error),
+) (RoomRecord, bool, error) {
+	updated, err := f.updateRecord(ctx, id.UserID(rec.Owner), func(current *RoomRecord) (bool, error) {
+		if current.RoomID != rec.RoomID {
+			return false, errRecordMissing
+		}
+		return mutate(current)
+	})
+	if errors.Is(err, errRecordMissing) {
+		return RoomRecord{}, false, nil
+	}
+	if err != nil {
+		return RoomRecord{}, false, err
+	}
+	return updated, true, nil
+}
+
+// deleteRecordIfRoom removes the owner's record only if it still describes
+// roomID, so an older cleanup pass cannot delete a newly created replacement.
+func (f *Feature) deleteRecordIfRoom(ctx context.Context, owner id.UserID, roomID id.RoomID) error {
+	_, err := f.recordsDocs().DeleteIf(ctx, string(owner), func(current json.RawMessage) (bool, error) {
+		rec, err := decodeRoomRecord(current)
+		if err != nil {
+			return false, err
+		}
+		return rec.RoomID == string(roomID), nil
+	})
+	return err
 }
 
 func (f *Feature) listRecords(ctx context.Context) ([]RoomRecord, error) {

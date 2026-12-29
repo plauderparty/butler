@@ -4,6 +4,7 @@ package voicerooms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -14,12 +15,24 @@ import (
 )
 
 func (f *Feature) requestClose(ctx context.Context, rec RoomRecord, reason string) error {
-	rec.Closing = true
-	rec.CloseReason = reason
-	if err := f.putRecord(ctx, rec); err != nil {
+	updated, err := f.updateRecord(ctx, id.UserID(rec.Owner), func(current *RoomRecord) (bool, error) {
+		if current.RoomID != rec.RoomID {
+			return false, errors.New("your temporary voice room changed; please try again")
+		}
+		if current.Closing {
+			return false, nil
+		}
+		current.Closing = true
+		current.CloseReason = reason
+		return true, nil
+	})
+	if errors.Is(err, errRecordMissing) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return f.closeRecord(ctx, rec, reason)
+	return f.closeRecord(ctx, updated, reason)
 }
 
 func (f *Feature) closeRecord(ctx context.Context, rec RoomRecord, reason string) error {
@@ -28,19 +41,22 @@ func (f *Feature) closeRecord(ctx context.Context, rec RoomRecord, reason string
 		return nil
 	}
 	defer f.endClose(roomID)
-	current, exists, err := f.getRecord(ctx, id.UserID(rec.Owner))
+	current, err := f.updateRecord(ctx, id.UserID(rec.Owner), func(current *RoomRecord) (bool, error) {
+		if current.RoomID != string(roomID) || current.Closing {
+			return false, nil
+		}
+		current.Closing = true
+		current.CloseReason = reason
+		return true, nil
+	})
+	if errors.Is(err, errRecordMissing) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if !exists || current.RoomID != string(roomID) {
+	if current.RoomID != string(roomID) {
 		return nil
-	}
-	if !current.Closing {
-		current.Closing = true
-		current.CloseReason = reason
-		if err := f.putRecord(ctx, current); err != nil {
-			return err
-		}
 	}
 	if reason == "" {
 		reason = current.CloseReason
@@ -56,7 +72,7 @@ func (f *Feature) closeRecord(ctx context.Context, rec RoomRecord, reason string
 	if !done {
 		return nil
 	}
-	if err := f.deleteRecord(ctx, current.Owner); err != nil {
+	if err := f.deleteRecordIfRoom(ctx, id.UserID(current.Owner), roomID); err != nil {
 		return err
 	}
 	f.log.Info().Str("room_id", string(roomID)).Str("owner", current.Owner).Str("reason", current.CloseReason).Msg("temporary voice room deleted")
@@ -90,7 +106,7 @@ func (f *Feature) unlinkSpace(ctx context.Context, roomID id.RoomID, destination
 
 func (f *Feature) retireInactiveRecord(ctx context.Context, rec RoomRecord) {
 	f.unlinkSpace(ctx, id.RoomID(rec.RoomID), rec.DestinationID)
-	if err := f.deleteRecord(ctx, rec.Owner); err != nil {
+	if err := f.deleteRecordIfRoom(ctx, id.UserID(rec.Owner), id.RoomID(rec.RoomID)); err != nil {
 		f.log.Warn().Err(err).Str("room_id", rec.RoomID).Msg("failed to delete inactive temporary voice room record")
 	}
 }
@@ -211,8 +227,13 @@ func (f *Feature) reconcile(ctx context.Context) {
 		}
 		if len(active) > 0 {
 			if rec.EmptySince != nil {
-				rec.EmptySince = nil
-				if err := f.putRecord(ctx, rec); err != nil {
+				if _, _, err := f.mutateRecordIfRoom(ctx, rec, func(current *RoomRecord) (bool, error) {
+					if current.Closing || current.EmptySince == nil {
+						return false, nil
+					}
+					current.EmptySince = nil
+					return true, nil
+				}); err != nil {
 					f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to persist voice room call activity")
 				}
 			}
@@ -226,22 +247,42 @@ func (f *Feature) reconcile(ctx context.Context) {
 		}
 		if rec.EmptySince == nil || startupReset {
 			empty := now
-			rec.EmptySince = &empty
-			if err := f.putRecord(ctx, rec); err != nil {
+			updated, exists, err := f.mutateRecordIfRoom(ctx, rec, func(current *RoomRecord) (bool, error) {
+				if current.Closing || (!startupReset && current.EmptySince != nil) {
+					return false, nil
+				}
+				current.EmptySince = &empty
+				return true, nil
+			})
+			if err != nil {
 				f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to persist voice room empty timestamp")
+				continue
 			}
+			if !exists {
+				continue
+			}
+			rec = updated
 			continue
 		}
-		if now.Sub(*rec.EmptySince) < emptyGrace {
+		if rec.EmptySince == nil || now.Sub(*rec.EmptySince) < emptyGrace {
 			continue
 		}
-		rec.Closing = true
-		rec.CloseReason = "call empty for one minute"
-		if err := f.putRecord(ctx, rec); err != nil {
+		closing, exists, err := f.mutateRecordIfRoom(ctx, rec, func(current *RoomRecord) (bool, error) {
+			if current.Closing {
+				return false, nil
+			}
+			current.Closing = true
+			current.CloseReason = "call empty for one minute"
+			return true, nil
+		})
+		if err != nil {
 			f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to mark voice room closing")
 			continue
 		}
-		if err := f.closeRecord(ctx, rec, rec.CloseReason); err != nil {
+		if !exists {
+			continue
+		}
+		if err := f.closeRecord(ctx, closing, closing.CloseReason); err != nil {
 			f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("temporary voice room expiry cleanup failed")
 		}
 	}

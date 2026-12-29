@@ -30,6 +30,16 @@ func (probeFeature) Register(h *framework.Host) error {
 	}})
 }
 
+type allowlistFeature struct{}
+
+func (allowlistFeature) Manifest() framework.Manifest {
+	return framework.Manifest{
+		Key: "allowlisted", Name: "Allowlisted", Role: access.Member, Chat: true,
+		ChannelAccess: framework.ChannelAllowlist,
+	}
+}
+func (allowlistFeature) Register(*framework.Host) error { return nil }
+
 func TestChannelPolicyFeatureManagesNarrowingPolicies(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	log := zerolog.Nop()
@@ -37,6 +47,9 @@ func TestChannelPolicyFeatureManagesNarrowingPolicies(t *testing.T) {
 	host := &Feature{}
 	reg := framework.NewRegistry()
 	if err := reg.Add(probeFeature{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(allowlistFeature{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := reg.Add(host); err != nil {
@@ -89,5 +102,24 @@ func TestChannelPolicyFeatureManagesNarrowingPolicies(t *testing.T) {
 	ctx.Arguments = framework.Arguments{"feature": "probe", "commands": "nope"}
 	if _, err := host.cmdAllow(context.Background(), ctx); err == nil {
 		t.Fatal("unknown command accepted")
+	}
+
+	// Setting chat policy on an allowlist-only feature must not implicitly
+	// enable the feature. Only an explicit allow may turn it on.
+	ctx.Arguments = framework.Arguments{"feature": "allowlisted", "mode": "deny"}
+	if _, err := host.cmdChat(context.Background(), ctx); err != nil {
+		t.Fatal(err)
+	}
+	policy, ok, err = host.host.GetChannelPolicy(context.Background(), "allowlisted", room)
+	if err != nil || !ok || policy.Allowed || policy.Chat != "deny" {
+		t.Fatalf("allowlist chat policy = %+v ok=%v err=%v", policy, ok, err)
+	}
+	ctx.Arguments = framework.Arguments{"feature": "allowlisted"}
+	if _, err := host.cmdAllow(context.Background(), ctx); err != nil {
+		t.Fatal(err)
+	}
+	policy, _, _ = host.host.GetChannelPolicy(context.Background(), "allowlisted", room)
+	if !policy.Allowed || policy.Chat != "deny" {
+		t.Fatalf("explicit allow lost fields: %+v", policy)
 	}
 }
