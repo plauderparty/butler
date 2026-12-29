@@ -308,39 +308,6 @@ func (b *Bot) applyStickyCallMemberEvent(evt *event.Event) bool {
 	return changed
 }
 
-// ActiveCallMembers returns unexpired, valid MatrixRTC call presence for a
-// room, aggregated per user across devices. A membership only counts while
-// its m.rtc.slot is open with a matching application, the sender is joined and
-// the room/slot encryption rules are satisfied. Presence is best-effort and
-// expires independently of new events.
-func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
-	b.roomsMu.RLock()
-	defer b.roomsMu.RUnlock()
-	info := b.rooms[roomID]
-	if info == nil {
-		return nil
-	}
-	members := b.members[roomID]
-	out := make(map[id.UserID]CallMember)
-	for _, member := range info.CallMembers {
-		if !member.Active || member.UserID == "" || !member.ExpiresAt.After(now) ||
-			member.ApplicationType != callApplicationType {
-			continue
-		}
-		slot, ok := info.CallSlots[member.SlotID]
-		if !ok || slot.ApplicationType != callApplicationType || !slotAllowsRTCApplication(info.Encrypted, slot, member) {
-			continue
-		}
-		if membership, ok := members[member.UserID]; !ok || membership.Membership != event.MembershipJoin {
-			continue
-		}
-		if current, ok := out[member.UserID]; !ok || member.ExpiresAt.After(current.ExpiresAt) {
-			out[member.UserID] = member
-		}
-	}
-	return out
-}
-
 // UpdateRoomMeta applies an internal bookkeeping change and persists it.
 func (b *Bot) UpdateRoomMeta(roomID id.RoomID, fn func(*RoomInfo)) {
 	snap := b.mutateRoom(roomID, fn)

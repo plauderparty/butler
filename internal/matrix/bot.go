@@ -454,6 +454,7 @@ func (b *Bot) Stop() {
 }
 
 func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
+	cli.SetAppServiceDeviceID = b.cfg.Matrix.E2EE
 	who, err := cli.Whoami(ctx)
 	if err != nil {
 		return fmt.Errorf("whoami failed: %w", err)
@@ -467,16 +468,14 @@ func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
 		}
 		expected := id.DeviceID(b.cfg.Matrix.DeviceID)
 		if who.DeviceID != expected {
-			return fmt.Errorf("appservice device login returned device %q instead of configured MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, expected)
+			return fmt.Errorf("homeserver returned device %q instead of configured MATRIX_DEVICE_ID %q; using the wrong device corrupts E2EE", who.DeviceID, expected)
 		}
 		cli.DeviceID = who.DeviceID
 	}
 	return nil
 }
 
-func (b *Bot) recoverAuth() error {
-	return errors.New("appservice as_token was rejected; update the registration and restart")
-}
+var errAppserviceTokenRejected = errors.New("appservice as_token was rejected; update the registration and restart")
 
 func isAuthError(err error) bool {
 	return errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken)
@@ -508,14 +507,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 		if err != nil {
 			failures++
 			if isAuthError(err) {
-				b.log.Warn().Err(err).Msg("appservice authentication rejected; re-authenticating device")
-				if rerr := b.recoverAuth(); rerr != nil {
-					return fmt.Errorf("sync authentication: %w", rerr)
-				}
-				b.syncErr.Store("")
-				failures = 0
-				backoff = time.Second
-				continue
+				return fmt.Errorf("sync authentication: %w", errAppserviceTokenRejected)
 			}
 			wait, fatal := b.failedSyncWait(cli, resp, err)
 			if fatal != nil {

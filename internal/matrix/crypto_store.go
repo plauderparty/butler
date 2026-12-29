@@ -63,9 +63,6 @@ func (b *Bot) prepareCryptoDevice(
 	}
 
 	if storedID == configured && account != nil && account.Shared {
-		if err := b.activateCryptoDevice(ctx, cli, configured); err != nil {
-			return false, err
-		}
 		return false, nil
 	}
 
@@ -78,28 +75,9 @@ func (b *Bot) prepareCryptoDevice(
 	return true, nil
 }
 
-// activateCryptoDevice selects the configured device using MSC4326 device
-// masquerading. The appservice token remains the only credential source.
-func (b *Bot) activateCryptoDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID) error {
-	cli.DeviceID = deviceID
-	cli.SetAppServiceDeviceID = true
-	resp, err := cli.Whoami(ctx)
-	if err != nil {
-		return fmt.Errorf("MSC4326 device masquerading failed: %w", err)
-	}
-	if resp == nil {
-		return errors.New("MSC4326 device masquerading returned an empty whoami response")
-	}
-	if resp.UserID != b.service.BotUserID() || resp.DeviceID != deviceID {
-		return fmt.Errorf("MSC4326 device masquerading returned user %q device %q, want %q/%q",
-			resp.UserID, resp.DeviceID, b.service.BotUserID(), deviceID)
-	}
-	return nil
-}
-
 // resetCryptoDevice replaces the configured E2EE device using MSC4190 device
-// management. A failed delete or create is returned directly: there is no
-// secondary login credential path to hide a homeserver incompatibility.
+// management. The following whoami check in authenticate verifies that MSC4326
+// device masquerading accepts the configured device ID.
 func (b *Bot) resetCryptoDevice(
 	ctx context.Context,
 	cli *mautrix.Client,
@@ -112,9 +90,6 @@ func (b *Bot) resetCryptoDevice(
 	}
 	if err := cli.CreateDeviceMSC4190(ctx, deviceID, b.cfg.Matrix.DeviceName); err != nil {
 		return fmt.Errorf("create replacement E2EE device %q with MSC4190: %w", deviceID, err)
-	}
-	if err := b.activateCryptoDevice(ctx, cli, deviceID); err != nil {
-		return fmt.Errorf("activate replacement E2EE device %q: %w", deviceID, err)
 	}
 	return nil
 }

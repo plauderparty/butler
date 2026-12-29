@@ -215,6 +215,39 @@ func stickyMembershipWindow(evt *event.Event, now time.Time) (time.Time, int64, 
 	return time.UnixMilli(expiresMS), order, true
 }
 
+// ActiveCallMembers returns unexpired, valid MatrixRTC call presence for a
+// room, aggregated per user across devices. A membership only counts while
+// its m.rtc.slot is open with a matching application, the sender is joined and
+// the room/slot encryption rules are satisfied. Presence is best-effort and
+// expires independently of new events.
+func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	info := b.rooms[roomID]
+	if info == nil {
+		return nil
+	}
+	members := b.members[roomID]
+	out := make(map[id.UserID]CallMember)
+	for _, member := range info.CallMembers {
+		if !member.Active || member.UserID == "" || !member.ExpiresAt.After(now) ||
+			member.ApplicationType != callApplicationType {
+			continue
+		}
+		slot, ok := info.CallSlots[member.SlotID]
+		if !ok || !slotAllowsRTCApplication(info.Encrypted, slot, member) {
+			continue
+		}
+		if membership, ok := members[member.UserID]; !ok || membership.Membership != event.MembershipJoin {
+			continue
+		}
+		if current, ok := out[member.UserID]; !ok || member.ExpiresAt.After(current.ExpiresAt) {
+			out[member.UserID] = member
+		}
+	}
+	return out
+}
+
 // slotAllowsRTCApplication reports whether an open slot is compatible with
 // the room's current encryption state for the given membership event.
 func slotAllowsRTCApplication(encryptedRoom bool, slot CallSlot, member CallMember) bool {
