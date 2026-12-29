@@ -179,6 +179,7 @@ func (s *Server) Register(e *core.ServeEvent) {
 	}
 
 	e.Router.GET("/assets/{path...}", s.handleAsset)
+	e.Router.GET("/avatars/{token}/{file}", s.handleAvatar)
 	e.Router.GET("/robots.txt", s.handleRobots)
 }
 
@@ -319,6 +320,31 @@ func (s *Server) handleAsset(re *core.RequestEvent) error {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("ETag", meta.etag)
 	return re.FileFS(s.assetsFS, name)
+}
+
+func (s *Server) handleAvatar(re *core.RequestEvent) error {
+	token := re.Request.PathValue("token")
+	file := re.Request.PathValue("file")
+	if !strings.HasSuffix(file, ".png") {
+		return re.NoContent(http.StatusNotFound)
+	}
+	digest := strings.TrimSuffix(file, ".png")
+	avatar, err := s.site.OpenAvatar(token, digest)
+	if err != nil {
+		return re.NoContent(http.StatusNotFound)
+	}
+	defer avatar.Close()
+	etag := `"` + digest + `"`
+	header := re.Response.Header()
+	header.Set("Content-Type", "image/png")
+	header.Set("Cache-Control", "public, max-age=31536000, immutable")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("ETag", etag)
+	if re.Request.Header.Get("If-None-Match") == etag {
+		return re.NoContent(http.StatusNotModified)
+	}
+	http.ServeContent(re.Response, re.Request, digest+".png", time.Time{}, avatar)
+	return nil
 }
 
 func (s *Server) handleRobots(re *core.RequestEvent) error {

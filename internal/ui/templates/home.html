@@ -28,7 +28,14 @@
           <tr class="border-b border-border/70 last:border-b-0 hover:bg-surface/60">
             <td class="px-5 py-4">
               <a class="group inline-flex items-center gap-3" href="{{ URL (printf "/c/%s" .Slug) }}">
-                <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-sm font-bold text-primary">{{ .Initial }}</span>
+                {{ if .AvatarURL }}
+                  <span class="entry-avatar size-9" aria-hidden="true">
+                    <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
+                    <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
+                  </span>
+                {{ else }}
+                  <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-sm font-bold text-primary">{{ .Initial }}</span>
+                {{ end }}
                 <span class="font-semibold text-foreground group-hover:text-primary">{{ .Name }}</span>
               </a>
             </td>

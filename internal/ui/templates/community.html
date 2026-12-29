@@ -9,9 +9,17 @@
       <span class="text-foreground">{{ .Space.Name }}</span>
     </nav>
     <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div class="min-w-0">
-        <h1 class="text-fluid-page font-bold text-foreground">{{ .Space.Name }}</h1>
-        <p class="mt-1 max-w-3xl text-sm text-body">{{ if .Space.Topic }}{{ .Space.Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</p>
+      <div class="flex min-w-0 items-start gap-3 sm:gap-4">
+        {{ if .Space.AvatarURL }}
+          <span class="entry-avatar mt-0.5 size-12 sm:size-14" aria-hidden="true">
+            <img class="entry-avatar-image" src="{{ .Space.AvatarURL }}" alt="" width="128" height="128" decoding="async">
+            <span class="entry-avatar-badge entry-avatar-badge-lg"><i class="{{ .Space.IconClass }}"></i></span>
+          </span>
+        {{ end }}
+        <div class="min-w-0">
+          <h1 class="text-fluid-page font-bold text-foreground">{{ .Space.Name }}</h1>
+          <p class="mt-1 max-w-3xl text-sm text-body">{{ if .Space.Topic }}{{ .Space.Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</p>
+        </div>
       </div>
       <div class="flex shrink-0 flex-wrap gap-2 text-xs text-muted">
         <span class="rounded-full border border-border bg-white px-2.5 py-1">{{ P "community.channelCount" .Space.ChannelCount }}</span>
@@ -38,7 +46,14 @@
         <details class="community-space" open id="space-{{ .Anchor }}">
           <summary>
             <i class="fa-solid fa-chevron-right community-chevron" aria-hidden="true"></i>
-            <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-light text-[11px] text-primary"><i class="fa-solid fa-people-group" aria-hidden="true"></i></span>
+            {{ if .AvatarURL }}
+              <span class="entry-avatar size-7" aria-hidden="true">
+                <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
+                <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
+              </span>
+            {{ else }}
+              <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-light text-[11px] text-primary"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+            {{ end }}
             <span class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{{ .Name }}</span>
             <span class="shrink-0 text-xs text-muted">{{ P "community.channelCount" .ChannelCount }}</span>
           </summary>
@@ -48,7 +63,14 @@
         <div class="community-channel" id="channel-{{ .Anchor }}">
           <div class="channel-row">
             <span class="flex min-w-0 items-center gap-2">
-              <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface text-xs text-muted"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+              {{ if .AvatarURL }}
+                <span class="entry-avatar size-7" aria-hidden="true">
+                  <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
+                  <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
+                </span>
+              {{ else }}
+                <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface text-xs text-muted"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+              {{ end }}
               <span class="min-w-0 truncate text-sm font-medium text-foreground">{{ .Name }}</span>
               {{ if .Participants }}<span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary-light px-2 py-0.5 text-[11px] font-medium text-primary"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" (len .Participants) }}</span>{{ end }}
               <span class="hidden shrink-0 text-xs text-muted sm:inline">{{ P "community.memberCount" .MemberCount }}</span>
