@@ -1,6 +1,6 @@
 # Butler — contributor guide
 
-Matrix bot on PocketBase. Behavior is defined by code and tests; docs are an overview only. See [README.md](README.md) and [docs/architecture.md](docs/architecture.md).
+Matrix bot on PocketBase. Behavior is defined by code and tests; docs are an overview only. See [README.md](README.md), [docs/reference.md](docs/reference.md) and [docs/architecture.md](docs/architecture.md).
 
 ## Invariants
 
