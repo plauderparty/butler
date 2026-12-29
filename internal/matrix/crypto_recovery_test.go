@@ -549,3 +549,37 @@ func TestDecryptErrorIgnoresEventsFromBeforeCryptoReset(t *testing.T) {
 		t.Fatalf("current undecryptable event was not warned: %s", newLogs.String())
 	}
 }
+
+func TestLegacyFixedDeviceIsRemovedWithoutTouchingActiveDevice(t *testing.T) {
+	hs := newFakeCryptoHomeserver(t)
+	cfg := newAppserviceTestConfig(t, hs.server.URL, true)
+	bot, _ := newMatrixAppserviceBot(t, cfg)
+	hs.setAppserviceToken(bot.Appservice().Registration().AppToken)
+	ctx := context.Background()
+	if err := bot.Appservice().Start(ctx); err != nil {
+		t.Fatalf("start appservice: %v", err)
+	}
+	defer bot.Appservice().Stop()
+	cli := newDirectCryptoClient(bot)
+	if err := bot.initCrypto(ctx, cli); err != nil {
+		t.Fatalf("init crypto: %v", err)
+	}
+	active := persistedCryptoDeviceID(t, bot.app)
+	legacy := legacyCryptoDeviceID
+	hs.seedDeviceKeys(testBotUserID, legacy, mautrix.DeviceKeys{
+		UserID: testBotUserID, DeviceID: legacy,
+		Algorithms: []id.Algorithm{id.AlgorithmOlmV1, id.AlgorithmMegolmV1},
+		Keys: mautrix.KeyMap{
+			id.NewDeviceKeyID(id.KeyAlgorithmEd25519, legacy):    "legacy-ed25519",
+			id.NewDeviceKeyID(id.KeyAlgorithmCurve25519, legacy): "legacy-curve25519",
+		},
+	})
+	bot.legacyCryptoGone.Store(false)
+	bot.removeLegacyCryptoDevice(ctx, cli, active)
+	if _, ok := hs.deviceKeys(testBotUserID, legacy); ok {
+		t.Fatal("legacy fixed E2EE device survived cleanup")
+	}
+	if _, ok := hs.deviceKeys(testBotUserID, active); !ok {
+		t.Fatal("active random E2EE device was removed")
+	}
+}
