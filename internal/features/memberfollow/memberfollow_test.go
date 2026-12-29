@@ -185,6 +185,27 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	}
 }
 
+func TestDeclaredSubSpaceWithoutReverseParentIsIncluded(t *testing.T) {
+	fx := newFixture(t, true)
+	sub := id.RoomID("!sub:test")
+	room := id.RoomID("!subroom:test")
+	private := id.RoomID("!private:test")
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, room, "Sub room", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, private, "Unverified private", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, sub, false)
+	testsupport.Child(t, fx.fx.Bot, sub, room, true)
+	testsupport.Child(t, fx.fx.Bot, fx.root, private, false)
+
+	cache := fx.f.spaceCache(context.Background(), fx.root)
+	if !cache.targets[sub] || !cache.targets[room] {
+		t.Fatalf("declared sub-Space subtree missing from targets: %+v", cache.targets)
+	}
+	if cache.targets[private] {
+		t.Fatal("unverified private channel was included in targets")
+	}
+}
+
 func TestMemberFollowJoinCommandForceJoinsSpecifiedUser(t *testing.T) {
 	fx := newFixture(t, true)
 	ctx := &feature.CommandContext{

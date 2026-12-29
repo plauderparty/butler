@@ -129,6 +129,18 @@ func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.R
 	return child
 }
 
+// JoinableRule reports whether a room can be joined without an invite.
+func JoinableRule(rule event.JoinRule) bool {
+	return rule == event.JoinRulePublic || rule == event.JoinRuleRestricted
+}
+
+// RequiresReciprocal reports whether a declared child needs a reverse
+// m.space.parent link. Sub-Spaces and public/restricted channels are declared
+// by the followed parent; private channels need the stronger verification.
+func RequiresReciprocal(info matrix.RoomInfo) bool {
+	return !info.IsSpace() && !JoinableRule(info.JoinRule)
+}
+
 // reciprocal checks mutual parent/child declarations. Routing metadata such
 // as via is optional on m.space.parent and is handled separately when joining.
 func reciprocal(childID id.RoomID, child matrix.RoomInfo, parentID id.RoomID, parent matrix.RoomInfo) bool {
@@ -305,7 +317,7 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 				node.Kind = KindSpace
 			}
 			out = append(out, node)
-			if node.Kind == KindSpace && child.Known && node.Joined && node.Verified {
+			if node.Kind == KindSpace && child.Known && node.Joined {
 				queue = append(queue, queueItem{id: childID, depth: cur.depth + 1, info: child.Info})
 			}
 		}

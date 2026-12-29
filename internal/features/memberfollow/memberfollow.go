@@ -311,7 +311,10 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 	c := &spaceCache{targets: make(map[id.RoomID]bool)}
 	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
 	for _, node := range nodes {
-		if !node.Verified || !node.Joined {
+		if !node.Joined {
+			continue
+		}
+		if !node.Verified && spaces.RequiresReciprocal(node.Info) {
 			continue
 		}
 		if f.host.Spaces().IsHomeserverAdminRoom(node.RoomID) {

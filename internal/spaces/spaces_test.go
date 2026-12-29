@@ -97,6 +97,29 @@ func TestChildViaIgnoresEmptyServersAndFallsBack(t *testing.T) {
 	}
 }
 
+func TestTreeTraversesDeclaredSubSpaceWithoutReverseParent(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	owner := id.UserID("@owner:test")
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!sub:test")
+	channel := id.RoomID("!channel:test")
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, channel, "Channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Child(t, fx.Bot, root, sub, false)
+	testsupport.Child(t, fx.Bot, sub, channel, true)
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	nodes := svc.Tree(t.Context(), spaces.Target{Kind: spaces.KindSpace, ID: root})
+	found := map[id.RoomID]bool{}
+	for _, node := range nodes {
+		found[node.RoomID] = true
+	}
+	if !found[sub] || !found[channel] {
+		t.Fatalf("declared sub-Space subtree missing: %+v", nodes)
+	}
+}
+
 func TestHomeserverAdminRoomIsRecognisedByAlias(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	owner := id.UserID("@owner:test")
