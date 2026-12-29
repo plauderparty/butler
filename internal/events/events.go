@@ -25,12 +25,19 @@ const (
 	KindSpaceChild   Kind = "space.child"
 	KindRoomUpgrade  Kind = "room.upgrade"
 	KindRoomMetadata Kind = "room.metadata"
+	KindCallMember   Kind = "room.call_member"
 )
 
 // RoomChangeKinds returns the event kinds that can change room, member or
 // Space structure and therefore require feature/directory reconciliation.
 func RoomChangeKinds() []Kind {
 	return []Kind{KindState, KindMember, KindSpaceChild, KindRoomUpgrade, KindRoomMetadata}
+}
+
+// PresentationKinds returns the event kinds that can alter cached public
+// directory content, including transient call presence.
+func PresentationKinds() []Kind {
+	return append(RoomChangeKinds(), KindCallMember)
 }
 
 type Event struct {

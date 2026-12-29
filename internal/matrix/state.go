@@ -4,7 +4,6 @@ package matrix
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -26,8 +25,6 @@ type MemberUpdate struct {
 	DisplayName string
 	PowerLevel  int
 }
-
-var stateCallMember = event.Type{Type: "m.call.member", Class: event.StateEventType}
 
 // applyStateGuarded folds one state event into the in-memory cache and mirrors
 // durable parts into PocketBase. Quarantined rooms are mirrored so state is
@@ -60,6 +57,9 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 	var tombstoneTarget id.RoomID
 	if at := time.UnixMilli(evt.Timestamp); at.After(info.LastEventAt) {
 		info.LastEventAt = at
+	}
+	if isCallMemberStateEventType(evt.Type.Type) {
+		return applyCallMemberStateEvent(info, evt, stateKey, time.Now()), ""
 	}
 	switch evt.Type {
 	case event.StateCreate:
@@ -143,17 +143,6 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 			}
 		}
 		dirty = true
-	case stateCallMember:
-		if info.CallMembers == nil {
-			info.CallMembers = make(map[id.UserID]CallMember)
-		}
-		userID := id.UserID(stateKey)
-		if member, ok := parseCallMember(evt.Content.Raw); ok {
-			info.CallMembers[userID] = member
-		} else {
-			delete(info.CallMembers, userID)
-		}
-		dirty = true
 	case event.StateMember:
 		content := evt.Content.AsMember()
 		userID := id.UserID(stateKey)
@@ -219,6 +208,7 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			OwnerKicked:   info.OwnerKicked,
 			BlockedReason: info.BlockedReason,
 			LastEventAt:   info.LastEventAt,
+			CallMembers:   retainStickyCallMembers(info.CallMembers, time.Now()),
 		}
 		if next.IsDirect || info.Kind() == pb.RoomTypeDM {
 			next.Type = pb.RoomTypeDM
@@ -295,48 +285,6 @@ func advertisedAliases(alias id.RoomAlias, alternates []id.RoomAlias) []id.RoomA
 	return out
 }
 
-func parseCallMember(raw map[string]any) (CallMember, bool) {
-	var best CallMember
-	if raw == nil {
-		return best, false
-	}
-	now := time.Now()
-	list, _ := raw["memberships"].([]any)
-	found := false
-	for _, item := range list {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		expiresRaw, ok := entry["expires_ts"].(float64)
-		if !ok {
-			if n, ok := entry["expires_ts"].(json.Number); ok {
-				if v, err := n.Int64(); err == nil {
-					expiresRaw = float64(v)
-				}
-			}
-		}
-		if expiresRaw <= 0 {
-			continue
-		}
-		expires := time.UnixMilli(int64(expiresRaw))
-		if expires.Before(now) {
-			continue
-		}
-		if !found || expires.After(best.ExpiresAt) {
-			best.ExpiresAt = expires
-			if v, ok := entry["device_id"].(string); ok {
-				best.DeviceID = v
-			}
-			if v, ok := entry["call_id"].(string); ok {
-				best.CallID = v
-			}
-			found = true
-		}
-	}
-	return best, found
-}
-
 func (b *Bot) mutateRoom(roomID id.RoomID, fn func(*RoomInfo)) RoomInfo {
 	b.roomsMu.Lock()
 	defer b.roomsMu.Unlock()
@@ -367,7 +315,7 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 		v.Via = append([]string(nil), v.Via...)
 		out.SpaceParents[k] = v
 	}
-	out.CallMembers = make(map[id.UserID]CallMember, len(info.CallMembers))
+	out.CallMembers = make(map[string]CallMember, len(info.CallMembers))
 	for k, v := range info.CallMembers {
 		out.CallMembers[k] = v
 	}
@@ -614,7 +562,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			LastEventAt:   pb.TimeOf(rec, pb.FieldLastEventAt),
 			SpaceChildren: make(map[id.RoomID]SpaceChild),
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
-			CallMembers:   make(map[id.UserID]CallMember),
+			CallMembers:   make(map[string]CallMember),
 		}
 		recordutil.DecodeJSON(rec, pb.FieldAliases, &info.Aliases)
 		recordutil.DecodeJSON(rec, pb.FieldJoinRules, &info.JoinRules)
@@ -630,8 +578,9 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			info.SpaceParents = make(map[id.RoomID]SpaceParent)
 		}
 		if info.CallMembers == nil {
-			info.CallMembers = make(map[id.UserID]CallMember)
+			info.CallMembers = make(map[string]CallMember)
 		}
+		pruneCallMembers(info.CallMembers, time.Now())
 		if b.members[roomID] == nil {
 			b.members[roomID] = make(map[id.UserID]MemberState)
 		}

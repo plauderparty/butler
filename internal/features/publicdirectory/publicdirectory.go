@@ -67,7 +67,7 @@ func (f *Feature) Register(host *feature.Host) error {
 	}
 	host.Subscribe(events.Subscription{
 		Name:    Key,
-		Kinds:   events.RoomChangeKinds(),
+		Kinds:   events.PresentationKinds(),
 		Handler: func(context.Context, events.Event) error { f.site.Trigger(); return nil },
 	})
 	host.Bot().OnReady(func(context.Context) error { f.site.Trigger(); return nil })

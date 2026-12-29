@@ -33,13 +33,22 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	quarantined := b.IsQuarantined(evt.RoomID)
-	if evt.Type.Class == event.StateEventType {
+	stickyMembership := evt.StateKey == nil && isRTCMemberEventType(evt.Type.Type)
+	if evt.StateKey != nil {
 		b.applyStateGuarded(evt)
 		if !quarantined {
 			b.publishStateEvent(ctx, evt)
 		}
+	} else if stickyMembership {
+		changed := b.applyStickyCallMemberEvent(evt)
+		if !quarantined && changed {
+			b.publishEvent(ctx, events.KindCallMember, evt)
+		}
 	}
 	if quarantined {
+		return
+	}
+	if stickyMembership {
 		return
 	}
 	if evt.Type == event.StateMember && evt.StateKey != nil &&
@@ -206,16 +215,22 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 }
 
 func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
-	kind := events.KindState
-	switch evt.Type {
-	case event.StateMember:
-		kind = events.KindMember
-	case event.StateSpaceChild:
-		kind = events.KindSpaceChild
-	case event.StateTombstone:
-		kind = events.KindRoomUpgrade
+	b.publishEvent(ctx, stateEventKind(evt), evt)
+}
+
+func stateEventKind(evt *event.Event) events.Kind {
+	switch {
+	case isCallMemberStateEventType(evt.Type.Type):
+		return events.KindCallMember
+	case evt.Type == event.StateMember:
+		return events.KindMember
+	case evt.Type == event.StateSpaceChild:
+		return events.KindSpaceChild
+	case evt.Type == event.StateTombstone:
+		return events.KindRoomUpgrade
+	default:
+		return events.KindState
 	}
-	b.publishEvent(ctx, kind, evt)
 }
 
 func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Event) {
@@ -281,8 +296,20 @@ func (b *Bot) JoinedMembers(roomID id.RoomID) []id.UserID {
 	return out
 }
 
-// ActiveCallMembers returns a copy of the unexpired m.call.member presence
-// for a room. Presence is best-effort and expires independently of new events.
+func (b *Bot) applyStickyCallMemberEvent(evt *event.Event) bool {
+	var changed bool
+	snap := b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
+		changed = applyStickyCallMember(info, evt, time.Now())
+	})
+	if changed {
+		b.persistRoom(snap)
+	}
+	return changed
+}
+
+// ActiveCallMembers returns the unexpired active MatrixRTC presence for a
+// room, aggregated per user across devices and membership mechanisms.
+// Presence is best-effort and expires independently of new events.
 func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
 	b.roomsMu.RLock()
 	defer b.roomsMu.RUnlock()
@@ -291,9 +318,12 @@ func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]C
 		return nil
 	}
 	out := make(map[id.UserID]CallMember)
-	for userID, member := range info.CallMembers {
-		if member.ExpiresAt.After(now) {
-			out[userID] = member
+	for _, member := range info.CallMembers {
+		if !member.Active || member.UserID == "" || !member.ExpiresAt.After(now) {
+			continue
+		}
+		if current, ok := out[member.UserID]; !ok || member.ExpiresAt.After(current.ExpiresAt) {
+			out[member.UserID] = member
 		}
 	}
 	return out

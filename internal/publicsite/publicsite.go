@@ -120,7 +120,7 @@ func (s *Service) Subscribe(bus *events.Bus) {
 	}
 	bus.Subscribe(events.Subscription{
 		Name:    "publicsite",
-		Kinds:   events.RoomChangeKinds(),
+		Kinds:   events.PresentationKinds(),
 		Handler: func(context.Context, events.Event) error { s.Trigger(); return nil },
 	})
 }

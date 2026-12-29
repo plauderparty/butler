@@ -66,7 +66,7 @@ func TestRefreshRoomMetadataReplacesStaleSnapshot(t *testing.T) {
 		SpaceParents: map[id.RoomID]SpaceParent{
 			goneParent: {Via: []string{"gone.test"}},
 		},
-		CallMembers: map[id.UserID]CallMember{},
+		CallMembers: map[string]CallMember{},
 	}
 	b.SetReadyForTest(true)
 
@@ -168,7 +168,7 @@ func TestRefreshRoomMetadataFailureKeepsCachedState(t *testing.T) {
 			child: {Via: []string{"old.test"}},
 		},
 		SpaceParents: map[id.RoomID]SpaceParent{},
-		CallMembers:  map[id.UserID]CallMember{},
+		CallMembers:  map[string]CallMember{},
 	}
 	b.SetReadyForTest(true)
 
