@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"maunium.net/go/mautrix/id"
-
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/spaces"
 )
@@ -48,19 +46,26 @@ func commandUsage(featureKey string, spec framework.CommandSpec) string {
 	return b.String()
 }
 
-func concreteUsage(featureKey string, spec framework.CommandSpec, args framework.Arguments, kind spaces.Kind, roomID id.RoomID) string {
+// confirmationPreview renders the human confirmation for a state-changing
+// assistant tool call. It names the target instead of exposing a Matrix room
+// ID and includes any explicit command arguments for review.
+func confirmationPreview(manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, targetLabel string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "!butler %s %s", featureKey, spec.Name)
+	if action := strings.TrimSpace(spec.Confirm); action != "" {
+		fmt.Fprintf(&b, "This will %s.", strings.ReplaceAll(action, "{target}", targetLabel))
+	} else {
+		fmt.Fprintf(&b, "This will change %s:\n%s — %s.", targetLabel, manifest.Name, spec.Summary)
+	}
+	var details []string
 	for _, p := range spec.Parameters {
-		if value := args.String(p.Name); value != "" {
-			b.WriteString(" " + value)
+		if value := strings.TrimSpace(args.String(p.Name)); value != "" {
+			details = append(details, p.Name+": "+value)
 		}
 	}
-	if kind == spaces.KindSpace {
-		b.WriteString(" --space " + string(roomID))
-	} else {
-		b.WriteString(" --room " + string(roomID))
+	if len(details) > 0 {
+		b.WriteString("\nDetails: " + strings.Join(details, ", "))
 	}
+	b.WriteString("\nReply yes to confirm or no to cancel.")
 	return b.String()
 }
 

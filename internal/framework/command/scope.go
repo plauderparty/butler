@@ -6,12 +6,12 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	"github.com/plauderparty/butler/internal/plaintext"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -69,26 +69,23 @@ func (r *Router) locationTargets(roomID id.RoomID) []targetChoice {
 }
 
 func targetChoiceFromInfo(info framework.RoomInfo) targetChoice {
-	label := promptLabel(info.DisplayName())
-	if label == "" {
-		label = string(info.RoomID)
-	}
-	return targetChoice{Kind: spaces.KindFor(info), ID: info.RoomID, Label: label}
+	return targetChoice{Kind: spaces.KindFor(info), ID: info.RoomID, Label: framework.RoomLabel(info)}
 }
 
-func promptLabel(value string) string {
-	value = plaintext.Collapse(value)
-	const maxLabelRunes = 80
-	if len([]rune(value)) > maxLabelRunes {
-		value = plaintext.Truncate(value, maxLabelRunes) + "…"
-	}
-	return value
-}
-
+// sortTargetChoices orders Spaces before rooms and sorts each section by
+// human-facing name. The room ID is only a deterministic tie-breaker and is
+// never rendered in prompts.
 func sortTargetChoices(items []targetChoice) {
-	sort.Slice(items, func(i, j int) bool {
+	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].Kind != items[j].Kind {
 			return items[i].Kind == spaces.KindSpace
+		}
+		ai, aj := strings.ToLower(items[i].Label), strings.ToLower(items[j].Label)
+		if ai != aj {
+			return ai < aj
+		}
+		if items[i].Label != items[j].Label {
+			return items[i].Label < items[j].Label
 		}
 		return items[i].ID < items[j].ID
 	})

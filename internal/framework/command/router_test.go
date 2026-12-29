@@ -102,7 +102,8 @@ func (p *probeFeature) Register(h *feature.Host) error {
 		return err
 	}
 	if err := h.Command(feature.CommandSpec{
-		Name: "spacechange", Summary: "change one Space", Effect: feature.EffectChange,
+		Name: "spacechange", Summary: "change one Space", Confirm: "change {target}",
+		Effect:  feature.EffectChange,
 		Model:   &feature.ModelHint{Name: "probe_spacechange", Description: "change probe space"},
 		Targets: []feature.Kind{feature.KindSpace},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -284,8 +285,11 @@ func TestDirectChatPromptsForTarget(t *testing.T) {
 		t.Fatal("command without target must not execute in DM")
 	}
 	prompt := h.lastReply(t, dm)
-	if !contains(prompt, "Which Space or room") || !contains(prompt, string(root)) {
+	if !contains(prompt, "Which Space or room") || !contains(prompt, "Spaces:\n1. Space") || !contains(prompt, "Rooms:\n2. Channel") {
 		t.Fatalf("prompt = %q", prompt)
+	}
+	if contains(prompt, string(root)) || contains(prompt, string(channel)) {
+		t.Fatalf("prompt exposed a room ID: %q", prompt)
 	}
 	h.message(t, dm, owner, "1")
 	if len(h.probe.calls) != 1 {
@@ -298,6 +302,126 @@ func TestDirectChatPromptsForTarget(t *testing.T) {
 	h.message(t, dm, owner, "!butler probe show --room "+string(channel))
 	if len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != channel {
 		t.Fatalf("explicit DM target failed: %+v", h.probe.calls)
+	}
+}
+
+func TestTargetPromptGroupsSortsAndOmitsEmptySections(t *testing.T) {
+	t.Run("both sections", func(t *testing.T) {
+		h := newHarness(t)
+		owner := id.UserID("@owner:test")
+		dm := id.RoomID("!dm:test")
+		addDM(t, h, dm, owner)
+		rooms := []struct {
+			id, name, kind string
+		}{
+			{id: "!zeta-space:test", name: "Zeta Space", kind: "space"},
+			{id: "!alpha-space:test", name: "Alpha Space", kind: "space"},
+			{id: "!beta-room:test", name: "Beta Room", kind: "room"},
+			{id: "!gamma-room:test", name: "gamma room", kind: "room"},
+		}
+		for _, room := range rooms {
+			testsupport.Room(t, h.fx.Bot, id.RoomID(room.id), room.name, room.kind, event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+		}
+		h.message(t, dm, owner, "!butler probe show")
+		prompt := h.lastReply(t, dm)
+		want := "Spaces:\n1. Alpha Space\n2. Zeta Space\n\nRooms:\n3. Beta Room\n4. gamma room"
+		if !contains(prompt, want) {
+			t.Fatalf("prompt = %q, want section %q", prompt, want)
+		}
+		for _, room := range rooms {
+			if contains(prompt, room.id) {
+				t.Fatalf("prompt exposed room ID %q: %q", room.id, prompt)
+			}
+		}
+	})
+
+	t.Run("only rooms omits spaces", func(t *testing.T) {
+		h := newHarness(t)
+		owner := id.UserID("@owner:test")
+		dm := id.RoomID("!dm:test")
+		addDM(t, h, dm, owner)
+		testsupport.Room(t, h.fx.Bot, "!only-room:test", "Only Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+		h.message(t, dm, owner, "!butler probe show")
+		prompt := h.lastReply(t, dm)
+		if !contains(prompt, "Rooms:\n1. Only Room") || contains(prompt, "Spaces:") {
+			t.Fatalf("prompt = %q", prompt)
+		}
+	})
+
+	t.Run("only spaces omits rooms", func(t *testing.T) {
+		h := newHarness(t)
+		owner := id.UserID("@owner:test")
+		dm := id.RoomID("!dm:test")
+		addDM(t, h, dm, owner)
+		testsupport.Room(t, h.fx.Bot, "!only-space:test", "Only Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+		h.message(t, dm, owner, "!butler probe show")
+		prompt := h.lastReply(t, dm)
+		if !contains(prompt, "Spaces:\n1. Only Space") || contains(prompt, "Rooms:") {
+			t.Fatalf("prompt = %q", prompt)
+		}
+	})
+}
+
+func TestTargetReplyAcceptsTrailingPunctuationAndNames(t *testing.T) {
+	h := newHarness(t)
+	owner := id.UserID("@owner:test")
+	dm := id.RoomID("!dm:test")
+	addDM(t, h, dm, owner)
+	alpha := id.RoomID("!alpha-space:test")
+	gamma := id.RoomID("!gamma-room:test")
+	testsupport.Room(t, h.fx.Bot, alpha, "Alpha Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, h.fx.Bot, gamma, "gamma room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+
+	h.message(t, dm, owner, "!butler probe show")
+	h.message(t, dm, owner, "1.")
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != alpha {
+		t.Fatalf("numbered reply target = %+v, reply=%q", h.probe.calls, h.lastReply(t, dm))
+	}
+
+	h.message(t, dm, owner, "!butler probe show")
+	h.message(t, dm, owner, "GAMMA ROOM")
+	if len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != gamma {
+		t.Fatalf("named reply target = %+v, reply=%q", h.probe.calls, h.lastReply(t, dm))
+	}
+
+	// A response that is neither a listed number nor a readable target gets a
+	// human error and keeps the pending prompt open.
+	h.message(t, dm, owner, "!butler probe show")
+	h.message(t, dm, owner, "nonsense")
+	if len(h.probe.calls) != 2 {
+		t.Fatalf("invalid reply executed a target: %+v", h.probe.calls)
+	}
+	invalid := h.lastReply(t, dm)
+	if !contains(invalid, "couldn't find that Space or room") || contains(invalid, "expected a room/Space ID") {
+		t.Fatalf("invalid reply message = %q", invalid)
+	}
+	h.message(t, dm, owner, "2.")
+	if len(h.probe.calls) != 3 || h.probe.calls[2].Target.ID != gamma {
+		t.Fatalf("pending prompt did not remain usable: %+v reply=%q", h.probe.calls, h.lastReply(t, dm))
+	}
+}
+
+func TestAmbiguousTargetNameAsksForNumber(t *testing.T) {
+	h := newHarness(t)
+	owner := id.UserID("@owner:test")
+	dm := id.RoomID("!dm:test")
+	addDM(t, h, dm, owner)
+	first := id.RoomID("!same-a:test")
+	second := id.RoomID("!same-b:test")
+	testsupport.Room(t, h.fx.Bot, first, "Same Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, h.fx.Bot, second, "Same Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+
+	h.message(t, dm, owner, "!butler probe show")
+	h.message(t, dm, owner, "Same Room")
+	if len(h.probe.calls) != 0 {
+		t.Fatalf("ambiguous name executed a target: %+v", h.probe.calls)
+	}
+	if reply := h.lastReply(t, dm); !contains(reply, "More than one Space or room has that name") {
+		t.Fatalf("ambiguous reply = %q", reply)
+	}
+	h.message(t, dm, owner, "1")
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != first {
+		t.Fatalf("number did not resolve ambiguous name: %+v", h.probe.calls)
 	}
 }
 
@@ -549,8 +673,11 @@ func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	confirm := chatMsg(t, h, root, owner, "run it")
 	action := commands.ToolCall{Feature: "probe", Command: "run", Arguments: map[string]string{"who": "kalle"}}
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), confirm, action)
-	if !sent || !contains(preview, "Reply yes") || len(h.probe.defaultCalls) != 0 {
+	if !sent || !contains(preview, "Reply yes") || !contains(preview, "Details: who: kalle") || !contains(preview, "Space") || len(h.probe.defaultCalls) != 0 {
 		t.Fatalf("mutation ran before confirmation: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.defaultCalls))
+	}
+	if contains(preview, string(root)) {
+		t.Fatalf("confirmation exposed the target room ID: %q", preview)
 	}
 	// Another user's "yes" cannot confirm it.
 	other := id.UserID("@admin:test")
@@ -595,6 +722,36 @@ func TestToolCallTargetPromptInDMAndCancellation(t *testing.T) {
 		t.Fatalf("DM target action failed: %+v", h.probe.calls)
 	}
 	_ = root
+}
+
+func TestChatTargetFollowUpAcceptsTrailingPunctuationAndNames(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, channel, owner, _ := setupSpace(t, h)
+	dm := id.RoomID("!dm-owner:test")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+
+	msg := chatMsg(t, h, dm, owner, "show")
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"}); !sent {
+		t.Fatal("target prompt was not sent")
+	}
+	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "1.")) {
+		t.Fatal("punctuated number reply was not consumed")
+	}
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != root {
+		t.Fatalf("punctuated number target = %+v", h.probe.calls)
+	}
+
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"}); !sent {
+		t.Fatal("second target prompt was not sent")
+	}
+	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "Channel")) {
+		t.Fatal("name reply was not consumed")
+	}
+	if len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != channel {
+		t.Fatalf("named target = %+v", h.probe.calls)
+	}
 }
 
 func TestChatConfirmationRechecksRoleBeforeExecuting(t *testing.T) {

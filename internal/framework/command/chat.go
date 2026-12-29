@@ -4,7 +4,6 @@ package command
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -347,10 +346,12 @@ func (r *Router) originForMessage(msg ChatMessage) (origin, bool) {
 
 func capChoices(choices []targetChoice) []targetChoice {
 	const maxDisplayedTargets = 15
-	if len(choices) > maxDisplayedTargets {
-		return choices[:maxDisplayedTargets]
+	sorted := append([]targetChoice(nil), choices...)
+	sortTargetChoices(sorted)
+	if len(sorted) > maxDisplayedTargets {
+		return sorted[:maxDisplayedTargets]
 	}
-	return choices
+	return sorted
 }
 
 func (r *Router) promptChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, choices []targetChoice) (string, bool) {
@@ -385,7 +386,7 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 	}) {
 		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
-	preview := fmt.Sprintf("This changes state. Run: %s\nReply yes to confirm or no to cancel.", concreteUsage(manifest.Key, spec, args, target.Kind, target.ID))
+	preview := confirmationPreview(manifest, spec, args, r.targetLabel(target.Kind, target.ID))
 	return r.send(ctx, msg.Event, preview, surfaceAssistant.origin())
 }
 
@@ -527,7 +528,7 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 		if err != nil {
 			flow.expires = r.now().Add(pendingTTL)
 			r.setPending(key, flow)
-			return r.replyFollowUp(ctx, msg, "I could not resolve that target: "+err.Error()+". Please reply with a listed number, Space/room ID, #alias:server, or cancel.")
+			return r.replyFollowUp(ctx, msg, targetFollowUpError(err))
 		}
 		args, err := spec.ValidateArguments(flow.arguments)
 		if err != nil {

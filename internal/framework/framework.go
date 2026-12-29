@@ -161,8 +161,13 @@ type ChatTrigger struct {
 }
 
 type CommandSpec struct {
-	Name       string
-	Summary    string
+	Name    string
+	Summary string
+	// Confirm is an optional trusted, user-facing confirmation phrase for
+	// state changes. {target} is replaced with the selected Space/room name.
+	// The framework adds "This will " before the phrase and the yes/no
+	// instructions after it. When empty, a generic summary is used.
+	Confirm    string
 	Targets    []spaces.Kind // empty means both Space and room
 	Parameters []Parameter
 	Effect     Effect
@@ -325,6 +330,9 @@ func validateCommandSpec(spec CommandSpec) error {
 	}
 	if spec.Summary == "" {
 		return errors.New("command summary is required")
+	}
+	if len([]rune(spec.Confirm)) > 240 || strings.IndexFunc(spec.Confirm, unicode.IsControl) >= 0 {
+		return fmt.Errorf("command %s confirmation must be at most 240 printable characters", spec.Name)
 	}
 	switch spec.Effect {
 	case EffectReadOnly, EffectChange, EffectDestructive:

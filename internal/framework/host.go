@@ -62,6 +62,20 @@ func (h *Host) Actions() *ActionsAPI { return h.actions }
 func (h *Host) Members() *MembersAPI { return h.members }
 func (h *Host) Ready() bool          { return h.bot.Ready() }
 
+// Label returns the user-facing name for a room or Space of the given kind.
+// It never exposes the opaque Matrix room ID.
+func (h *Host) Label(kind Kind, roomID id.RoomID) string {
+	if info, ok := h.rooms.Info(roomID); ok {
+		return RoomLabel(info)
+	}
+	return KindLabel(kind)
+}
+
+// TargetLabel returns the user-facing label of a command target.
+func (h *Host) TargetLabel(target Target) string {
+	return h.Label(target.Kind, target.ID)
+}
+
 func (h *Host) DirectoryEnabled() bool { return h.bot.Settings().DirectoryEnabled }
 
 func (h *Host) OnReady(fn func(context.Context) error) {

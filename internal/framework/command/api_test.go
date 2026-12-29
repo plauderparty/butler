@@ -34,14 +34,16 @@ func addDM(t *testing.T, h *harness, dm id.RoomID, actor id.UserID) {
 	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
 }
 
-func promptChoiceFor(t *testing.T, prompt string, roomID id.RoomID) string {
+func promptChoiceFor(t *testing.T, h *harness, prompt string, roomID id.RoomID) string {
 	t.Helper()
+	info, ok := h.fx.Bot.RoomInfo(roomID)
+	if !ok {
+		t.Fatalf("target %s not known", roomID)
+	}
+	label := info.Name
 	for _, line := range strings.Split(prompt, "\n") {
-		if !strings.Contains(line, string(roomID)) {
-			continue
-		}
-		number, rest, ok := strings.Cut(line, ". ")
-		if !ok || rest == "" {
+		number, rest, cut := strings.Cut(line, ". ")
+		if !cut || rest != label {
 			continue
 		}
 		if _, err := strconv.Atoi(number); err != nil {
@@ -127,10 +129,13 @@ func TestSpaceOwnerScopeIsBoundToLocationButNotInDM(t *testing.T) {
 	dm := id.RoomID("!dm:test")
 	addDM(t, h, dm, owner)
 	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"})
-	if !sent || !contains(prompt, string(s1)) || !contains(prompt, string(s2)) {
+	if !sent || !contains(prompt, "Space One") || !contains(prompt, "Space Two") {
 		t.Fatalf("DM prompt did not list authorized Spaces: sent=%v prompt=%q", sent, prompt)
 	}
-	choice := promptChoiceFor(t, prompt, s2)
+	if contains(prompt, string(s1)) || contains(prompt, string(s2)) {
+		t.Fatalf("DM prompt exposed a room ID: %q", prompt)
+	}
+	choice := promptChoiceFor(t, h, prompt, s2)
 	reply := chatMsg(t, h, dm, owner, choice)
 	if !h.cmd.HandleChatFollowUp(context.Background(), reply) {
 		t.Fatal("DM target choice was not consumed")
@@ -154,8 +159,11 @@ func TestGroupTargetChoiceIsServerOwnedAndSurvivesNoMention(t *testing.T) {
 	testsupport.Child(t, h.fx.Bot, b, room, true)
 
 	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"})
-	if !sent || !contains(prompt, string(a)) || !contains(prompt, string(b)) {
+	if !sent || !contains(prompt, "1. A") || !contains(prompt, "2. B") {
 		t.Fatalf("multi-parent prompt missing: sent=%v prompt=%q", sent, prompt)
+	}
+	if contains(prompt, string(a)) || contains(prompt, string(b)) {
+		t.Fatalf("multi-parent prompt exposed a room ID: %q", prompt)
 	}
 	if len(h.probe.spaceCalls) != 0 {
 		t.Fatal("ambiguous target executed without a choice")
@@ -188,8 +196,11 @@ func TestGroupConfirmationConsumesPlainReplyAndRechecksEverything(t *testing.T) 
 	addSpace(t, h, spaceID, "Space", owner)
 	msg := chatMsg(t, h, spaceID, owner, "change")
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "spacechange"})
-	if !sent || !contains(preview, "Reply yes") || len(h.probe.spaceChanges) != 0 {
+	if !sent || !contains(preview, "This will change Space.") || !contains(preview, "Reply yes") || len(h.probe.spaceChanges) != 0 {
 		t.Fatalf("preview failed: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.spaceChanges))
+	}
+	if contains(preview, string(spaceID)) {
+		t.Fatalf("preview exposed the target room ID: %q", preview)
 	}
 	// Plain text without a mention is routed to the following flush, not the
 	// model, and an unexpected answer is consumed without executing.
@@ -270,10 +281,13 @@ func TestMixedTargetCommandPromptsInsteadOfSilentlyEscalating(t *testing.T) {
 		t.Fatalf("mixed command availability = %+v", view.Commands)
 	}
 	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "change"), command.ToolCall{Feature: "probe", Command: "localowner"})
-	if !sent || !contains(prompt, string(root)) || len(h.probe.calls) != 0 {
+	if !sent || !contains(prompt, "1. Space") || len(h.probe.calls) != 0 {
 		t.Fatalf("mixed command did not prompt: sent=%v prompt=%q calls=%d", sent, prompt, len(h.probe.calls))
 	}
-	choice := promptChoiceFor(t, prompt, root)
+	if contains(prompt, string(root)) {
+		t.Fatalf("mixed prompt exposed a room ID: %q", prompt)
+	}
+	choice := promptChoiceFor(t, h, prompt, root)
 	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, room, owner, choice)) {
 		t.Fatal("mixed command target choice was not consumed")
 	}

@@ -112,11 +112,11 @@ func (r *Router) authorizationError(o origin, manifest framework.Manifest, spec 
 	}
 	if o.IsDM {
 		if !r.targetAvailableInDM(target.Kind, target.ID) {
-			return access.Member, fmt.Sprintf("Target error: %s is not an available target.", target.ID)
+			return access.Member, fmt.Sprintf("Target error: %s is not an available target.", r.targetLabel(target.Kind, target.ID))
 		}
 	} else {
 		if !r.targetInSourceScope(o, target) {
-			return access.Member, fmt.Sprintf("Target error: %s is outside this conversation's scope. Use a direct chat to manage another Space.", target.ID)
+			return access.Member, fmt.Sprintf("Target error: %s is outside this conversation's scope. Use a direct chat to manage another Space.", r.targetLabel(target.Kind, target.ID))
 		}
 		if ok, reason := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
 			return access.Member, "Permission denied: " + reason + "."

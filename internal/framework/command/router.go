@@ -285,7 +285,7 @@ func (r *Router) resolvePendingReply(ctx context.Context, evt *event.Event, isDM
 		key := pendingKey{room: evt.RoomID, actor: evt.Sender}
 		pending.expires = r.now().Add(pendingTTL)
 		r.setPending(key, pending)
-		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a listed number, Space/room ID, #alias:server, or cancel.")
+		r.reply(ctx, evt, targetFollowUpError(err))
 		return
 	}
 	r.execute(ctx, evt, o, manifest, spec, target, pending.arguments, surfaceCommand)
