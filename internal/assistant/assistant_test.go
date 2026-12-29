@@ -19,11 +19,11 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
-	"github.com/plauderparty/butler/internal/commands"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	access "github.com/plauderparty/butler/internal/framework/access"
+	commands "github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -32,10 +32,15 @@ import (
 
 type testProbe struct {
 	calls []*feature.CommandContext
+	mode  feature.ChatMode
 }
 
 func (p *testProbe) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "Test commands", Role: access.Owner}
+	mode := p.mode
+	if mode == "" {
+		mode = feature.ChatShared
+	}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "Test commands", Role: access.Owner, Chat: feature.ChatPolicy{Mode: mode}}
 }
 
 func (p *testProbe) Register(h *feature.Host) error {
@@ -44,6 +49,14 @@ func (p *testProbe) Register(h *feature.Host) error {
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.calls = append(p.calls, c)
 			return feature.Response{Text: "shown"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "hidden", Summary: "Hidden internal command", Effect: feature.EffectReadOnly, HiddenFromChat: true,
+		Handler: func(_ context.Context, _ *feature.CommandContext) (feature.Response, error) {
+			return feature.Response{Text: "hidden"}, nil
 		},
 	}); err != nil {
 		return err
@@ -138,6 +151,11 @@ type assistantFixture struct {
 
 func newAssistantFixture(t *testing.T, responses ...string) *assistantFixture {
 	t.Helper()
+	return newAssistantFixtureMode(t, "", responses...)
+}
+
+func newAssistantFixtureMode(t *testing.T, mode feature.ChatMode, responses ...string) *assistantFixture {
+	t.Helper()
 	model := &fakeModel{ready: true, responses: append([]string(nil), responses...)}
 	server := httptest.NewServer(model)
 	t.Cleanup(server.Close)
@@ -149,7 +167,7 @@ func newAssistantFixture(t *testing.T, responses ...string) *assistantFixture {
 	bus.Start(context.Background(), 1)
 	t.Cleanup(bus.Stop)
 	reg := feature.NewRegistry()
-	probe := &testProbe{}
+	probe := &testProbe{mode: mode}
 	if err := reg.Add(probe); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +179,7 @@ func newAssistantFixture(t *testing.T, responses ...string) *assistantFixture {
 	cfg.Enabled = true
 	cfg.BaseURL = server.URL
 	cfg.Timeout = 5 * time.Second
-	svc, err := New(cfg, reg, router, log)
+	svc, err := New(cfg, router, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +299,7 @@ func TestLongMessageWarningOnlyWhenReadyAndRejectedMessageNotRemembered(t *testi
 	if f.model.calls() != 0 {
 		t.Fatal("long message reached the model")
 	}
-	if len(f.svc.history.Snapshot(f.room)) != 0 {
+	if len(f.svc.history.Snapshot("room:"+string(f.room))) != 0 {
 		t.Fatal("rejected long message entered follow-up context")
 	}
 
@@ -344,7 +362,7 @@ func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 
 func TestRoomHistoryIsBoundedByCountAndTTL(t *testing.T) {
 	now := time.Unix(1000, 0)
-	h := newRoomHistory()
+	h := newConversationHistory()
 	h.now = func() time.Time { return now }
 	h.Record("!r:test", "one", "reply one")
 	now = now.Add(time.Minute)
@@ -403,5 +421,47 @@ func TestStartWorkerConsumesOfferedMessages(t *testing.T) {
 	f.svc.Wait()
 	if got := f.lastReply(t, f.room); got != "from worker" {
 		t.Fatalf("reply = %q", got)
+	}
+}
+
+func TestOriginatorChatModeIsolatesRequesterHistory(t *testing.T) {
+	f := newAssistantFixtureMode(t, feature.ChatOriginator,
+		`{"action":"reply","text":"first reply"}`,
+		`{"action":"reply","text":"second reply"}`,
+	)
+	f.process(t, f.room, f.owner, "first")
+	if got := f.lastReply(t, f.room); got != "first reply" {
+		t.Fatalf("first reply = %q", got)
+	}
+	f.process(t, f.room, f.admin, "second")
+	requests := f.model.requestsSnapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	for _, msg := range requests[1] {
+		if strings.Contains(msg.Content, "first") || strings.Contains(msg.Content, "first reply") {
+			t.Fatalf("originator history leaked to another user: %+v", requests[1])
+		}
+	}
+	if len(f.svc.history.Snapshot("actor:"+string(f.room)+":"+string(f.owner))) != 1 {
+		t.Fatal("owner originator history was not recorded")
+	}
+}
+
+func TestHiddenCommandsNeverEnterPromptOrSchema(t *testing.T) {
+	f := newAssistantFixture(t, `{"action":"reply","text":"ok"}`)
+	f.process(t, f.room, f.owner, "hello")
+	requests := f.model.requestsSnapshot()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d", len(requests))
+	}
+	for _, msg := range requests[0] {
+		if strings.Contains(msg.Content, "probe.hidden") {
+			t.Fatalf("hidden command leaked into prompt: %+v", requests[0])
+		}
+	}
+	reply, sent := f.router.SubmitChatAction(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ChatAction{Feature: "probe", Command: "hidden"})
+	if !sent || !strings.Contains(reply, "not available") {
+		t.Fatalf("hidden command proposal was not rejected: sent=%t reply=%q", sent, reply)
 	}
 }

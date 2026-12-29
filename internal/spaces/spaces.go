@@ -13,7 +13,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
+	"github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/pb"
@@ -181,6 +181,20 @@ func (s *Service) VerifiedParents(roomID id.RoomID) []id.RoomID {
 	}
 	sort.Slice(parents, func(i, j int) bool { return parents[i] < parents[j] })
 	return parents
+}
+
+// LocalRole resolves the actor's role from the room's own Matrix power levels
+// only. It intentionally ignores parent Space authority and is used by
+// room-scoped features that operate on a single channel.
+func (s *Service) LocalRole(roomID id.RoomID, actor id.UserID) access.Role {
+	if actor == "" || roomID == "" {
+		return access.Member
+	}
+	info, ok := s.bot.RoomInfo(roomID)
+	if !ok || !s.joined(roomID, actor) {
+		return access.Member
+	}
+	return access.RoomRole(info, actor)
 }
 
 // Role resolves the fixed contextual role of actor for a target. A channel

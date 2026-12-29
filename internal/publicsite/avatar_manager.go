@@ -242,6 +242,7 @@ func (m *avatarManager) attach(snap *Snapshot, sourceOf func(id.RoomID) (string,
 		}
 	}
 	walk(snap.Communities)
+	walk(snap.Rooms)
 	return desired
 }
 

@@ -172,38 +172,57 @@ func upInitial(app core.App) error {
 		return err
 	}
 
-	jobs := core.NewBaseCollection(pb.CollectionMemberJobs)
+	policies := core.NewBaseCollection(pb.CollectionFeaturePolicies)
+	policies.Fields.Add(
+		text(pb.FieldFeature, true),
+		text(pb.FieldPolicyRoomID, true),
+		boolean(pb.FieldPolicyAllowed),
+		jsonField(pb.FieldPolicyCommands),
+		selectOne(pb.FieldPolicyChat, pb.PolicyChatInherit, pb.PolicyChatAllow, pb.PolicyChatDeny),
+		text(pb.FieldChangedBy, false),
+		date(pb.FieldChangedAt),
+	)
+	policies.AddIndex("idx_feature_policies_unique", true, "feature,room_id", "")
+	policies.AddIndex("idx_feature_policies_room", false, "room_id", "")
+	if err := createCollection(app, policies); err != nil {
+		return err
+	}
+
+	featureState := core.NewBaseCollection(pb.CollectionFeatureState)
+	featureState.Fields.Add(
+		text(pb.FieldFeature, true),
+		text(pb.FieldStateNamespace, true),
+		text(pb.FieldStateKey, true),
+		jsonField(pb.FieldStateValue),
+	)
+	featureState.AddIndex("idx_feature_state_unique", true, "feature,namespace,key", "")
+	featureState.AddIndex("idx_feature_state_namespace", false, "namespace", "")
+	if err := createCollection(app, featureState); err != nil {
+		return err
+	}
+
+	jobs := core.NewBaseCollection(pb.CollectionFrameworkJobs)
 	jobs.Fields.Add(
-		text(pb.FieldJobSpaceID, true),
-		text(pb.FieldJobRoomID, true),
-		text(pb.FieldJobUserID, true),
-		selectOne(pb.FieldStatus, pb.JobPending, pb.JobDone, pb.JobSkipped, pb.JobFailed),
-		text(pb.FieldJobMode, false),
+		text(pb.FieldJobFeature, true),
+		text(pb.FieldJobQueue, true),
+		text(pb.FieldJobKey, true),
+		jsonField(pb.FieldJobPayload),
+		jsonField(pb.FieldJobResult),
+		selectOne(pb.FieldStatus, pb.JobPending, pb.JobRunning, pb.JobFailed, pb.JobDone, pb.JobSkipped),
 		integer(pb.FieldAttempts),
 		date(pb.FieldNextAttemptAt),
 		text(pb.FieldLastError, false),
 	)
-	jobs.AddIndex("idx_member_jobs_unique", true, "space_id,room_id,user_id", "")
-	jobs.AddIndex("idx_member_jobs_due", false, "status,next_attempt_at", "")
-	if err := createCollection(app, jobs); err != nil {
-		return err
-	}
-
-	follow := core.NewBaseCollection(pb.CollectionBotFollow)
-	follow.Fields.Add(
-		text(pb.FieldFollowSpaceID, true),
-		text(pb.FieldFollowRoomID, true),
-		boolean(pb.FieldFollowClaimed),
-	)
-	follow.AddIndex("idx_bot_follow_unique", true, "space_id,room_id", "")
-	follow.AddIndex("idx_bot_follow_room", false, "room_id", "")
-	return createCollection(app, follow)
+	jobs.AddIndex("idx_framework_jobs_unique", true, "feature,queue,dedupe_key", "")
+	jobs.AddIndex("idx_framework_jobs_due", false, "feature,queue,status,next_attempt_at", "")
+	return createCollection(app, jobs)
 }
 
 func downInitial(app core.App) error {
 	for _, name := range []string{
-		pb.CollectionBotFollow,
-		pb.CollectionMemberJobs,
+		pb.CollectionFrameworkJobs,
+		pb.CollectionFeatureState,
+		pb.CollectionFeaturePolicies,
 		pb.CollectionFeatureSettings,
 		pb.CollectionCryptoStatus,
 		pb.CollectionOutbox,

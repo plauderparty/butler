@@ -20,14 +20,16 @@ import (
 
 	"github.com/plauderparty/butler/internal/assistant"
 	avatarreconciler "github.com/plauderparty/butler/internal/avatar"
-	"github.com/plauderparty/butler/internal/commands"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/features/botfollow"
+	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
+	"github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/framework/command"
+	"github.com/plauderparty/butler/internal/framework/store"
 	"github.com/plauderparty/butler/internal/guard"
 	"github.com/plauderparty/butler/internal/httpapi"
 	"github.com/plauderparty/butler/internal/matrix"
@@ -53,11 +55,11 @@ type App struct {
 	bus        *events.Bus
 	spaces     *spaces.Service
 	forcedJoin *forcedjoin.Service
-	store      *feature.Store
-	registry   *feature.Registry
+	store      *store.Store
+	registry   *framework.Registry
 	site       *publicsite.Service
 	guard      *guard.Service
-	commands   *commands.Router
+	commands   *command.Router
 	chat       *assistant.Service
 	web        *ui.Server
 
@@ -111,17 +113,18 @@ func (a *App) bindHooks() {
 			return nil
 		},
 	})
-	newHook := func() *hook.Handler[*core.RecordEvent] {
-		return &hook.Handler[*core.RecordEvent]{
-			Func: func(e *core.RecordEvent) error {
-				a.onRecordChange(e)
-				return e.Next()
-			},
+	bindAfter := func(collection string, fn func(*core.RecordEvent)) {
+		h := func(e *core.RecordEvent) error {
+			fn(e)
+			return e.Next()
 		}
+		a.PB.OnRecordAfterCreateSuccess(collection).BindFunc(h)
+		a.PB.OnRecordAfterUpdateSuccess(collection).BindFunc(h)
+		a.PB.OnRecordAfterDeleteSuccess(collection).BindFunc(h)
 	}
-	a.PB.OnRecordAfterCreateSuccess().Bind(newHook())
-	a.PB.OnRecordAfterUpdateSuccess().Bind(newHook())
-	a.PB.OnRecordAfterDeleteSuccess().Bind(newHook())
+	bindAfter(pb.CollectionSettings, a.onSettingsChange)
+	bindAfter(pb.CollectionFeatureSettings, a.onFeaturePolicyChange)
+	bindAfter(pb.CollectionFeaturePolicies, a.onFeaturePolicyChange)
 }
 
 func (a *App) start(pbApp core.App) error {
@@ -156,15 +159,15 @@ func (a *App) start(pbApp core.App) error {
 
 	a.spaces = spaces.New(bot, a.log)
 	a.forcedJoin = forcedjoin.New(bot)
-	a.store = feature.NewStore(pbApp)
+	a.store = store.New(pbApp)
 	a.bus = events.New(a.log, 512)
 	a.bus.Start(a.ctx, 4)
 	bot.SetEventBus(a.bus)
 
 	a.site = publicsite.New(bot, a.cfg.Runtime.DataDir, a.log)
-	a.registry = feature.NewRegistry()
+	a.registry = framework.NewRegistry()
 	pd := publicdirectory.New(a.site)
-	for _, f := range []feature.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), pd} {
+	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), channelpolicy.New(), pd} {
 		if err := a.registry.Add(f); err != nil {
 			a.shutdown()
 			return err
@@ -177,9 +180,9 @@ func (a *App) start(pbApp core.App) error {
 	a.site.SetProvider(pd)
 	a.site.Subscribe(a.bus)
 
-	a.commands = commands.New(bot, a.spaces, a.registry, a.log)
+	a.commands = command.New(bot, a.spaces, a.registry, a.log)
 	if a.cfg.Assistant.Enabled {
-		chat, err := assistant.New(a.cfg.Assistant, a.registry, a.commands, a.log)
+		chat, err := assistant.New(a.cfg.Assistant, a.commands, a.log)
 		if err != nil {
 			a.shutdown()
 			return fmt.Errorf("create assistant: %w", err)
@@ -250,24 +253,20 @@ func (a *App) shutdown() {
 	})
 }
 
-func (a *App) onRecordChange(e *core.RecordEvent) {
-	if e.Record == nil {
-		return
+func (a *App) onSettingsChange(_ *core.RecordEvent) {
+	if a.bot != nil {
+		if err := a.bot.ReloadSettings(); err != nil {
+			a.log.Warn().Err(err).Msg("failed to reload settings")
+		}
 	}
-	switch e.Record.Collection().Name {
-	case pb.CollectionSettings:
-		if a.bot != nil {
-			if err := a.bot.ReloadSettings(); err != nil {
-				a.log.Warn().Err(err).Msg("failed to reload settings")
-			}
-		}
-		if a.site != nil {
-			a.site.Trigger()
-		}
-	case pb.CollectionFeatureSettings:
-		if a.site != nil {
-			a.site.Trigger()
-		}
+	if a.site != nil {
+		a.site.Trigger()
+	}
+}
+
+func (a *App) onFeaturePolicyChange(_ *core.RecordEvent) {
+	if a.site != nil {
+		a.site.Trigger()
 	}
 }
 
@@ -291,11 +290,11 @@ func (a *App) cleanup(pbApp core.App) {
 		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": cutoff}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("outbox retention cleanup failed")
 	}
-	jobsQuery := "DELETE FROM " + pb.CollectionMemberJobs +
+	jobsQuery := "DELETE FROM " + pb.CollectionFrameworkJobs +
 		" WHERE " + pb.FieldStatus + " IN ({:done}, {:skipped}) AND " + pb.FieldUpdated + " < {:cutoff}"
 	if _, err := pbApp.DB().NewQuery(jobsQuery).
 		Bind(dbx.Params{"done": pb.JobDone, "skipped": pb.JobSkipped, "cutoff": cutoff}).Execute(); err != nil {
-		a.log.Warn().Err(err).Msg("member job retention cleanup failed")
+		a.log.Warn().Err(err).Msg("framework job retention cleanup failed")
 	}
 }
 

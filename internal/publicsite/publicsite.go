@@ -66,12 +66,14 @@ type Target struct {
 
 type Snapshot struct {
 	Communities []*Entry
-	bySlug      map[string]*Entry
-	FetchedAt   time.Time
-	NextExpiry  time.Time
-	Error       string
-	Available   bool
-	Total       int
+	// Rooms are standalone public rooms that are not inside any Space.
+	Rooms      []*Entry
+	bySlug     map[string]*Entry
+	FetchedAt  time.Time
+	NextExpiry time.Time
+	Error      string
+	Available  bool
+	Total      int
 
 	byRoom   map[id.RoomID]Target
 	byOpaque map[string]Target
@@ -302,6 +304,7 @@ func limitSnapshot(snap *Snapshot, maxEntries int) {
 		return out
 	}
 	snap.Communities = keep(snap.Communities)
+	snap.Rooms = keep(snap.Rooms)
 }
 
 func (s *Service) publish(snap *Snapshot) {
@@ -494,6 +497,18 @@ func SortAndIndex(snap *Snapshot) {
 			}
 		}
 		index(space, space)
+	}
+
+	sortEntries(snap.Rooms)
+	for _, room := range snap.Rooms {
+		if room == nil {
+			continue
+		}
+		enrichEntry(room)
+		room.Slug = ""
+		room.ChannelCount = 0
+		snap.Total++
+		snap.indexTarget(room, Target{Entry: room})
 	}
 }
 

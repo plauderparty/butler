@@ -30,8 +30,9 @@ const (
 	CollectionOutbox          = "bot_outbox"
 	CollectionCryptoStatus    = "bot_crypto_status"
 	CollectionFeatureSettings = "feature_settings"
-	CollectionMemberJobs      = "member_follow_jobs"
-	CollectionBotFollow       = "bot_follow_targets"
+	CollectionFeaturePolicies = "feature_policies"
+	CollectionFeatureState    = "feature_state"
+	CollectionFrameworkJobs   = "framework_jobs"
 )
 
 const (
@@ -170,26 +171,40 @@ const (
 	FieldChangedAt  = "changed_at"
 )
 
-// member_follow_jobs fields. Attempts/Status/LastError/NextAttemptAt are shared.
+// feature_policies fields.
 const (
-	FieldJobSpaceID = "space_id"
-	FieldJobRoomID  = "room_id"
-	FieldJobUserID  = "user_id"
-	FieldJobMode    = "mode"
+	FieldPolicyRoomID   = "room_id"
+	FieldPolicyAllowed  = "allowed"
+	FieldPolicyCommands = "commands"
+	FieldPolicyChat     = "chat"
+)
+
+const (
+	PolicyChatInherit = "inherit"
+	PolicyChatAllow   = "allow"
+	PolicyChatDeny    = "deny"
+)
+
+// feature_state fields.
+const (
+	FieldStateNamespace = "namespace"
+)
+
+// framework_jobs fields.
+const (
+	FieldJobFeature = "feature"
+	FieldJobQueue   = "queue"
+	FieldJobKey     = "dedupe_key"
+	FieldJobPayload = "payload"
+	FieldJobResult  = "result"
 )
 
 const (
 	JobPending = "pending"
+	JobRunning = "running"
 	JobDone    = "done"
 	JobSkipped = "skipped"
 	JobFailed  = "failed"
-)
-
-// bot_follow_targets fields.
-const (
-	FieldFollowSpaceID = "space_id"
-	FieldFollowRoomID  = "room_id"
-	FieldFollowClaimed = "claimed"
 )
 
 const (

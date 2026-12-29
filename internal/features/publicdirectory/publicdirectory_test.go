@@ -14,9 +14,9 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	access "github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
@@ -821,5 +821,57 @@ func TestChannelListingFindsCommunityThroughOneSidedParent(t *testing.T) {
 	}
 	if !strings.Contains(resp.Text, "nested sub-Space") {
 		t.Fatalf("sub-Space status = %q", resp.Text)
+	}
+}
+
+func TestStandalonePublicRoomsAreListedIndependently(t *testing.T) {
+	fx := newFixture(t, true)
+	standalone := id.RoomID("!lobby:test")
+	private := id.RoomID("!private-room:test")
+	testsupport.Room(t, fx.fx.Bot, standalone, "Lobby", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, private, "Private room", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	snap, err := fx.f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Rooms) != 1 || snap.Rooms[0].RoomID != standalone || !snap.Rooms[0].Public {
+		t.Fatalf("standalone public rooms = %+v", snap.Rooms)
+	}
+	if err := fx.f.host.SetEnabled(feature.KindSpace, fx.root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	// Explicitly list the standalone private room; its config has no community.
+	resp, err := fx.f.cmdList(context.Background(), &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: feature.KindRoom, ID: private},
+	})
+	if err != nil || !strings.Contains(resp.Text, "standalone") {
+		t.Fatalf("standalone list failed: resp=%q err=%v", resp.Text, err)
+	}
+	snap, err = fx.f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, room := range snap.Rooms {
+		if room.RoomID == private {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("explicit standalone room missing: %+v", snap.Rooms)
+	}
+	// Public standalone rooms can be unlisted as well.
+	if err := fx.f.host.SetEnabled(feature.KindRoom, standalone, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = fx.f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range snap.Rooms {
+		if room.RoomID == standalone {
+			t.Fatal("unlisted standalone public room was still published")
+		}
 	}
 }

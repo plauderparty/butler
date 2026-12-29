@@ -9,7 +9,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
+	access "github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/spaces"
 	"github.com/plauderparty/butler/internal/testsupport"
 )

@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package framework
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/framework/access"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixid"
+	"github.com/plauderparty/butler/internal/services/forcedjoin"
+	"github.com/plauderparty/butler/internal/spaces"
+)
+
+// RoomsAPI exposes read-only room state and bounded refresh operations.
+// Features never receive the Matrix client or transport bot.
+type RoomsAPI struct {
+	bot    *matrix.Bot
+	spaces *spaces.Service
+}
+
+func (r *RoomsAPI) IDs() []id.RoomID { return r.bot.RoomIDs() }
+
+func (r *RoomsAPI) Info(roomID id.RoomID) (RoomInfo, bool) { return r.bot.RoomInfo(roomID) }
+
+func (r *RoomsAPI) JoinedMembers(roomID id.RoomID) []id.UserID { return r.bot.JoinedMembers(roomID) }
+
+func (r *RoomsAPI) Member(roomID id.RoomID, userID id.UserID) (MemberState, bool) {
+	return r.bot.Member(roomID, userID)
+}
+
+func (r *RoomsAPI) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
+	return r.bot.ActiveCallMembers(roomID, now)
+}
+
+func (r *RoomsAPI) Fresh(roomID id.RoomID) bool { return r.bot.RoomMetadataFresh(roomID) }
+
+func (r *RoomsAPI) RefreshMetadata(ctx context.Context, roomID id.RoomID) error {
+	return r.bot.RefreshRoomMetadata(ctx, roomID)
+}
+
+func (r *RoomsAPI) RefreshState(ctx context.Context, roomID id.RoomID, source string) error {
+	return r.bot.RefreshRoomState(ctx, roomID, source)
+}
+
+func (r *RoomsAPI) RefreshMember(ctx context.Context, roomID id.RoomID, userID id.UserID) (MemberState, bool, error) {
+	return r.bot.RefreshMember(ctx, roomID, userID)
+}
+
+func (r *RoomsAPI) Quarantined(roomID id.RoomID) bool { return r.bot.IsQuarantined(roomID) }
+
+// HierarchyRoom is the framework view of a Matrix /hierarchy room chunk.
+type HierarchyRoom struct {
+	RoomID           id.RoomID
+	Name             string
+	Topic            string
+	CanonicalAlias   id.RoomAlias
+	JoinRule         event.JoinRule
+	AllowedRoomIDs   []id.RoomID
+	RoomType         string
+	NumJoinedMembers int
+}
+
+// Hierarchy fetches a bounded, paginated child-room list. Callers treat
+// failures as best-effort metadata unavailability.
+func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int) ([]HierarchyRoom, error) {
+	cli := r.bot.Client()
+	if cli == nil {
+		return nil, nil
+	}
+	depthLimit := 1
+	from := ""
+	out := make([]HierarchyRoom, 0)
+	for page := 0; page < 20; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err := cli.Hierarchy(ctx, roomID, &mautrix.ReqHierarchy{Limit: 200, MaxDepth: &depthLimit, From: from})
+		if err != nil {
+			return out, err
+		}
+		if resp == nil {
+			return out, nil
+		}
+		for _, chunk := range resp.Rooms {
+			if chunk == nil || chunk.RoomID == "" || chunk.RoomID == roomID {
+				continue
+			}
+			allowed := make([]id.RoomID, 0, len(chunk.AllowedRoomIDs))
+			for _, allowedRoom := range chunk.AllowedRoomIDs {
+				allowed = append(allowed, id.RoomID(allowedRoom))
+			}
+			out = append(out, HierarchyRoom{
+				RoomID:           id.RoomID(chunk.RoomID),
+				Name:             chunk.Name,
+				Topic:            chunk.Topic,
+				CanonicalAlias:   id.RoomAlias(chunk.CanonicalAlias),
+				JoinRule:         chunk.JoinRule,
+				AllowedRoomIDs:   allowed,
+				RoomType:         string(chunk.RoomType),
+				NumJoinedMembers: chunk.NumJoinedMembers,
+			})
+		}
+		from = resp.NextBatch
+		if from == "" {
+			break
+		}
+	}
+	return out, nil
+}
+
+// SpaceAPI exposes verified Space hierarchy queries.
+type SpaceAPI struct {
+	service *spaces.Service
+}
+
+func (s *SpaceAPI) Children(parentID id.RoomID) []Child { return s.service.Children(parentID) }
+
+func (s *SpaceAPI) Child(parentID, childID id.RoomID) (Child, bool) {
+	return s.service.Child(parentID, childID)
+}
+
+func (s *SpaceAPI) Parents(roomID id.RoomID) []spaces.Parent { return s.service.Parents(roomID) }
+
+func (s *SpaceAPI) VerifiedParents(roomID id.RoomID) []id.RoomID {
+	return s.service.VerifiedParents(roomID)
+}
+
+func (s *SpaceAPI) Tree(ctx context.Context, kind Kind, roomID id.RoomID) []Node {
+	return s.service.Tree(ctx, spaces.Target{Kind: kind, ID: roomID})
+}
+
+func (s *SpaceAPI) Walk(ctx context.Context, spaceID id.RoomID, visit func(WalkItem) bool) bool {
+	return s.service.Walk(ctx, spaceID, visit)
+}
+
+func (s *SpaceAPI) MaxDepth() int { return s.service.MaxDepth() }
+
+func (s *SpaceAPI) IsAdminRoom(roomID id.RoomID) bool {
+	return s.service.IsHomeserverAdminRoom(roomID)
+}
+
+// JoinRequest describes a rate-limited outbox join request.
+type JoinRequest struct {
+	RoomID    id.RoomID
+	Via       []string
+	Reason    string
+	Source    string
+	OnFailure func(error)
+}
+
+// ActionsAPI owns mutating Matrix operations. Features request intent here;
+// the adapter applies transport rules, queueing and outbox delivery.
+type ActionsAPI struct {
+	bot *matrix.Bot
+}
+
+func (a *ActionsAPI) EnqueueJoin(req JoinRequest) bool {
+	return a.bot.EnqueueJoin(matrix.JoinRequest{
+		RoomID: req.RoomID, Via: append([]string(nil), req.Via...),
+		Reason: req.Reason, Source: req.Source, OnFailure: req.OnFailure,
+	})
+}
+
+func (a *ActionsAPI) Leave(ctx context.Context, roomID id.RoomID, reason string) error {
+	return a.bot.LeaveRoom(ctx, roomID, reason)
+}
+
+func (a *ActionsAPI) Invite(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	return a.bot.InviteUser(ctx, roomID, userID, reason)
+}
+
+func (a *ActionsAPI) RemoveSpaceChild(ctx context.Context, parentID, childID id.RoomID) error {
+	return a.bot.RemoveSpaceChild(ctx, parentID, childID)
+}
+
+// MembersAPI wraps local membership and Tuwunel admin capabilities. All
+// operations are expected to be called from bounded feature workers or command
+// handlers, never from unbounded event callbacks.
+type MembersAPI struct {
+	bot     *matrix.Bot
+	forced  *forcedjoin.Service
+	actions *ActionsAPI
+}
+
+func (m *MembersAPI) ForcedJoinAvailable(ctx context.Context) (bool, error) {
+	return m.forced.Availability(ctx)
+}
+
+func (m *MembersAPI) InvalidateForcedJoin() { m.forced.Invalidate() }
+
+func (m *MembersAPI) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id.UserID, via ...string) error {
+	return m.forced.JoinLocalUser(ctx, roomID, userID, via...)
+}
+
+func (m *MembersAPI) MakeRoomAdmin(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	return m.forced.MakeRoomAdmin(ctx, roomID, userID)
+}
+
+func (m *MembersAPI) RoomExists(ctx context.Context, roomID id.RoomID) (bool, error) {
+	return m.forced.RoomExists(ctx, roomID)
+}
+
+func (m *MembersAPI) IsCapabilityError(err error) bool { return forcedjoin.IsCapabilityError(err) }
+
+func IsNotServerAdmin(err error) bool {
+	return errors.Is(err, forcedjoin.ErrNotServerAdmin)
+}
+
+// Sameness helpers re-exported for feature logic.
+func CanSendEvent(info RoomInfo, actor id.UserID, typ event.Type) bool {
+	return access.CanSendEvent(info, actor, typ)
+}
+
+func IsRoomUnresolvableError(err error) bool { return matrix.IsRoomUnresolvableError(err) }
+func IsHydrationBlocked(info RoomInfo) bool  { return matrix.IsHydrationBlocked(info) }
+
+func JoinRuleStateFromRoomInfo(info RoomInfo) JoinRuleState {
+	return spaces.JoinRuleStateFromRoomInfo(info)
+}
+
+func RequiresReciprocal(info RoomInfo) bool { return spaces.RequiresReciprocal(info) }
+func JoinableRule(rule event.JoinRule) bool { return spaces.JoinableRule(rule) }
+
+func PubliclyJoinable(roomID id.RoomID, resolve func(id.RoomID) (JoinRuleState, bool)) bool {
+	return spaces.PubliclyJoinable(roomID, resolve)
+}
+
+func ServerName(mxid string) string { return string(matrixid.ServerName(mxid)) }
+
+func NormalizeUserID(raw, server string) (id.UserID, bool) {
+	return matrixid.NormalizeUserID(raw, matrixid.ServerName(server))
+}

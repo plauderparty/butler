@@ -6,40 +6,38 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/feature"
-	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/spaces"
+	"github.com/plauderparty/butler/internal/framework"
 )
 
 // listingSettings indexes explicit feature settings once so automatic public
 // visibility and owner overrides can be evaluated consistently.
 type listingSettings struct {
-	spaces map[id.RoomID]feature.Setting
-	rooms  map[id.RoomID]feature.Setting
+	spaces map[id.RoomID]framework.Setting
+	rooms  map[id.RoomID]framework.Setting
 }
 
-func loadListingSettings(host *feature.Host) (*listingSettings, error) {
+func loadListingSettings(host *framework.Host) (*listingSettings, error) {
 	all, err := host.Settings()
 	if err != nil {
 		return nil, err
 	}
 	settings := &listingSettings{
-		spaces: make(map[id.RoomID]feature.Setting),
-		rooms:  make(map[id.RoomID]feature.Setting),
+		spaces: make(map[id.RoomID]framework.Setting),
+		rooms:  make(map[id.RoomID]framework.Setting),
 	}
 	for _, st := range all {
 		switch st.TargetType {
-		case spaces.KindSpace:
+		case framework.KindSpace:
 			settings.spaces[st.TargetID] = st
-		case spaces.KindRoom:
+		case framework.KindRoom:
 			settings.rooms[st.TargetID] = st
 		}
 	}
 	return settings, nil
 }
 
-func (s *listingSettings) get(kind spaces.Kind, roomID id.RoomID) (feature.Setting, bool) {
-	if kind == spaces.KindSpace {
+func (s *listingSettings) get(kind framework.Kind, roomID id.RoomID) (framework.Setting, bool) {
+	if kind == framework.KindSpace {
 		st, ok := s.spaces[roomID]
 		return st, ok
 	}
@@ -49,8 +47,9 @@ func (s *listingSettings) get(kind spaces.Kind, roomID id.RoomID) (feature.Setti
 
 // listed applies the tri-state rule: public entries list automatically,
 // explicit list opts in non-public entries, and explicit unlist hides anything.
-// Room opt-ins are scoped to one top-level community via config.space_id.
-func (s *listingSettings) listed(kind spaces.Kind, roomID, rootID id.RoomID, public bool) (bool, error) {
+// Room opt-ins are scoped optionally to one top-level community via
+// config.space_id; an empty scope marks a standalone listed room.
+func (s *listingSettings) listed(kind framework.Kind, roomID, rootID id.RoomID, public bool) (bool, error) {
 	st, explicit := s.get(kind, roomID)
 	if !explicit {
 		return public, nil
@@ -58,7 +57,7 @@ func (s *listingSettings) listed(kind spaces.Kind, roomID, rootID id.RoomID, pub
 	if !st.Enabled {
 		return false, nil
 	}
-	if kind == spaces.KindSpace {
+	if kind == framework.KindSpace {
 		return true, nil
 	}
 	var cfg struct {
@@ -76,39 +75,39 @@ func (s *listingSettings) listed(kind spaces.Kind, roomID, rootID id.RoomID, pub
 // joinRuleCache resolves effective join rules from cached room metadata plus
 // unjoined hierarchy chunks discovered while building one snapshot.
 type joinRuleCache struct {
-	bot    *matrix.Bot
-	states map[id.RoomID]spaces.JoinRuleState
+	rooms  *framework.RoomsAPI
+	states map[id.RoomID]framework.JoinRuleState
 }
 
-func newJoinRuleCache(bot *matrix.Bot) *joinRuleCache {
-	return &joinRuleCache{bot: bot, states: make(map[id.RoomID]spaces.JoinRuleState)}
+func newJoinRuleCache(rooms *framework.RoomsAPI) *joinRuleCache {
+	return &joinRuleCache{rooms: rooms, states: make(map[id.RoomID]framework.JoinRuleState)}
 }
 
-func (c *joinRuleCache) remember(roomID id.RoomID, state spaces.JoinRuleState) {
+func (c *joinRuleCache) remember(roomID id.RoomID, state framework.JoinRuleState) {
 	state.Join = state.Join.Clone()
 	c.states[roomID] = state
 }
 
-func (c *joinRuleCache) resolve(roomID id.RoomID) (spaces.JoinRuleState, bool) {
-	if info, ok := c.bot.RoomInfo(roomID); ok && info.Membership == event.MembershipJoin {
-		if !c.bot.RoomMetadataFresh(roomID) {
-			return spaces.JoinRuleState{}, false
+func (c *joinRuleCache) resolve(roomID id.RoomID) (framework.JoinRuleState, bool) {
+	if info, ok := c.rooms.Info(roomID); ok && info.Membership == event.MembershipJoin {
+		if !c.rooms.Fresh(roomID) {
+			return framework.JoinRuleState{}, false
 		}
-		return spaces.JoinRuleStateFromRoomInfo(info), true
+		return framework.JoinRuleStateFromRoomInfo(info), true
 	}
 	state, ok := c.states[roomID]
 	return state, ok
 }
 
-func (c *joinRuleCache) isPublic(roomID id.RoomID, state spaces.JoinRuleState) bool {
+func (c *joinRuleCache) isPublic(roomID id.RoomID, state framework.JoinRuleState) bool {
 	c.remember(roomID, state)
-	return spaces.PubliclyJoinable(roomID, c.resolve)
+	return framework.PubliclyJoinable(roomID, c.resolve)
 }
 
 func (c *joinRuleCache) isPublicRoom(roomID id.RoomID) bool {
-	info, ok := c.bot.RoomInfo(roomID)
-	if !ok || !c.bot.RoomMetadataFresh(roomID) {
+	info, ok := c.rooms.Info(roomID)
+	if !ok || !c.rooms.Fresh(roomID) {
 		return false
 	}
-	return c.isPublic(roomID, spaces.JoinRuleStateFromRoomInfo(info))
+	return c.isPublic(roomID, framework.JoinRuleStateFromRoomInfo(info))
 }

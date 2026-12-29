@@ -85,6 +85,10 @@ var (
 			"home.empty.ready":       "No communities have been published yet.",
 			"home.empty.disabled":    "The public directory is disabled.",
 			"home.empty.unavailable": "Community data is temporarily unavailable.",
+			"home.rooms":             "Public rooms",
+			"home.roomsIntro":        "Standalone public rooms that are not part of a published Space.",
+			"home.table.room":        "Room",
+			"home.rooms.empty":       "No standalone public rooms have been published yet.",
 
 			"footer.tagline":                "Our loyal bot for our Matrix infrastructure",
 			"footer.pages":                  "Public pages",
@@ -154,6 +158,10 @@ var (
 			"home.empty.ready":       "Es wurden noch keine Communities veröffentlicht.",
 			"home.empty.disabled":    "Das öffentliche Verzeichnis ist deaktiviert.",
 			"home.empty.unavailable": "Community-Daten sind vorübergehend nicht verfügbar.",
+			"home.rooms":             "Öffentliche Räume",
+			"home.roomsIntro":        "Eigenständige öffentliche Räume, die nicht Teil eines veröffentlichten Space sind.",
+			"home.table.room":        "Raum",
+			"home.rooms.empty":       "Es wurden noch keine eigenständigen öffentlichen Räume veröffentlicht.",
 
 			"footer.tagline":                "Unser treuer Bot für unsere Matrix-Infrastruktur",
 			"footer.pages":                  "Öffentliche Seiten",

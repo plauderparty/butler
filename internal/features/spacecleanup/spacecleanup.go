@@ -18,10 +18,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
-	"github.com/plauderparty/butler/internal/feature"
-	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/spaces"
+	"github.com/plauderparty/butler/internal/framework"
 )
 
 const (
@@ -37,41 +34,42 @@ const (
 )
 
 type Feature struct {
-	host *feature.Host
+	host *framework.Host
 	log  zerolog.Logger
 }
 
 func New() *Feature { return &Feature{} }
 
-func (f *Feature) Manifest() feature.Manifest {
-	return feature.Manifest{
+func (f *Feature) Manifest() framework.Manifest {
+	return framework.Manifest{
 		Key:         Key,
 		Name:        "Space cleanup",
 		Description: "Find and remove stale room references from a Space and its sub-Spaces.",
-		Role:        access.Owner,
+		Role:        framework.Owner,
+		Chat:        framework.ChatPolicy{Mode: framework.ChatOriginator},
 	}
 }
 
-func (f *Feature) Register(host *feature.Host) error {
+func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
-	f.log = host.Bot().Log().With().Str("component", "feature.space_cleanup").Logger()
-	if err := host.Command(feature.CommandSpec{
+	f.log = host.Log()
+	if err := host.Command(framework.CommandSpec{
 		Name:    "scan",
 		Summary: "Report stale room references in a Space and its sub-Spaces without changing anything",
-		Targets: []spaces.Kind{spaces.KindSpace},
-		Effect:  feature.EffectReadOnly,
+		Targets: []framework.Kind{framework.KindSpace},
+		Effect:  framework.EffectReadOnly,
 		Default: true,
 		Handler: f.cmdScan,
 	}); err != nil {
 		return err
 	}
-	return host.Command(feature.CommandSpec{
+	return host.Command(framework.CommandSpec{
 		Name:    "prune",
 		Summary: "Remove stale room references found by scan (requires explicit confirm)",
-		Targets: []spaces.Kind{spaces.KindSpace},
-		Effect:  feature.EffectDestructive,
-		Parameters: []feature.Parameter{{
-			Name: "confirm", Summary: "Must be the literal confirmation token", Type: feature.ParameterEnum,
+		Targets: []framework.Kind{framework.KindSpace},
+		Effect:  framework.EffectDestructive,
+		Parameters: []framework.Parameter{{
+			Name: "confirm", Summary: "Must be the literal confirmation token", Type: framework.ParameterEnum,
 			Required: true, Values: []string{"confirm"},
 		}},
 		Handler: f.cmdPrune,
@@ -126,12 +124,12 @@ func (c parentCapability) needsElevation() bool {
 	return c.actorOwner && !c.botCanEdit && c.canElevate
 }
 
-func (f *Feature) cmdScan(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+func (f *Feature) cmdScan(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	result, err := f.scan(ctx, c.Target.ID, c.Actor)
 	if err != nil {
-		return feature.Response{}, err
+		return framework.Response{}, err
 	}
-	return feature.Response{Text: formatScan(result)}, nil
+	return framework.Response{Text: formatScan(result)}, nil
 }
 
 type pruneOutcome struct {
@@ -139,13 +137,13 @@ type pruneOutcome struct {
 	Status  string
 }
 
-func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
+func (f *Feature) cmdPrune(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
-		return feature.Response{}, errors.New("usage: !butler space-cleanup prune confirm [--space <id|alias>]")
+		return framework.Response{}, errors.New("usage: !butler space-cleanup prune confirm [--space <id|alias>]")
 	}
 	result, err := f.scan(ctx, c.Target.ID, c.Actor)
 	if err != nil {
-		return feature.Response{}, err
+		return framework.Response{}, err
 	}
 	outcomes := make([]pruneOutcome, 0, len(result.Findings))
 	removed, skipped, failed := 0, 0, 0
@@ -193,7 +191,7 @@ func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feat
 					Msg("granted Butler room admin permission for Space cleanup")
 			}
 		}
-		if err := f.host.Bot().RemoveSpaceChild(ctx, finding.ParentID, finding.ChildID); err != nil {
+		if err := f.host.Actions().RemoveSpaceChild(ctx, finding.ParentID, finding.ChildID); err != nil {
 			failed++
 			lastErr = err
 			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + err.Error()})
@@ -213,7 +211,7 @@ func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feat
 			Str("reason", finding.Kind).
 			Msg("removed stale Space child")
 	}
-	return feature.Response{Text: formatPrune(result, outcomes, removed, skipped, failed, lastErr)}, nil
+	return framework.Response{Text: formatPrune(result, outcomes, removed, skipped, failed, lastErr)}, nil
 }
 
 func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (*scanResult, error) {
@@ -221,10 +219,10 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 		return nil, errors.New("Space target and actor are required")
 	}
 	maxDepth := f.host.Spaces().MaxDepth()
-	if err := f.host.Bot().RefreshRoomMetadata(ctx, rootID); err != nil {
+	if err := f.host.Rooms().RefreshMetadata(ctx, rootID); err != nil {
 		return nil, fmt.Errorf("refresh Space %s: %w", rootID, err)
 	}
-	rootInfo, ok := f.host.Bot().RoomInfo(rootID)
+	rootInfo, ok := f.host.Rooms().Info(rootID)
 	if !ok || !rootInfo.IsSpace() || rootInfo.Membership != event.MembershipJoin || rootInfo.OwnerKicked {
 		return nil, fmt.Errorf("target %s is not a joined Space", rootID)
 	}
@@ -237,7 +235,7 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 			return cached
 		}
 		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
-		exists, err := f.host.ForcedJoin().RoomExists(lookupCtx, roomID)
+		exists, err := f.host.Members().RoomExists(lookupCtx, roomID)
 		cancel()
 		res := roomLookup{exists: exists, err: err}
 		lookups[roomID] = res
@@ -248,7 +246,7 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 	// traversal limits. Each sub-Space is refreshed before Walk enumerates its
 	// children, and all inspected parents are scanned in a second pass so a
 	// stale child declared by multiple parents is reported for every parent.
-	walkComplete := f.host.Spaces().Walk(ctx, rootID, func(item spaces.WalkItem) bool {
+	walkComplete := f.host.Spaces().Walk(ctx, rootID, func(item framework.WalkItem) bool {
 		child := item.Child
 		if !child.Known || !child.Info.IsSpace() || child.Info.UpgradedTo != "" {
 			return false
@@ -260,14 +258,14 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 			})
 			return false
 		}
-		if err := f.host.Bot().RefreshRoomMetadata(ctx, child.RoomID); err != nil {
+		if err := f.host.Rooms().RefreshMetadata(ctx, child.RoomID); err != nil {
 			result.Notes = append(result.Notes, treeNote{
 				SpaceID: child.RoomID,
 				Reason:  "metadata refresh failed: " + err.Error(),
 			})
 			return false
 		}
-		info, ok := f.host.Bot().RoomInfo(child.RoomID)
+		info, ok := f.host.Rooms().Info(child.RoomID)
 		if !ok || !info.IsSpace() || info.Membership != event.MembershipJoin || info.OwnerKicked {
 			result.Notes = append(result.Notes, treeNote{
 				SpaceID: child.RoomID,
@@ -307,7 +305,7 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		info, ok := f.host.Bot().RoomInfo(parentID)
+		info, ok := f.host.Rooms().Info(parentID)
 		if !ok || !info.IsSpace() {
 			continue
 		}
@@ -359,10 +357,10 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 	return result, nil
 }
 
-func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor id.UserID, info matrix.RoomInfo) parentCapability {
+func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor id.UserID, info framework.RoomInfo) parentCapability {
 	capability := parentCapability{
-		actorOwner: f.host.Spaces().Role(spaces.Target{Kind: spaces.KindSpace, ID: spaceID}, actor).AtLeast(access.Owner),
-		botCanEdit: canEditSpaceChildren(info, f.host.Bot().UserID()),
+		actorOwner: f.host.Authorize(actor, framework.KindSpace, spaceID, framework.Owner),
+		botCanEdit: canEditSpaceChildren(info, f.host.UserID()),
 	}
 	if !capability.actorOwner {
 		capability.skipReason = skipNoParentOwner
@@ -371,7 +369,7 @@ func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor
 	if capability.botCanEdit {
 		return capability
 	}
-	available, err := f.host.ForcedJoin().Availability(ctx)
+	available, err := f.host.Members().ForcedJoinAvailable(ctx)
 	if available {
 		capability.canElevate = true
 		return capability
@@ -384,14 +382,14 @@ func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor
 }
 
 func (f *Feature) ensureRoomAdmin(ctx context.Context, parentID id.RoomID) error {
-	botID := f.host.Bot().UserID()
-	if err := f.host.ForcedJoin().MakeRoomAdmin(ctx, parentID, botID); err != nil {
+	botID := f.host.UserID()
+	if err := f.host.Members().MakeRoomAdmin(ctx, parentID, botID); err != nil {
 		return fmt.Errorf("grant Butler room admin in %s: %w", parentID, err)
 	}
-	if err := f.host.Bot().RefreshRoomMetadata(ctx, parentID); err != nil {
+	if err := f.host.Rooms().RefreshMetadata(ctx, parentID); err != nil {
 		return fmt.Errorf("refresh Space %s after room admin grant: %w", parentID, err)
 	}
-	info, ok := f.host.Bot().RoomInfo(parentID)
+	info, ok := f.host.Rooms().Info(parentID)
 	if !ok || !info.IsSpace() {
 		return fmt.Errorf("Space %s metadata unavailable after room admin grant", parentID)
 	}
@@ -401,11 +399,8 @@ func (f *Feature) ensureRoomAdmin(ctx context.Context, parentID id.RoomID) error
 	return nil
 }
 
-func canEditSpaceChildren(info matrix.RoomInfo, userID id.UserID) bool {
-	if info.PowerLevels == nil {
-		return false
-	}
-	return info.ActorPowerLevel(userID) >= info.PowerLevels.GetEventLevel(event.StateSpaceChild)
+func canEditSpaceChildren(info framework.RoomInfo, userID id.UserID) bool {
+	return framework.CanSendEvent(info, userID, event.StateSpaceChild)
 }
 
 func formatScan(result *scanResult) string {

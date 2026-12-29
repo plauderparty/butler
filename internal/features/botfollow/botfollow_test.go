@@ -12,11 +12,10 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	access "github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
 	"github.com/plauderparty/butler/internal/testsupport"
@@ -116,11 +115,11 @@ func TestPrivateChannelNeedsInviteWithoutCapability(t *testing.T) {
 	testsupport.Child(t, fx.fx.Bot, root, private, true)
 	_ = fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner)
 	fx.f.reconcile(context.Background())
-	rec, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionBotFollow, "space_id = {:s} && room_id = {:r}", map[string]any{"s": string(root), "r": string(private)})
-	if err != nil {
-		t.Fatalf("record missing: %v", err)
+	rec, ok := fx.f.record(root, private)
+	if !ok {
+		t.Fatal("record missing")
 	}
-	if rec.GetBool(pb.FieldFollowClaimed) {
+	if rec.claimed {
 		t.Fatal("room Butler did not join as managed must not be claimed")
 	}
 }

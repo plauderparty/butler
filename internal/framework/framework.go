@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package framework is the compiled-in feature framework. Features declare
+// commands, access requirements, chat boundaries and lifecycle hooks; the
+// framework owns Matrix access, authorization, target resolution, persistence,
+// rate limits, retries and replies.
+package framework
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/events"
+	"github.com/plauderparty/butler/internal/framework/access"
+	"github.com/plauderparty/butler/internal/framework/store"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/spaces"
+)
+
+type Role = access.Role
+
+const (
+	Member    = access.Member
+	Moderator = access.Moderator
+	Admin     = access.Admin
+	Owner     = access.Owner
+)
+
+type Manifest struct {
+	Key         string
+	Name        string
+	Description string
+	// Role is the default minimum Matrix-derived role for the feature's
+	// commands. Commands may override it with Access.
+	Role access.Role
+	// Chat controls how this feature takes part in the optional AI chat.
+	Chat ChatPolicy
+	// ChannelAccess controls whether the feature is available in channels by
+	// default or only after an owner adds an explicit channel policy.
+	ChannelAccess ChannelAccess
+}
+
+// ChatPolicy defines a feature's AI boundary. Features choose whether they
+// participate at all and whether follow-up context is private to the
+// requesting user or shared with eligible members of the room.
+type ChatPolicy struct {
+	Mode ChatMode
+}
+
+type ChatMode string
+
+const (
+	ChatDisabled   ChatMode = ""
+	ChatOriginator ChatMode = "originator"
+	ChatShared     ChatMode = "shared"
+)
+
+func (p ChatPolicy) Enabled() bool { return p.Mode != ChatDisabled }
+
+func (p ChatPolicy) Validate() error {
+	switch p.Mode {
+	case ChatDisabled, ChatOriginator, ChatShared:
+		return nil
+	default:
+		return fmt.Errorf("invalid chat mode %q", p.Mode)
+	}
+}
+
+// ChannelAccess determines the default channel-policy behavior. Channel
+// policies only narrow Matrix permissions; they never grant authority.
+type ChannelAccess string
+
+const (
+	ChannelInherit   ChannelAccess = ""
+	ChannelAllowlist ChannelAccess = "allowlist"
+)
+
+type Feature interface {
+	Manifest() Manifest
+	Register(*Host) error
+}
+
+// AccessRule overrides a feature's default role for one command.
+type AccessRule struct {
+	Role access.Role
+	// RoomLocal evaluates a room target against that room's own Matrix power
+	// levels instead of authority inherited from a parent Space. Space targets
+	// still use the Space's power levels.
+	RoomLocal bool
+}
+
+type Target struct {
+	Kind  spaces.Kind
+	ID    id.RoomID
+	Nodes []spaces.Node
+}
+
+type Response struct {
+	Text string
+}
+
+type CommandHandler func(context.Context, *CommandContext) (Response, error)
+
+// ParameterType controls how a command parameter is parsed and described.
+// Parameters are single Matrix-safe tokens; free-form text is deliberately not
+// accepted because the same definitions drive the command line and assistant.
+type ParameterType string
+
+const (
+	ParameterWord ParameterType = "word"
+	ParameterUser ParameterType = "user"
+	ParameterEnum ParameterType = "enum"
+)
+
+type Parameter struct {
+	Name     string        `json:"name"`
+	Summary  string        `json:"summary"`
+	Type     ParameterType `json:"type"`
+	Required bool          `json:"required"`
+	Values   []string      `json:"values,omitempty"`
+}
+
+// Effect declares whether a command may be executed directly by the assistant.
+type Effect string
+
+const (
+	EffectReadOnly    Effect = "read"
+	EffectChange      Effect = "change"
+	EffectDestructive Effect = "destructive"
+)
+
+type Arguments map[string]string
+
+func (a Arguments) String(name string) string { return a[name] }
+
+// ChatTrigger lets a feature declare an additional way a message can address
+// the assistant. It only recognises text; sender eligibility, permissions and
+// confirmations remain enforced by the framework.
+type ChatTrigger struct {
+	Name  string
+	Match func(text string) (remaining string, matched bool)
+}
+
+type CommandSpec struct {
+	Name       string
+	Summary    string
+	Targets    []spaces.Kind // empty means both Space and room
+	Parameters []Parameter
+	Effect     Effect
+	// Default marks the feature's fallback command used when the first argument
+	// is not a registered command name (or no command argument is given).
+	Default bool
+	// Access overrides Manifest.Role for this command.
+	Access *AccessRule
+	// HiddenFromChat removes the command from the filtered AI catalog even
+	// when the feature has a chat policy.
+	HiddenFromChat bool
+	Handler        CommandHandler
+}
+
+func (s CommandSpec) UsesLocalRoomAuthority() bool {
+	return s.Access != nil && s.Access.RoomLocal
+}
+
+func (s CommandSpec) MinimumRole(m Manifest) access.Role {
+	if s.Access != nil {
+		return s.Access.Role
+	}
+	return m.Role
+}
+
+// ValidateArguments validates an untrusted named argument set against the
+// command declaration and returns canonical values.
+func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, error) {
+	known := make(map[string]Parameter, len(s.Parameters))
+	for _, p := range s.Parameters {
+		known[p.Name] = p
+	}
+	for name := range input {
+		if _, ok := known[name]; !ok {
+			return nil, fmt.Errorf("unknown parameter %q", name)
+		}
+	}
+	out := make(Arguments)
+	for _, p := range s.Parameters {
+		raw, supplied := input[p.Name]
+		if !supplied {
+			if p.Required {
+				return nil, fmt.Errorf("%s is required", p.Name)
+			}
+			continue
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil, fmt.Errorf("%s must not be empty", p.Name)
+		}
+		if len([]rune(raw)) > 255 || strings.IndexFunc(raw, func(r rune) bool {
+			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
+		}) >= 0 || strings.ContainsAny(raw, " \t\r\n") {
+			return nil, fmt.Errorf("%s must be one token without control characters", p.Name)
+		}
+		switch p.Type {
+		case ParameterWord, ParameterUser:
+			out[p.Name] = raw
+		case ParameterEnum:
+			found := ""
+			for _, value := range p.Values {
+				if strings.EqualFold(value, raw) {
+					found = value
+					break
+				}
+			}
+			if found == "" {
+				return nil, fmt.Errorf("%s must be one of: %s", p.Name, strings.Join(p.Values, ", "))
+			}
+			out[p.Name] = found
+		default:
+			return nil, fmt.Errorf("%s has unsupported type %q", p.Name, p.Type)
+		}
+	}
+	return out, nil
+}
+
+type CommandContext struct {
+	Feature    string
+	Actor      id.UserID
+	Role       access.Role
+	SourceRoom id.RoomID
+	InDM       bool
+	Target     Target
+	Arguments  Arguments
+}
+
+func (h *Host) command(spec CommandSpec) error {
+	if err := validateCommandSpec(spec); err != nil {
+		return fmt.Errorf("feature %s: %w", h.key, err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.commands == nil {
+		h.commands = make(map[string]CommandSpec)
+	}
+	if _, exists := h.commands[spec.Name]; exists {
+		return fmt.Errorf("feature %s: duplicate command %s", h.key, spec.Name)
+	}
+	if spec.Default {
+		for name, existing := range h.commands {
+			if existing.Default {
+				return fmt.Errorf("feature %s: commands %s and %s cannot both be the default", h.key, name, spec.Name)
+			}
+		}
+	}
+	h.commands[spec.Name] = spec
+	return nil
+}
+
+func (h *Host) Command(spec CommandSpec) error { return h.command(spec) }
+
+func validIdentifier(value string) bool {
+	if value == "" || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateCommandSpec(spec CommandSpec) error {
+	if !validIdentifier(spec.Name) || spec.Handler == nil {
+		return errors.New("command name (lowercase identifier) and handler are required")
+	}
+	if spec.Summary == "" {
+		return errors.New("command summary is required")
+	}
+	switch spec.Effect {
+	case EffectReadOnly, EffectChange, EffectDestructive:
+	default:
+		return fmt.Errorf("command %s has invalid effect %q", spec.Name, spec.Effect)
+	}
+	for _, kind := range spec.Targets {
+		if kind != spaces.KindSpace && kind != spaces.KindRoom {
+			return fmt.Errorf("command %s has invalid target kind %q", spec.Name, kind)
+		}
+	}
+	seen := make(map[string]bool, len(spec.Parameters))
+	for _, p := range spec.Parameters {
+		if !validIdentifier(p.Name) || p.Summary == "" {
+			return fmt.Errorf("command %s parameter requires lowercase identifier name and summary", spec.Name)
+		}
+		if seen[p.Name] {
+			return fmt.Errorf("command %s has duplicate parameter %s", spec.Name, p.Name)
+		}
+		seen[p.Name] = true
+		switch p.Type {
+		case ParameterWord, ParameterUser:
+			if len(p.Values) > 0 {
+				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
+			}
+		case ParameterEnum:
+			if len(p.Values) == 0 {
+				return fmt.Errorf("command %s enum parameter %s requires values", spec.Name, p.Name)
+			}
+			values := make(map[string]bool, len(p.Values))
+			for _, value := range p.Values {
+				if value == "" || len(value) > 255 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, " \t\r\n") || values[strings.ToLower(value)] {
+					return fmt.Errorf("command %s enum parameter %s has invalid value %q", spec.Name, p.Name, value)
+				}
+				values[strings.ToLower(value)] = true
+			}
+		default:
+			return fmt.Errorf("command %s parameter %s has invalid type %q", spec.Name, p.Name, p.Type)
+		}
+	}
+	return nil
+}
+
+// Domain aliases keep feature packages independent from transport internals.
+type Kind = spaces.Kind
+
+const (
+	KindSpace = spaces.KindSpace
+	KindRoom  = spaces.KindRoom
+)
+
+type Node = spaces.Node
+type Child = spaces.Child
+type WalkItem = spaces.WalkItem
+type JoinRuleState = spaces.JoinRuleState
+type RoomInfo = matrix.RoomInfo
+type JoinRules = matrix.JoinRules
+type MemberState = matrix.MemberState
+type CallMember = matrix.CallMember
+
+const (
+	RoomTypeRoom  = pb.RoomTypeRoom
+	RoomTypeSpace = pb.RoomTypeSpace
+)
+
+// Event aliases keep features independent from bus internals.
+type Event = events.Event
+type Subscription = events.Subscription
+type EventKind = events.Kind
+
+func RoomChangeKinds() []events.Kind   { return events.RoomChangeKinds() }
+func PresentationKinds() []events.Kind { return events.PresentationKinds() }
+
+// Shared join sources used by framework actions and membership tracking.
+const (
+	JoinSourceFeatureBotFollow = matrix.JoinSourceFeatureBotFollow
+)
+
+// Store aliases used by feature packages.
+type Setting = store.Setting
+type Policy = store.Policy
+type Document = store.Document
+type Job = store.Job
+type JobQueue = store.JobQueue
+
+const (
+	JobPending = pb.JobPending
+	JobRunning = pb.JobRunning
+	JobDone    = pb.JobDone
+	JobSkipped = pb.JobSkipped
+	JobFailed  = pb.JobFailed
+)

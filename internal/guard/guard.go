@@ -17,8 +17,8 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
+	"github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/spaces"
 )

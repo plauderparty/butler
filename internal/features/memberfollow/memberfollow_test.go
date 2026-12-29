@@ -5,16 +5,19 @@ package memberfollow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	access "github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -61,6 +64,54 @@ func newFixture(t *testing.T, forced bool) *fixture {
 	return ff
 }
 
+type testJobRecord struct {
+	Status    string
+	Mode      string
+	LastError string
+	Attempts  int
+}
+
+func (r *testJobRecord) GetString(field string) string {
+	switch field {
+	case "status":
+		return r.Status
+	case "mode":
+		return r.Mode
+	default:
+		return r.LastError
+	}
+}
+
+func (r *testJobRecord) GetInt(string) int { return r.Attempts }
+
+func findJobRecord(t *testing.T, app core.App, roomID, userID id.RoomID) (*testJobRecord, error) {
+	t.Helper()
+	records, err := app.FindAllRecords(pb.CollectionFrameworkJobs)
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range records {
+		var payload enrollmentJob
+		if err := rec.UnmarshalJSONField(pb.FieldJobPayload, &payload); err != nil {
+			continue
+		}
+		if payload.RoomID != string(roomID) {
+			continue
+		}
+		// user IDs are strings; allow a plain string comparison through the payload.
+		if payload.UserID != string(userID) {
+			continue
+		}
+		out := &testJobRecord{Status: rec.GetString(pb.FieldStatus), Attempts: rec.GetInt(pb.FieldAttempts), LastError: rec.GetString(pb.FieldLastError)}
+		var result enrollmentResult
+		if err := rec.UnmarshalJSONField(pb.FieldJobResult, &result); err == nil {
+			out.Mode = result.Mode
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("job not found")
+}
+
 func TestInviteFallbackIsReportedAndExecuted(t *testing.T) {
 	fx := newFixture(t, false)
 	ctx := &feature.CommandContext{Feature: Key, Actor: fx.owner, Role: access.Owner, Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root}}
@@ -73,12 +124,12 @@ func TestInviteFallbackIsReportedAndExecuted(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs, "room_id = {:r} && user_id = {:u}", map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 	if fx.hs.Invites(fx.channel) == 0 {
 		t.Fatal("invite fallback did not invite user")
@@ -100,12 +151,12 @@ func TestTuwunelForcedJoinMode(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs, "room_id = {:r} && user_id = {:u}", map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "forced" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 	if fx.hs.AdminJoins() == 0 {
 		t.Fatal("forced mode did not call admin join")
@@ -121,7 +172,7 @@ func TestExplicitDepartureIsRespected(t *testing.T) {
 	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs, "room_id = {:r} && user_id = {:u}", map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -178,23 +229,19 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	}
 	f.reconcile(context.Background())
 	f.processJobs(context.Background())
-	rootJob, err := fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(root), "u": string(alice)})
+	rootJob, err := findJobRecord(t, fx.App, root, id.RoomID(alice))
 	if err != nil {
 		t.Fatalf("sub-Space-only member did not receive a parent Space job: %v", err)
 	}
-	if rootJob.GetString(pb.FieldStatus) != pb.JobDone || rootJob.GetString(pb.FieldJobMode) != "invite" {
-		t.Fatalf("parent job status=%q mode=%q err=%q", rootJob.GetString(pb.FieldStatus), rootJob.GetString(pb.FieldJobMode), rootJob.GetString(pb.FieldLastError))
+	if rootJob.GetString(pb.FieldStatus) != pb.JobDone || rootJob.GetString("mode") != "invite" {
+		t.Fatalf("parent job status=%q mode=%q err=%q", rootJob.GetString(pb.FieldStatus), rootJob.GetString("mode"), rootJob.GetString(pb.FieldLastError))
 	}
-	job, err := fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(channel), "u": string(alice)})
+	job, err := findJobRecord(t, fx.App, channel, id.RoomID(alice))
 	if err != nil {
 		t.Fatalf("sub-Space-only member did not receive a sibling channel job: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 }
 
@@ -288,9 +335,7 @@ func TestMemberFollowJoinCommandWithoutUserQueuesEveryone(t *testing.T) {
 	if !contains(resp.Text, "queued for all eligible members") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("join-all did not queue the missing member: %v", err)
 	}
@@ -304,14 +349,12 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	fx.hs.SetAdminJoinStatus(http.StatusNotFound)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 	if fx.hs.Invites(fx.channel) != 1 {
 		t.Fatalf("invite fallback did not run: invites=%d", fx.hs.Invites(fx.channel))
@@ -348,11 +391,9 @@ func TestRemoteUsersAreExcludedAndStaleJobsDeleted(t *testing.T) {
 			t.Fatal("remote Space member was eligible for enrollment")
 		}
 	}
-	fx.f.createJob(fx.root, fx.channel, remote)
+	fx.f.enqueueJob(context.Background(), fx.root, fx.channel, remote)
 	fx.f.processJobs(context.Background())
-	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(remote)}); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(remote)); err == nil {
 		t.Fatal("stale remote-user job was not deleted")
 	}
 	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 || fx.hs.Invites(fx.root) != 0 {
@@ -448,14 +489,12 @@ func TestBackgroundJobsRefreshStaleCachedJoin(t *testing.T) {
 	fx.hs.ClearMemberState(fx.channel, fx.alice)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "forced" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 	if fx.hs.AdminJoins() != 1 {
 		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
@@ -500,9 +539,7 @@ func TestCleanupRefreshesCachedSpaceEligibility(t *testing.T) {
 	fx.f.reconcile(context.Background())
 	testsupport.Member(t, fx.fx.Bot, fx.root, fx.alice, "leave")
 	fx.f.reconcile(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("stale cached membership deleted a still-eligible job: %v", err)
 	}
@@ -519,9 +556,7 @@ func TestCleanupDeletesIneligibleJobWithLog(t *testing.T) {
 	var logs bytes.Buffer
 	fx.f.log = zerolog.New(&logs)
 	fx.f.reconcile(context.Background())
-	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)}); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice)); err == nil {
 		t.Fatal("ineligible job was not deleted")
 	}
 	if got := logs.String(); !contains(got, "member-follow job deleted") || !contains(got, "no longer a member of the Space tree") {
@@ -536,14 +571,12 @@ func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
 	fx.f.log = zerolog.New(&logs)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
-	if job.GetString(pb.FieldStatus) != pb.JobFailed || job.GetString(pb.FieldJobMode) != "forced" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	if job.GetString(pb.FieldStatus) != pb.JobFailed || job.GetString("mode") != "forced" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 	if verdict := job.GetString(pb.FieldLastError); !contains(verdict, "forced join did not add") {
 		t.Fatalf("last error = %q", verdict)
@@ -566,9 +599,7 @@ func TestHomeserverAdminRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(admin), "u": string(fx.alice)}); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, admin, id.RoomID(fx.alice)); err == nil {
 		t.Fatal("member-follow queued a job for the homeserver admin room")
 	}
 	for _, call := range fx.hs.AdminJoinCalls() {
@@ -585,17 +616,13 @@ func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 	fx := newFixture(t, false)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	_, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	_, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
 	if err != nil {
 		t.Fatalf("job missing before cleanup: %v", err)
 	}
 	testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(fx.channel), map[string]any{})
 	fx.f.reconcile(context.Background())
-	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
-		"room_id = {:r} && user_id = {:u}",
-		map[string]any{"r": string(fx.channel), "u": string(fx.alice)}); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice)); err == nil {
 		t.Fatal("removed target job was not cleaned up")
 	}
 }

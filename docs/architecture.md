@@ -1,0 +1,38 @@
+# Architecture overview
+
+Code is the source of truth; this file records only the main boundaries.
+
+## Framework boundary
+
+`internal/framework` owns everything features should not reimplement:
+
+- **Contracts/registry** (`framework.go`, `registry.go`, `host.go`): manifests, commands, access rules, chat policy, settings, documents, durable jobs and lifecycle workers.
+- **Matrix facade** (`services.go`): read-only room/Space queries and intent-level actions (join queue, invite, leave, state removal, forced joins). Features never receive `*matrix.Bot`.
+- **Permissions** (`access/`, `spaces/`): roles and event capabilities derived from Matrix `m.room.power_levels` for the target scope. Channel authority follows verified parent Spaces for Space-governed commands; commands that declare room-local authority (such as directory room targets) use the target room's own power levels. The framework checks actor authority and Butler capability separately.
+- **Command chat boundary** (`command/`): parsing, argument validation, target resolution/expansion, Matrix + channel-policy checks, bounded handler contexts, confirmation/target state, filtered `ChatView`, per-feature originator/shared conversation keys, rate limits and pending bounds.
+- **Persistence** (`store/`): PocketBase collections with unique indexes and transactions for feature settings, channel policies, feature documents and durable jobs. Collection changes invalidate caches through collection-scoped hooks in `internal/app`.
+- **Runtime primitives** (`work/`): reconciling watchers, bounded token-bucket rate limits and per-key fair queues.
+
+`internal/assistant` only talks to the local model: it renders schema/prompt from the filtered view, validates structured output and hands proposals back to the router. It has no database or Matrix credentials.
+
+## Feature contracts
+
+Features provide metadata, command handlers, domain logic and declarations only:
+
+- **Access**: manifest default role or per-command override, evaluated by the framework per target scope.
+- **Chat policy**: disabled, `originator` (history scoped to the requesting user) or `shared` (explicit multi-user opt-in). Triggers are feature-owned and matched only when the feature is available for that actor/room.
+- **Channel access/policies**: default inherited or allowlist-only; owners narrow allowed commands and chat via `channel-policy`. Policies are stored in PocketBase and never widen Matrix authority.
+- **Actions and state**: features request Matrix intent through `Host.Actions/Members`, and store settings/state/jobs through `Host` wrappers.
+
+## AI and DoS flow
+
+1. Ingress rate limits reject floods before parsing or database work.
+2. Chat admission requires a mention or an eligible feature trigger; sender admission is checked.
+3. `Router.ChatView` filters features and commands by Matrix role, channel policy, target kind and chat mode. Only this view reaches the schema and prompt.
+4. The fair queue bounds total and per-conversation pending jobs; stale jobs expire. One worker matches the single inference slot.
+5. Model output is one typed proposal or reply. The router revalidates arguments, chat scope, channel policy and permissions; state changes wait for the same actor's confirmation.
+6. Pending target/confirmation state is bounded and expires; handlers run with timeouts; long work uses durable framework jobs with backoff.
+
+## Public directory
+
+`internal/features/publicdirectory` builds snapshots from cached Matrix state only: top-level Space communities with listed nested Spaces/channels, plus standalone top-level rooms. The public site serves only cached, fresh snapshots and fails closed on unavailable metadata.

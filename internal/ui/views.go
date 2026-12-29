@@ -103,6 +103,7 @@ type templateData struct {
 
 	// Page-specific fields.
 	Spaces        []*publicsite.Entry
+	Rooms         []*publicsite.Entry
 	EmptyStateKey string
 	Space         *publicsite.Entry
 	NoticeKey     string
@@ -131,6 +132,32 @@ func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
 		}
 		if a.ChannelCount != b.ChannelCount {
 			return a.ChannelCount > b.ChannelCount
+		}
+		if an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name); an != bn {
+			return an < bn
+		}
+		return a.RoomID < b.RoomID
+	})
+	return entries
+}
+
+func activeRooms(snap *publicsite.Snapshot) []*publicsite.Entry {
+	if snap == nil || !snap.Available {
+		return nil
+	}
+	entries := make([]*publicsite.Entry, 0, len(snap.Rooms))
+	for _, room := range snap.Rooms {
+		if room != nil {
+			entries = append(entries, room)
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.MemberCount != b.MemberCount {
+			return a.MemberCount > b.MemberCount
+		}
+		if a.ActivePeople != b.ActivePeople {
+			return a.ActivePeople > b.ActivePeople
 		}
 		if an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name); an != bn {
 			return an < bn

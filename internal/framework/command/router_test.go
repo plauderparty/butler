@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package commands_test
+package command_test
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +15,11 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/access"
-	"github.com/plauderparty/butler/internal/commands"
 	"github.com/plauderparty/butler/internal/events"
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	access "github.com/plauderparty/butler/internal/framework/access"
+	commands "github.com/plauderparty/butler/internal/framework/command"
+	frameworkstore "github.com/plauderparty/butler/internal/framework/store"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
@@ -31,7 +33,7 @@ type probeFeature struct {
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin, Chat: feature.ChatPolicy{Mode: feature.ChatShared}}
 }
 func (p *probeFeature) Register(h *feature.Host) error {
 	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Effect: feature.EffectReadOnly, Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -47,6 +49,35 @@ func (p *probeFeature) Register(h *feature.Host) error {
 				return "", false
 			}
 			return strings.TrimSpace(strings.TrimPrefix(text, "hey probe ")), true
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "owneronly", Summary: "owner scoped capture", Effect: feature.EffectReadOnly,
+		Access: &feature.AccessRule{Role: access.Owner},
+		Handler: func(_ context.Context, _ *feature.CommandContext) (feature.Response, error) {
+			return feature.Response{Text: "owner ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "localowner", Summary: "room-local owner capture", Effect: feature.EffectReadOnly,
+		Access: &feature.AccessRule{Role: access.Owner, RoomLocal: true},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			if c.Role != access.Owner {
+				return feature.Response{}, fmt.Errorf("expected local owner role")
+			}
+			return feature.Response{Text: "local owner ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "hidden", Summary: "hidden from chat", Effect: feature.EffectReadOnly, HiddenFromChat: true,
+		Handler: func(_ context.Context, _ *feature.CommandContext) (feature.Response, error) {
+			return feature.Response{Text: "hidden ok"}, nil
 		},
 	}); err != nil {
 		return err
@@ -67,8 +98,8 @@ type chatCapture struct {
 }
 
 func (c *chatCapture) Offer(msg commands.ChatMessage) { c.offers = append(c.offers, msg) }
-func (c *chatCapture) RecordExchange(room id.RoomID, userText, botText string) {
-	c.records = append(c.records, string(room)+"|"+userText+"|"+botText)
+func (c *chatCapture) RecordExchange(conversation, userText, botText string) {
+	c.records = append(c.records, conversation+"|"+userText+"|"+botText)
 }
 
 type harness struct {
@@ -78,6 +109,7 @@ type harness struct {
 	cmd   *commands.Router
 	probe *probeFeature
 	chat  *chatCapture
+	store *frameworkstore.Store
 }
 
 func newHarness(t *testing.T) *harness {
@@ -96,7 +128,7 @@ func newHarness(t *testing.T) *harness {
 	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, store); err != nil {
 		t.Fatal(err)
 	}
-	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, cmd: commands.New(fx.Bot, sp, reg, log)}
+	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, store: store, cmd: commands.New(fx.Bot, sp, reg, log)}
 }
 
 func (h *harness) enableChat() {
@@ -569,5 +601,111 @@ func TestChatActionExplicitTargetUsesNormalResolutionAndRoleChecks(t *testing.T)
 	})
 	if len(h.probe.calls) != before {
 		t.Fatal("mismatched target kind executed")
+	}
+}
+
+func TestPerCommandAccessUsesMatrixRoleOfTargetScope(t *testing.T) {
+	h := newHarness(t)
+	root, channel, owner, _ := setupSpace(t, h)
+	standalone := id.RoomID("!standalone:test")
+	roomOwner := id.UserID("@roomowner:test")
+	channelAdmin := id.UserID("@channeladmin:test")
+	testsupport.Room(t, h.fx.Bot, standalone, "Standalone", "room", event.JoinRuleInvite, roomOwner, map[id.UserID]int{roomOwner: 100})
+	h.message(t, standalone, roomOwner, "!butler probe owneronly")
+	if got := h.lastReply(t, standalone); got != "owner ok" {
+		t.Fatalf("standalone room owner denied: %q", got)
+	}
+	channel2 := id.RoomID("!channel2:test")
+	testsupport.Room(t, h.fx.Bot, channel2, "Channel 2", "room", event.JoinRuleInvite, channelAdmin, map[id.UserID]int{channelAdmin: 100})
+	testsupport.Child(t, h.fx.Bot, root, channel2, true)
+	h.message(t, channel2, channelAdmin, "!butler probe owneronly")
+	if got := h.lastReply(t, channel2); !contains(got, "Permission denied") {
+		t.Fatalf("channel-local admin bypassed Space scope: %q", got)
+	}
+	h.message(t, channel, owner, "!butler probe owneronly --room "+string(standalone))
+	// Space owner of the channel is not owner of an unrelated standalone room.
+	if got := h.lastReply(t, channel); !contains(got, "Permission denied") {
+		t.Fatalf("unrelated Space owner ran a room-scoped command: %q", got)
+	}
+}
+
+func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, channel, owner, _ := setupSpace(t, h)
+	ctx := context.Background()
+	if err := h.store.SetPolicy(ctx, frameworkstore.Policy{
+		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"show"}, Chat: "deny", ChangedBy: owner,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.message(t, channel, owner, "!butler probe show")
+	if len(h.probe.calls) != 1 {
+		t.Fatalf("allowed command failed: %s", h.lastReply(t, channel))
+	}
+	h.message(t, channel, owner, "!butler probe owneronly")
+	if got := h.lastReply(t, channel); !contains(got, "not enabled") {
+		t.Fatalf("channel policy did not restrict command: %q", got)
+	}
+	// Chat is denied in this channel even though the actor is an owner.
+	h.messageContent(t, channel, owner, map[string]any{
+		"msgtype": "m.text", "body": "@butler:test show status",
+		"m.mentions": map[string]any{"user_ids": []any{string(h.fx.Bot.UserID())}},
+	})
+	if len(h.chat.offers) != 0 {
+		t.Fatalf("chat policy deny still offered message: %+v", h.chat.offers)
+	}
+	if err := h.store.SetPolicy(ctx, frameworkstore.Policy{
+		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"show"}, Chat: "allow", ChangedBy: owner,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.messageContent(t, channel, owner, map[string]any{
+		"msgtype": "m.text", "body": "@butler:test show status",
+		"m.mentions": map[string]any{"user_ids": []any{string(h.fx.Bot.UserID())}},
+	})
+	if len(h.chat.offers) != 1 {
+		t.Fatalf("chat policy allow did not offer message: %d", len(h.chat.offers))
+	}
+	view := h.cmd.ChatView(h.chat.offers[0])
+	if len(view.Commands) != 1 || view.Commands[0].Spec.Name != "show" {
+		t.Fatalf("filtered chat view leaked commands: %+v", view.Commands)
+	}
+	_ = root
+}
+
+func TestRoomLocalAuthorityUsesTargetRoomPowerLevels(t *testing.T) {
+	h := newHarness(t)
+	root, channel, spaceOwner, _ := setupSpace(t, h)
+	localOwner := id.UserID("@localowner:test")
+	room := id.RoomID("!localroom:test")
+	testsupport.Room(t, h.fx.Bot, room, "Local room", "room", event.JoinRuleInvite, localOwner, map[id.UserID]int{localOwner: 100})
+	testsupport.Child(t, h.fx.Bot, root, room, true)
+	h.message(t, room, localOwner, "!butler probe localowner")
+	if got := h.lastReply(t, room); got != "local owner ok" {
+		t.Fatalf("room-local owner denied: %q", got)
+	}
+	// A Space owner has no room-level power here and must not bypass the
+	// room-local scope when the command explicitly chose that scope.
+	h.message(t, room, spaceOwner, "!butler probe localowner")
+	if got := h.lastReply(t, room); !contains(got, "Permission denied") {
+		t.Fatalf("space owner bypassed room-local authority: %q", got)
+	}
+	// The same actor can still run a Space-governed command on the channel.
+	h.message(t, channel, spaceOwner, "!butler probe show")
+	if len(h.probe.calls) != 1 {
+		t.Fatalf("space-governed command failed: %s", h.lastReply(t, channel))
+	}
+}
+
+func TestDirectChatCommandsRequireOperatorOrOwner(t *testing.T) {
+	h := newHarness(t)
+	_, _, _, member := setupSpace(t, h)
+	dm := id.RoomID("!dm-member:test")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, member, map[id.UserID]int{member: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	h.message(t, dm, member, "!butler help")
+	if got := h.lastReply(t, dm); !contains(got, "Permission denied") {
+		t.Fatalf("non-owner DM command was not denied: %q", got)
 	}
 }

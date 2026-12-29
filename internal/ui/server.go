@@ -242,6 +242,7 @@ func (s *Server) handleHome(re *core.RequestEvent) error {
 	data.Title = locz.T("meta.home.title")
 	data.Description = locz.T("meta.home.description")
 	data.Spaces = page.spaces
+	data.Rooms = activeRooms(page.snapshot)
 	data.EmptyStateKey = homeEmptyKey(page.directoryState)
 	return s.writePage(re, page.locale, "home", data, http.StatusOK, pageCacheTTL)
 }

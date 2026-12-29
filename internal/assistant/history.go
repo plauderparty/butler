@@ -5,8 +5,6 @@ package assistant
 import (
 	"sync"
 	"time"
-
-	"maunium.net/go/mautrix/id"
 )
 
 const (
@@ -28,17 +26,18 @@ func (e exchange) chars() int {
 	return len([]rune(e.user)) + len([]rune(e.bot))
 }
 
-// roomHistory is a bounded, in-memory follow-up context keyed only by room ID.
-// It is shared by eligible members of that room, never persisted and never
-// seeded from ordinary room traffic.
-type roomHistory struct {
-	mu    sync.Mutex
-	rooms map[id.RoomID][]exchange
-	now   func() time.Time
+// conversationHistory is bounded, in-memory follow-up context keyed by the
+// framework's conversation scope. Originator features get an actor-scoped
+// key; features that explicitly opt into shared chat get a room/feature key.
+type conversationHistory struct {
+	mu       sync.Mutex
+	convos   map[string][]exchange
+	now      func() time.Time
+	capacity int
 }
 
-func newRoomHistory() *roomHistory {
-	return &roomHistory{rooms: make(map[id.RoomID][]exchange), now: time.Now}
+func newConversationHistory() *conversationHistory {
+	return &conversationHistory{convos: make(map[string][]exchange), now: time.Now, capacity: historyMaxRooms}
 }
 
 func truncateRunes(text string, limit int) string {
@@ -52,15 +51,15 @@ func truncateRunes(text string, limit int) string {
 	return string(r[:limit])
 }
 
-func (h *roomHistory) Record(room id.RoomID, userText, botText string) {
-	if room == "" || userText == "" || botText == "" {
+func (h *conversationHistory) Record(conversation, userText, botText string) {
+	if conversation == "" || userText == "" || botText == "" {
 		return
 	}
 	now := h.now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pruneLocked(now)
-	items := append(h.rooms[room], exchange{
+	items := append(h.convos[conversation], exchange{
 		user: truncateRunes(userText, historyTextChars),
 		bot:  truncateRunes(botText, historyTextChars),
 		at:   now,
@@ -69,33 +68,31 @@ func (h *roomHistory) Record(room id.RoomID, userText, botText string) {
 		items = items[len(items)-historyMaxExchanges:]
 	}
 	items = trimHistoryChars(items)
-	h.rooms[room] = items
-	for len(h.rooms) > historyMaxRooms {
-		oldestRoom := id.RoomID("")
+	h.convos[conversation] = items
+	for len(h.convos) > h.capacity {
+		oldestKey := ""
 		var oldest time.Time
-		for candidate, exchanges := range h.rooms {
-			if candidate == room || len(exchanges) == 0 {
+		for key, exchanges := range h.convos {
+			if key == conversation || len(exchanges) == 0 {
 				continue
 			}
 			last := exchanges[len(exchanges)-1].at
-			if oldestRoom == "" || last.Before(oldest) {
-				oldestRoom, oldest = candidate, last
+			if oldestKey == "" || last.Before(oldest) {
+				oldestKey, oldest = key, last
 			}
 		}
-		if oldestRoom == "" {
+		if oldestKey == "" {
 			break
 		}
-		delete(h.rooms, oldestRoom)
+		delete(h.convos, oldestKey)
 	}
 }
 
-// Snapshot returns prior exchanges for a room. The current message is not yet
-// recorded, so it never appears in its own follow-up context.
-func (h *roomHistory) Snapshot(room id.RoomID) []exchange {
+func (h *conversationHistory) Snapshot(conversation string) []exchange {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pruneLocked(h.now())
-	items := h.rooms[room]
+	items := h.convos[conversation]
 	if len(items) == 0 {
 		return nil
 	}
@@ -105,8 +102,8 @@ func (h *roomHistory) Snapshot(room id.RoomID) []exchange {
 	return out
 }
 
-func (h *roomHistory) pruneLocked(now time.Time) {
-	for room, items := range h.rooms {
+func (h *conversationHistory) pruneLocked(now time.Time) {
+	for key, items := range h.convos {
 		kept := items[:0]
 		for _, item := range items {
 			if now.Sub(item.at) <= historyTTL {
@@ -114,10 +111,10 @@ func (h *roomHistory) pruneLocked(now time.Time) {
 			}
 		}
 		if len(kept) == 0 {
-			delete(h.rooms, room)
+			delete(h.convos, key)
 			continue
 		}
-		h.rooms[room] = kept
+		h.convos[key] = kept
 	}
 }
 

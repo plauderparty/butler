@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package feature
+package work
 
 import (
 	"context"
 	"time"
 )
 
-// WatcherOptions configures a debounced periodic feature worker.
+// WatcherOptions configures a debounced periodic worker.
 type WatcherOptions struct {
 	Interval time.Duration
 	Initial  time.Duration
@@ -16,7 +16,7 @@ type WatcherOptions struct {
 
 // RunWatcher runs work initially, on a fixed interval, and after wake signals
 // coalesced by a short debounce. It returns when ctx is cancelled.
-func RunWatcher(ctx context.Context, wake <-chan struct{}, opts WatcherOptions, work func(context.Context)) {
+func RunWatcher(ctx context.Context, wake <-chan struct{}, opts WatcherOptions, fn func(context.Context)) {
 	if opts.Interval <= 0 {
 		opts.Interval = time.Minute
 	}
@@ -46,6 +46,6 @@ func RunWatcher(ctx context.Context, wake <-chan struct{}, opts WatcherOptions, 
 				}
 			}
 		}
-		work(ctx)
+		fn(ctx)
 	}
 }

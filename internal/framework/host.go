@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package framework
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/events"
+	"github.com/plauderparty/butler/internal/framework/access"
+	"github.com/plauderparty/butler/internal/framework/store"
+	"github.com/plauderparty/butler/internal/framework/work"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/services/forcedjoin"
+	"github.com/plauderparty/butler/internal/spaces"
+)
+
+// Host is a feature's scoped access to framework services. It intentionally
+// exposes no Matrix client, PocketBase app or raw transport methods.
+type Host struct {
+	key       string
+	log       zerolog.Logger
+	bot       *matrix.Bot
+	spacesSvc *spaces.Service
+	forced    *forcedjoin.Service
+	store     *store.Store
+	registry  *Registry
+	bus       *events.Bus
+	rooms     *RoomsAPI
+	spaceAPI  *SpaceAPI
+	actions   *ActionsAPI
+	members   *MembersAPI
+	mu        sync.Mutex
+	commands  map[string]CommandSpec
+	triggers  []ChatTrigger
+	starters  []func(context.Context)
+}
+
+func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Service, bus *events.Bus, st *store.Store, registry *Registry) *Host {
+	h := &Host{
+		key: key, bot: bot, spacesSvc: sp, forced: fj, store: st, registry: registry, bus: bus,
+		log:      bot.Log().With().Str("component", "feature."+strings.ReplaceAll(key, "-", "_")).Logger(),
+		commands: make(map[string]CommandSpec),
+	}
+	h.rooms = &RoomsAPI{bot: bot, spaces: sp}
+	h.spaceAPI = &SpaceAPI{service: sp}
+	h.actions = &ActionsAPI{bot: bot}
+	h.members = &MembersAPI{bot: bot, forced: fj, actions: h.actions}
+	return h
+}
+
+func (h *Host) Key() string          { return h.key }
+func (h *Host) Log() zerolog.Logger  { return h.log }
+func (h *Host) UserID() id.UserID    { return h.bot.UserID() }
+func (h *Host) Rooms() *RoomsAPI     { return h.rooms }
+func (h *Host) Spaces() *SpaceAPI    { return h.spaceAPI }
+func (h *Host) Actions() *ActionsAPI { return h.actions }
+func (h *Host) Members() *MembersAPI { return h.members }
+func (h *Host) Ready() bool          { return h.bot.Ready() }
+
+func (h *Host) DirectoryEnabled() bool { return h.bot.Settings().DirectoryEnabled }
+
+func (h *Host) MaxSpaceDepth() int {
+	depth := h.bot.Settings().SpaceMaxDepth
+	if depth <= 0 {
+		depth = h.bot.Config().Matrix.SpaceMaxDepth
+	}
+	if depth <= 0 {
+		depth = 12
+	}
+	return depth
+}
+
+func (h *Host) OnReady(fn func(context.Context) error) {
+	if fn != nil {
+		h.bot.OnReady(fn)
+	}
+}
+
+// Role resolves the actor's Matrix-derived role for a target scope.
+func (h *Host) Role(actor id.UserID, kind Kind, roomID id.RoomID) access.Role {
+	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor)
+}
+
+func (h *Host) LocalRole(actor id.UserID, roomID id.RoomID) access.Role {
+	return h.spacesSvc.LocalRole(roomID, actor)
+}
+
+func (h *Host) Authorize(actor id.UserID, kind Kind, roomID id.RoomID, required access.Role) bool {
+	return h.Role(actor, kind, roomID).AtLeast(required)
+}
+
+// Subscribe registers a normalised event handler.
+func (h *Host) Subscribe(sub events.Subscription) {
+	if sub.Name == "" {
+		sub.Name = h.key
+	}
+	h.bus.Subscribe(sub)
+}
+
+// ChatTrigger registers an additional assistant address trigger for this
+// feature. Names are unique across compiled features.
+func (h *Host) ChatTrigger(trigger ChatTrigger) error {
+	if !validIdentifier(trigger.Name) || trigger.Match == nil {
+		return fmt.Errorf("feature %s: chat trigger requires lowercase name and match function", h.key)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, existing := range h.triggers {
+		if existing.Name == trigger.Name {
+			return fmt.Errorf("feature %s: duplicate chat trigger %s", h.key, trigger.Name)
+		}
+	}
+	h.triggers = append(h.triggers, trigger)
+	return nil
+}
+
+// Setting returns this feature's setting for one target.
+func (h *Host) Setting(targetType Kind, targetID id.RoomID) (Setting, bool, error) {
+	return h.store.Get(h.key, targetType, targetID)
+}
+
+// SetEnabled persists this feature's enabled flag and optional config.
+func (h *Host) SetEnabled(targetType Kind, targetID id.RoomID, enabled bool, cfg any, actor id.UserID) error {
+	return h.store.Set(h.key, targetType, targetID, enabled, cfg, actor)
+}
+
+// Enabled reports whether this feature is enabled for one target.
+func (h *Host) Enabled(targetType Kind, targetID id.RoomID) (bool, error) {
+	st, ok, err := h.store.Get(h.key, targetType, targetID)
+	if err != nil {
+		return false, err
+	}
+	return ok && st.Enabled, nil
+}
+
+func (h *Host) EnabledSettings() ([]Setting, error) { return h.store.Enabled(h.key) }
+func (h *Host) Settings() ([]Setting, error)        { return h.store.List(h.key) }
+
+// Documents returns a feature-scoped JSON state namespace persisted through
+// PocketBase. It is intended for small ordered feature state, not queues.
+func (h *Host) Documents(namespace string) *FeatureDocuments {
+	return &FeatureDocuments{store: h.store, feature: h.key, namespace: namespace}
+}
+
+type FeatureDocuments struct {
+	store     *store.Store
+	feature   string
+	namespace string
+}
+
+func (d *FeatureDocuments) GetRaw(ctx context.Context, key string) (json.RawMessage, bool, error) {
+	return d.store.GetDocument(ctx, d.feature, d.namespace, key)
+}
+
+func (d *FeatureDocuments) Get(ctx context.Context, key string, out any) (bool, error) {
+	raw, ok, err := d.store.GetDocument(ctx, d.feature, d.namespace, key)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (d *FeatureDocuments) Put(ctx context.Context, key string, value any) error {
+	return d.store.PutDocument(ctx, d.feature, d.namespace, key, value)
+}
+
+func (d *FeatureDocuments) Delete(ctx context.Context, key string) error {
+	return d.store.DeleteDocument(ctx, d.feature, d.namespace, key)
+}
+
+func (d *FeatureDocuments) List(ctx context.Context) ([]Document, error) {
+	return d.store.ListDocuments(ctx, d.feature, d.namespace)
+}
+
+// GetChannelPolicy reads the optional narrowing policy for a feature in a
+// channel. It returns false when the default policy applies.
+func (h *Host) GetChannelPolicy(ctx context.Context, feature string, roomID id.RoomID) (Policy, bool, error) {
+	return h.store.GetPolicy(ctx, feature, roomID)
+}
+
+func (h *Host) SetChannelPolicy(ctx context.Context, policy Policy) error {
+	return h.store.SetPolicy(ctx, policy)
+}
+
+func (h *Host) DeleteChannelPolicy(ctx context.Context, feature string, roomID id.RoomID) error {
+	return h.store.DeletePolicy(ctx, feature, roomID)
+}
+
+func (h *Host) ListChannelPolicies(ctx context.Context, feature string) ([]Policy, error) {
+	return h.store.ListPolicies(ctx, feature)
+}
+
+// FeatureManifest and FeatureCommands let a management feature validate
+// policy targets without exposing the whole registry.
+func (h *Host) FeatureManifest(key string) (Manifest, bool) {
+	if h.registry == nil {
+		return Manifest{}, false
+	}
+	return h.registry.Manifest(key)
+}
+
+func (h *Host) FeatureKeys() []string {
+	if h.registry == nil {
+		return nil
+	}
+	manifests := h.registry.Features()
+	out := make([]string, 0, len(manifests))
+	for _, m := range manifests {
+		out = append(out, m.Key)
+	}
+	return out
+}
+
+func (h *Host) FeatureCommandNames(key string) []string {
+	if h.registry == nil {
+		return nil
+	}
+	commands := h.registry.Commands(key)
+	out := make([]string, 0, len(commands))
+	for _, spec := range commands {
+		out = append(out, spec.Name)
+	}
+	return out
+}
+
+// Jobs returns a feature-scoped durable job queue. Deduplication, retry timing
+// and lifecycle fields are owned by the framework store.
+func (h *Host) Jobs(queue string) *JobQueue {
+	return h.store.Jobs(h.key, queue)
+}
+
+// OnStart registers a background worker invoked once after framework services
+// are ready. Workers must return when ctx is cancelled.
+func (h *Host) OnStart(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	h.starters = append(h.starters, fn)
+	h.mu.Unlock()
+}
+
+// RunCommand invokes a command handler with a bounded context.
+// Work helpers re-exported for feature workers.
+type WatcherOptions = work.WatcherOptions
+
+func RunWatcher(ctx context.Context, wake <-chan struct{}, opts work.WatcherOptions, fn func(context.Context)) {
+	work.RunWatcher(ctx, wake, opts, fn)
+}
+
+func (h *Host) RunCommand(ctx context.Context, spec CommandSpec, cctx *CommandContext) (Response, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return spec.Handler(runCtx, cctx)
+}

@@ -7,7 +7,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/plauderparty/butler/internal/feature"
+	feature "github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -58,7 +59,7 @@ func TestSchemaProjectsParametersAndRequiredness(t *testing.T) {
 	if len(targetKinds) != 1 || targetKinds[0] != "space" {
 		t.Fatalf("target kinds = %#v", targetKinds)
 	}
-	prompt := buildSystemPrompt(catalog)
+	prompt := buildSystemPrompt(catalog, command.ChatView{})
 	if !containsText(prompt, "probe.change") || !containsText(prompt, "mode (required)") || !containsText(prompt, "user (optional)") {
 		t.Fatalf("prompt lacks generated command metadata:\n%s", prompt)
 	}

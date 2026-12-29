@@ -531,3 +531,14 @@ func assertOrder(t *testing.T, body string, values []string) {
 		last = index
 	}
 }
+
+func TestHomeListsStandalonePublicRooms(t *testing.T) {
+	room := &publicsite.Entry{RoomID: "!lobby:test", Name: "Lobby", Kind: pb.RoomTypeRoom, Public: true, MemberCount: 4, ActivePeople: 1}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Rooms: []*publicsite.Entry{room}}, true, nil)
+	res := f.get(t, "/en/")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d", res.Code)
+	}
+	body := res.Body.String()
+	assertContains(t, body, "Public rooms", "Lobby", `href="https://matrix.to/#/!lobby:test"`)
+}
