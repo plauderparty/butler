@@ -80,7 +80,7 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 			if !ok {
 				continue
 			}
-			if _, ok := r.chatChoices(ctx, manifest, resolved, o, nil); !ok {
+			if _, ok := r.chatPlan(ctx, o, manifest, resolved, nil); !ok {
 				continue
 			}
 			var model framework.ModelHint
@@ -140,48 +140,43 @@ func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Ma
 		if spec.HiddenFromChat {
 			continue
 		}
-		if _, ok := r.chatChoices(ctx, manifest, spec, o, nil); ok {
+		if _, ok := r.chatPlan(ctx, o, manifest, spec, nil); ok {
 			return true
 		}
 	}
 	return false
 }
 
-// chatChoices returns the authorized target choices for one chat-exposed
-// command in this origin. It applies channel policy and the actor's Matrix
-// role at each target, but not source-room feature chat policy (checked by the
-// caller before building a view or handling an invocation).
-func (r *Router) chatChoices(ctx context.Context, manifest framework.Manifest, spec framework.CommandSpec, o origin, args framework.Arguments) ([]targetChoice, bool) {
-	if !o.valid() {
-		return nil, false
+// chatPlan is the single assistant-side command planner. It combines chat
+// policy, the direct/group surface, source-room policy and the same target
+// planning pipeline used by typed commands. A plan is returned only when the
+// assistant can actually submit it; target choice remains framework-owned.
+func (r *Router) chatPlan(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments) (targetPlan, bool) {
+	if !o.valid() || spec.HiddenFromChat || (spec.DirectOnly && !o.IsDM) ||
+		!r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
+		return targetPlan{}, false
 	}
 	if o.IsDM {
 		if !r.actorInDM(o.Actor) {
-			return nil, false
+			return targetPlan{}, false
 		}
 	} else {
 		info, ok := r.bot.RoomInfo(o.RoomID)
 		if !ok || info.Membership != event.MembershipJoin || r.bot.IsProtectedRoom(o.RoomID) {
-			return nil, false
+			return targetPlan{}, false
 		}
 		if ok, _ := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
-			return nil, false
+			return targetPlan{}, false
 		}
 	}
-	choices, err := r.commandTargets(ctx, o, manifest, spec, args)
-	if err != nil {
-		return nil, false
+	plan, err := r.planTargetChoices(ctx, o, manifest, spec, surfaceAssistant, args)
+	if err != nil || plan.problem != "" {
+		return targetPlan{}, false
 	}
-	return choices, len(choices) > 0
-}
-
-// chatCommandChoices includes the chat-only feature and visibility checks in
-// addition to the shared target scope used by the filtered tool view.
-func (r *Router) chatCommandChoices(ctx context.Context, manifest framework.Manifest, spec framework.CommandSpec, o origin, args framework.Arguments) ([]targetChoice, bool) {
-	if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
-		return nil, false
+	if !plan.hasTarget && !plan.needsChoice {
+		return targetPlan{}, false
 	}
-	return r.chatChoices(ctx, manifest, spec, o, args)
+	return plan, true
 }
 
 // normalizeChatText strips outer whitespace, records the visible rune count
@@ -339,9 +334,6 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	if prep.problem != "" {
 		return r.send(ctx, msg.Event, prep.problem, surfaceAssistant.origin())
 	}
-	if prep.plan.problem != "" {
-		return r.send(ctx, msg.Event, prep.plan.problem, surfaceAssistant.origin())
-	}
 	if prep.plan.needsChoice {
 		return r.promptChatTarget(ctx, msg, prep.manifest, prep.spec, prep.args, prep.plan.choices)
 	}
@@ -355,7 +347,7 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 // preparation and execution still revalidates authorization.
 func (r *Router) ValidateToolProposal(ctx context.Context, msg ChatMessage, call ToolCall) bool {
 	prep := r.prepareToolCall(ctx, msg, call)
-	if prep.problem != "" || prep.plan.problem != "" {
+	if prep.problem != "" {
 		return false
 	}
 	if prep.plan.needsChoice {
@@ -400,14 +392,11 @@ func (r *Router) prepareToolCall(ctx context.Context, msg ChatMessage, call Tool
 	if err != nil {
 		return preparedToolCall{problem: "Invalid arguments: " + err.Error()}
 	}
-	choices, ok := r.chatCommandChoices(ctx, manifest, spec, o, args)
+	plan, ok := r.chatPlan(ctx, o, manifest, spec, args)
 	if !ok {
 		return preparedToolCall{problem: "That command is not available to you here."}
 	}
-	return preparedToolCall{
-		o: o, manifest: manifest, spec: spec, args: args,
-		plan: r.planTarget(ctx, o, manifest, spec, surfaceAssistant, args, choices),
-	}
+	return preparedToolCall{o: o, manifest: manifest, spec: spec, args: args, plan: plan}
 }
 
 func (r *Router) originForMessage(msg ChatMessage) (origin, bool) {

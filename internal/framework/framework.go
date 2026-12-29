@@ -110,6 +110,12 @@ type ModelParameterResolver func(context.Context, TargetQuery) ([]Parameter, err
 // before execution so a stale proposal can never bypass validation.
 type CommandPreflight func(context.Context, *CommandContext) error
 
+// CommandApplicability reports whether a command has a useful operation for
+// the resolved target right now. It controls target choices and assistant
+// discovery only. It must be read-only and never grants authority; execution
+// and handlers still perform every authorization and precondition check.
+type CommandApplicability func(context.Context, *CommandContext) bool
+
 type Response struct {
 	Text string
 }
@@ -205,6 +211,17 @@ type CommandSpec struct {
 	// instructions after it. When empty, a generic summary is used.
 	Confirm string
 	Targets []spaces.Kind // empty means both Space and room
+	// DirectOnly limits a command to Butler's direct chat. Administrative and
+	// configuration commands use it so group participants see the same member
+	// capabilities regardless of their Matrix role. This is a surface rule in
+	// addition to, never instead of, target authorization.
+	DirectOnly bool
+	// Applicable optional narrows target choices to operations that currently
+	// have a useful effect for that target (for example, enabling only a
+	// configured-but-disabled feature). It is evaluated read-only for chooser
+	// and assistant discovery; explicit commands and execution still run their
+	// own validation.
+	Applicable CommandApplicability
 	// ContextOnly binds the command to the room where it was invoked instead
 	// of asking the actor to select a target. It is used for member commands
 	// whose object is the caller's configured request context or active

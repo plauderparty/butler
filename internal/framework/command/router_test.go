@@ -40,6 +40,9 @@ type probeFeature struct {
 	directCalls      []*feature.CommandContext
 	directPreflights int
 	dynamicCalls     []*feature.CommandContext
+	adminCalls       []*feature.CommandContext
+	conditionalCalls []*feature.CommandContext
+	applicableTarget id.RoomID
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
@@ -146,6 +149,31 @@ func (p *probeFeature) Register(h *feature.Host) error {
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.managedCalls = append(p.managedCalls, c)
 			return feature.Response{Text: "managed ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "adminonly", Summary: "direct-chat only", DirectOnly: true,
+		Targets: []feature.Kind{feature.KindSpace}, Effect: feature.EffectReadOnly,
+		Model: &feature.ModelHint{Name: "probe_adminonly", Description: "admin only"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.adminCalls = append(p.adminCalls, c)
+			return feature.Response{Text: "admin ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "conditional", Summary: "conditionally applicable",
+		Targets: []feature.Kind{feature.KindSpace}, Effect: feature.EffectReadOnly,
+		Model: &feature.ModelHint{Name: "probe_conditional", Description: "conditional"},
+		Applicable: func(_ context.Context, c *feature.CommandContext) bool {
+			return p.applicableTarget != "" && c.Target.ID == p.applicableTarget
+		},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.conditionalCalls = append(p.conditionalCalls, c)
+			return feature.Response{Text: "conditional ok"}, nil
 		},
 	}); err != nil {
 		return err
@@ -410,9 +438,10 @@ func TestTargetPromptGroupsSortsAndOmitsEmptySections(t *testing.T) {
 		dm := id.RoomID("!dm:test")
 		addDM(t, h, dm, owner)
 		testsupport.Room(t, h.fx.Bot, "!only-room:test", "Only Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+		testsupport.Room(t, h.fx.Bot, "!second-room:test", "Second Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 		h.message(t, dm, owner, "!butler probe show")
 		prompt := h.lastReply(t, dm)
-		if !contains(prompt, "Rooms:\n1. Only Room") || contains(prompt, "Spaces:") {
+		if !contains(prompt, "Rooms:\n1. Only Room\n2. Second Room") || contains(prompt, "Spaces:") {
 			t.Fatalf("prompt = %q", prompt)
 		}
 	})
@@ -423,9 +452,10 @@ func TestTargetPromptGroupsSortsAndOmitsEmptySections(t *testing.T) {
 		dm := id.RoomID("!dm:test")
 		addDM(t, h, dm, owner)
 		testsupport.Room(t, h.fx.Bot, "!only-space:test", "Only Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+		testsupport.Room(t, h.fx.Bot, "!second-space:test", "Second Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 		h.message(t, dm, owner, "!butler probe show")
 		prompt := h.lastReply(t, dm)
-		if !contains(prompt, "Spaces:\n1. Only Space") || contains(prompt, "Rooms:") {
+		if !contains(prompt, "Spaces:\n1. Only Space\n2. Second Space") || contains(prompt, "Rooms:") {
 			t.Fatalf("prompt = %q", prompt)
 		}
 	})
@@ -609,6 +639,7 @@ func TestServerlessRoomIDTargetsAndConfirmation(t *testing.T) {
 	spaceID := id.RoomID("!serverless-voice-space")
 	channelID := id.RoomID("!serverless-request-room")
 	testsupport.Room(t, h.fx.Bot, spaceID, "Voice Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, h.fx.Bot, "!other-space:test", "Zulu Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	testsupport.Room(t, h.fx.Bot, channelID, "Request Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	testsupport.Child(t, h.fx.Bot, spaceID, channelID, true)
 

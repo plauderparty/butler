@@ -149,6 +149,19 @@ func (h *Host) Enabled(targetType Kind, targetID id.RoomID) (bool, error) {
 	return ok && st.Enabled, nil
 }
 
+// EnabledSpaceApplicability exposes the standard enable/disable discovery
+// rule without duplicating settings interpretation in each feature. It is
+// advisory: handlers and authorization still run at execution.
+func (h *Host) EnabledSpaceApplicability(enabled bool) CommandApplicability {
+	return func(_ context.Context, c *CommandContext) bool {
+		if c == nil || c.Target.Kind != KindSpace {
+			return false
+		}
+		current, err := h.Enabled(KindSpace, c.Target.ID)
+		return err == nil && current == enabled
+	}
+}
+
 func (h *Host) EnabledSettings() ([]Setting, error) {
 	items, err := h.store.Enabled(h.key)
 	return h.visibleSettings(items), err

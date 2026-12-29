@@ -98,6 +98,9 @@ func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, co
 // tool calls and confirmations all use it, with chat=false only for the
 // operator command surface.
 func (r *Router) authorizationError(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, surface commandSurface) (access.Role, string) {
+	if spec.DirectOnly && !o.IsDM {
+		return access.Member, "This command is only available in a direct chat with Butler."
+	}
 	if surface.chat() {
 		if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
 			return access.Member, "That command is not available to chat."

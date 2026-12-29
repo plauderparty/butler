@@ -36,6 +36,8 @@ func commandUsage(featureKey string, spec framework.CommandSpec) string {
 		}
 	}
 	switch {
+	case spec.ContextOnly:
+		return b.String()
 	case len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindSpace:
 		b.WriteString(" [--space <id|alias>]")
 	case len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom:
@@ -69,23 +71,35 @@ func confirmationPreview(manifest framework.Manifest, spec framework.CommandSpec
 	return b.String()
 }
 
-func (r *Router) helpText() string {
+func (r *Router) helpText(isDM bool) string {
 	var b strings.Builder
 	b.WriteString("Butler commands\nUsage: !butler <feature> <command> [--space <id|alias> | --room <id|alias>]\n\nFeatures:\n")
 	for _, m := range r.registry.Features() {
+		if !isDM {
+			visible := false
+			for _, spec := range r.registry.Commands(m.Key) {
+				if !spec.DirectOnly {
+					visible = true
+					break
+				}
+			}
+			if !visible {
+				continue
+			}
+		}
 		fmt.Fprintf(&b, "- %s: %s (requires %s)\n", m.Key, m.Description, m.Role.String())
 	}
-	b.WriteString("\nIn a Space chat the current Space and its whole subtree is the default target. In a channel chat only that channel is the default. In a direct chat Butler asks for the target.")
+	b.WriteString("\nCommands use the current conversation by default. Administrative commands are available only in a direct chat with Butler.")
 	b.WriteString("\nAliases must include their server (#alias:server). Matrix room and user mentions from rich-text clients are resolved through their link targets.")
 	return b.String()
 }
 
-func (r *Router) featureHelp(key string) string {
+func (r *Router) featureHelp(key string, isDM bool) string {
 	m, _ := r.registry.Manifest(key)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s — %s\n", m.Name, m.Description)
 	for _, spec := range r.registry.Commands(key) {
-		if spec.Hidden {
+		if spec.Hidden || (spec.DirectOnly && !isDM) {
 			continue
 		}
 		fmt.Fprintf(&b, "- %s: %s (requires %s)\n", commandUsage(key, spec), spec.Summary, spec.MinimumRole(m).String())

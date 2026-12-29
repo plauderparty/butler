@@ -133,7 +133,7 @@ func (r *Router) eligibleTarget(o origin, manifest framework.Manifest, spec fram
 // still passes selectableRoom and eligibleTarget before it becomes selectable
 // or model-visible.
 func (r *Router) commandTargets(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments) ([]targetChoice, error) {
-	if !o.valid() {
+	if !o.valid() || (spec.DirectOnly && !o.IsDM) {
 		return nil, nil
 	}
 	if spec.ContextOnly {
@@ -193,6 +193,36 @@ func (r *Router) commandTargets(ctx context.Context, o origin, manifest framewor
 	}
 	sortTargetChoices(out)
 	return out, nil
+}
+
+// planTargetChoices is the shared discovery pipeline for typed commands,
+// choosers and assistant actions. Authorization remains in execute; this
+// function only narrows useful choices and makes the implicit-target decision.
+func (r *Router) planTargetChoices(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, args framework.Arguments) (targetPlan, error) {
+	choices, err := r.commandTargets(ctx, o, manifest, spec, args)
+	if err != nil {
+		return targetPlan{}, err
+	}
+	choices = r.applicableChoices(ctx, o, manifest, spec, args, choices)
+	return r.planTarget(ctx, o, manifest, spec, surface, args, choices), nil
+}
+
+// applicableChoices removes targets for which a command has no useful
+// operation right now. It is used for user-facing target choosers and for
+// model discovery. It deliberately does not narrow authorization: explicit
+// commands reach the handler and can explain why nothing would change.
+func (r *Router) applicableChoices(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, choices []targetChoice) []targetChoice {
+	if spec.Applicable == nil || len(choices) == 0 {
+		return choices
+	}
+	out := make([]targetChoice, 0, len(choices))
+	for _, choice := range choices {
+		cctx := r.commandContext(ctx, o, manifest, spec, framework.Target{Kind: choice.Kind, ID: choice.ID}, args, r.roleFor(o.Actor, choice.Kind, choice.ID, spec))
+		if spec.Applicable(ctx, cctx) {
+			out = append(out, choice)
+		}
+	}
+	return out
 }
 
 // currentKindAllowed reports whether a command can act on the current
@@ -284,6 +314,9 @@ func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Ma
 		return targetPlan{problem: r.missingTargetProblem(ctx, o, manifest, spec, surface, args)}
 	}
 	if o.IsDM {
+		if len(choices) == 1 {
+			return targetPlan{target: targetForChoice(choices[0]), hasTarget: true}
+		}
 		return targetPlan{choices: choices, needsChoice: true}
 	}
 	if selected, ok := currentChoice(o, choices); ok {
@@ -311,6 +344,9 @@ func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Ma
 }
 
 func (r *Router) missingTargetProblem(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, args framework.Arguments) string {
+	if spec.Applicable != nil {
+		return "No eligible Space or room currently has a use for this action."
+	}
 	if spec.ResolveTargets != nil {
 		return fmt.Sprintf("%s has no eligible target available here.", manifest.Name)
 	}

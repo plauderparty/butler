@@ -162,7 +162,7 @@ func messageBody(evt *event.Event) string {
 func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool, text string) {
 	args := strings.Fields(text)
 	if len(args) == 0 || strings.EqualFold(args[0], "help") {
-		r.reply(ctx, evt, r.helpText())
+		r.reply(ctx, evt, r.helpText(isDM))
 		return
 	}
 	featureKey := strings.ToLower(args[0])
@@ -177,7 +177,7 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 				return
 			}
 		}
-		r.reply(ctx, evt, r.featureHelp(featureKey))
+		r.reply(ctx, evt, r.featureHelp(featureKey, isDM))
 		return
 	}
 	command := strings.ToLower(args[1])
@@ -187,7 +187,7 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 		var hasDefault bool
 		spec, manifest, hasDefault = r.registry.DefaultCommand(featureKey)
 		if !hasDefault {
-			r.reply(ctx, evt, fmt.Sprintf("Unknown command %s for %s.\n%s", command, featureKey, r.featureHelp(featureKey)))
+			r.reply(ctx, evt, fmt.Sprintf("Unknown command %s for %s.\n%s", command, featureKey, r.featureHelp(featureKey, isDM)))
 			return
 		}
 		rawArgs = args[1:]
@@ -223,6 +223,10 @@ func parseCLIArguments(spec framework.CommandSpec, positional []string) (framewo
 }
 
 func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, featureKey string, spec framework.CommandSpec, manifest framework.Manifest, rest []string, explicit *explicitTarget) {
+	if spec.DirectOnly && !isDM {
+		r.reply(ctx, evt, "This command is only available in a direct chat with Butler.")
+		return
+	}
 	arguments, err := parseCLIArguments(spec, rest)
 	if err != nil {
 		r.reply(ctx, evt, fmt.Sprintf("%s\nUsage: %s", err.Error(), commandUsage(featureKey, spec)))
@@ -246,12 +250,11 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.execute(ctx, evt, o, manifest, spec, target, arguments, surfaceCommand)
 		return
 	}
-	choices, err := r.commandTargets(ctx, o, manifest, spec, arguments)
+	plan, err := r.planTargetChoices(ctx, o, manifest, spec, surfaceCommand, arguments)
 	if err != nil {
 		r.reply(ctx, evt, "Error: "+err.Error())
 		return
 	}
-	plan := r.planTarget(ctx, o, manifest, spec, surfaceCommand, arguments, choices)
 	if plan.problem != "" {
 		r.reply(ctx, evt, plan.problem)
 		return
@@ -261,7 +264,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		return
 	}
 	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
-	choices = capChoices(plan.choices)
+	choices := capChoices(plan.choices)
 	if r.setPending(key, pendingFlow{
 		kind: pendingTarget, surface: surfaceCommand,
 		feature: manifest.Key, command: spec.Name, arguments: arguments,
@@ -308,11 +311,14 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, o origin, manife
 	if problem != "" {
 		return r.send(ctx, evt, problem, surface.origin())
 	}
+	cctx := r.commandContext(ctx, o, manifest, spec, target, args, role)
+	if surface.chat() && spec.Applicable != nil && !spec.Applicable(ctx, cctx) {
+		return r.send(ctx, evt, "That action is no longer available for this target.", surface.origin())
+	}
 	if !r.commandGate.TryStart(string(o.Actor)) {
 		return r.send(ctx, evt, "Please wait a second before running another command.", surface.origin())
 	}
 	defer r.commandGate.Finish(string(o.Actor))
-	cctx := r.commandContext(ctx, o, manifest, spec, target, args, role)
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	if err := invokePreflight(runCtx, spec, cctx); err != nil {

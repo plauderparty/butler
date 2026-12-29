@@ -441,6 +441,7 @@ func TestProtectedRoomIsNeverOfferedOrExecuted(t *testing.T) {
 	protected := id.RoomID("!protected:test")
 	addSpace(t, h, root, "Root", owner)
 	addRoomUnder(t, h, ordinary, "Ordinary Room", root, owner)
+	addRoomUnder(t, h, "!ordinary-two:test", "Second Ordinary Room", root, owner)
 	testsupport.Room(t, h.fx.Bot, protected, "Plauder Admin Room", "room", event.JoinRuleInvite, owner,
 		map[id.UserID]int{owner: 100, botID: 100, "@conduit:test": 100})
 	testsupport.Child(t, h.fx.Bot, root, protected, true)
