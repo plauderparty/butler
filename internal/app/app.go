@@ -18,6 +18,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"github.com/rs/zerolog"
 
+	"github.com/plauderparty/butler/internal/assistant"
 	avatarreconciler "github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/commands"
 	"github.com/plauderparty/butler/internal/config"
@@ -57,6 +58,7 @@ type App struct {
 	site       *publicsite.Service
 	guard      *guard.Service
 	commands   *commands.Router
+	chat       *assistant.Service
 	web        *ui.Server
 
 	ctx          context.Context
@@ -176,6 +178,15 @@ func (a *App) start(pbApp core.App) error {
 	a.site.Subscribe(a.bus)
 
 	a.commands = commands.New(bot, a.spaces, a.registry, a.log)
+	if a.cfg.Assistant.Enabled {
+		chat, err := assistant.New(a.cfg.Assistant, a.registry, a.commands, a.log)
+		if err != nil {
+			a.shutdown()
+			return fmt.Errorf("create assistant: %w", err)
+		}
+		a.chat = chat
+		a.commands.SetChat(chat)
+	}
 	bot.SetSink(a.commands)
 	a.guard = guard.New(bot, a.spaces, a.bus, a.log)
 
@@ -192,6 +203,9 @@ func (a *App) start(pbApp core.App) error {
 		return fmt.Errorf("start matrix client: %w", err)
 	}
 	a.guard.Start(a.ctx)
+	if a.chat != nil {
+		a.chat.Start(a.ctx)
+	}
 	a.registry.StartAll(a.ctx)
 	a.site.Start(a.ctx)
 
@@ -217,6 +231,9 @@ func (a *App) shutdown() {
 		}
 		if a.guard != nil {
 			a.guard.Wait()
+		}
+		if a.chat != nil {
+			a.chat.Wait()
 		}
 		if a.registry != nil {
 			a.registry.Wait()

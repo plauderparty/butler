@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
+	"unicode"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -52,15 +54,116 @@ type Response struct {
 
 type CommandHandler func(context.Context, *CommandContext) (Response, error)
 
+// ParameterType controls how a command parameter is parsed and described.
+// Parameters are single Matrix-safe tokens; free-form text is deliberately not
+// accepted because the same definitions drive the command line and assistant.
+type ParameterType string
+
+const (
+	ParameterWord ParameterType = "word"
+	ParameterUser ParameterType = "user"
+	ParameterEnum ParameterType = "enum"
+)
+
+// Parameter describes one command argument. The order of Parameters is also
+// the positional order used by the !butler command syntax.
+type Parameter struct {
+	Name     string        `json:"name"`
+	Summary  string        `json:"summary"`
+	Type     ParameterType `json:"type"`
+	Required bool          `json:"required"`
+	Values   []string      `json:"values,omitempty"` // canonical values for ParameterEnum
+}
+
+// Effect declares whether a command may be executed directly by the assistant.
+// Commands that change state require an explicit framework-owned confirmation
+// before the assistant may run them.
+type Effect string
+
+const (
+	EffectReadOnly    Effect = "read"
+	EffectChange      Effect = "change"
+	EffectDestructive Effect = "destructive"
+)
+
+// Arguments contains validated, canonical command arguments keyed by the
+// parameter names declared in CommandSpec.Parameters.
+type Arguments map[string]string
+
+func (a Arguments) String(name string) string { return a[name] }
+
+// ChatTrigger lets a feature declare an additional way a message can address
+// the assistant, such as a word, prefix or every message. It only changes how
+// a message is recognised and which text remains; sender eligibility, role
+// checks and confirmations remain enforced by the command router.
+type ChatTrigger struct {
+	Name  string
+	Match func(text string) (remaining string, matched bool)
+}
+
 type CommandSpec struct {
-	Name    string
-	Summary string
-	Usage   string
-	Targets []spaces.Kind // empty means both Space and room
+	Name       string
+	Summary    string
+	Targets    []spaces.Kind // empty means both Space and room
+	Parameters []Parameter
+	Effect     Effect
 	// Default marks the feature's fallback command used when the first argument
 	// is not a registered command name (or no command argument is given).
 	Default bool
 	Handler CommandHandler
+}
+
+// ValidateArguments validates an untrusted named argument set against the
+// command declaration and returns canonical values. Missing optional values
+// are omitted from the result.
+func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, error) {
+	known := make(map[string]Parameter, len(s.Parameters))
+	for _, p := range s.Parameters {
+		known[p.Name] = p
+	}
+	for name := range input {
+		if _, ok := known[name]; !ok {
+			return nil, fmt.Errorf("unknown parameter %q", name)
+		}
+	}
+	out := make(Arguments)
+	for _, p := range s.Parameters {
+		raw, supplied := input[p.Name]
+		if !supplied {
+			if p.Required {
+				return nil, fmt.Errorf("%s is required", p.Name)
+			}
+			continue
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil, fmt.Errorf("%s must not be empty", p.Name)
+		}
+		if len([]rune(raw)) > 255 || strings.IndexFunc(raw, func(r rune) bool {
+			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
+		}) >= 0 || strings.ContainsAny(raw, " \t\r\n") {
+			return nil, fmt.Errorf("%s must be one token without control characters", p.Name)
+		}
+		switch p.Type {
+		case ParameterWord, ParameterUser:
+			out[p.Name] = raw
+		case ParameterEnum:
+			found := ""
+			for _, value := range p.Values {
+				if strings.EqualFold(value, raw) {
+					found = value
+					break
+				}
+			}
+			if found == "" {
+				return nil, fmt.Errorf("%s must be one of: %s", p.Name, strings.Join(p.Values, ", "))
+			}
+			out[p.Name] = found
+		default:
+			return nil, fmt.Errorf("%s has unsupported type %q", p.Name, p.Type)
+		}
+	}
+	return out, nil
 }
 
 type CommandContext struct {
@@ -71,7 +174,7 @@ type CommandContext struct {
 	SourceRoom id.RoomID
 	InDM       bool
 	Target     Target
-	Args       []string
+	Arguments  Arguments
 }
 
 type Host struct {
@@ -83,12 +186,30 @@ type Host struct {
 	store      *Store
 	mu         sync.Mutex
 	commands   map[string]CommandSpec
+	triggers   []ChatTrigger
 	starters   []func(context.Context)
 }
 
 func (h *Host) Bot() *matrix.Bot                { return h.bot }
 func (h *Host) Spaces() *spaces.Service         { return h.spaces }
 func (h *Host) ForcedJoin() *forcedjoin.Service { return h.forcedJoin }
+
+// ChatTrigger registers an additional assistant address trigger for this
+// feature. Names are unique across compiled features.
+func (h *Host) ChatTrigger(trigger ChatTrigger) error {
+	if !validIdentifier(trigger.Name) || trigger.Match == nil {
+		return fmt.Errorf("feature %s: chat trigger requires lowercase name and match function", h.key)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, existing := range h.triggers {
+		if existing.Name == trigger.Name {
+			return fmt.Errorf("feature %s: duplicate chat trigger %s", h.key, trigger.Name)
+		}
+	}
+	h.triggers = append(h.triggers, trigger)
+	return nil
+}
 
 func (h *Host) Subscribe(sub events.Subscription) {
 	if sub.Name == "" {
@@ -139,8 +260,8 @@ func (h *Host) OnStart(fn func(context.Context)) {
 }
 
 func (h *Host) Command(spec CommandSpec) error {
-	if spec.Name == "" || spec.Handler == nil {
-		return fmt.Errorf("feature %s: command name and handler are required", h.key)
+	if err := validateCommandSpec(spec); err != nil {
+		return fmt.Errorf("feature %s: %w", h.key, err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -161,12 +282,76 @@ func (h *Host) Command(spec CommandSpec) error {
 	return nil
 }
 
+func validIdentifier(value string) bool {
+	if value == "" || value[0] < 'a' || value[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validateCommandSpec(spec CommandSpec) error {
+	if !validIdentifier(spec.Name) || spec.Handler == nil {
+		return errors.New("command name (lowercase identifier) and handler are required")
+	}
+	if spec.Summary == "" {
+		return errors.New("command summary is required")
+	}
+	switch spec.Effect {
+	case EffectReadOnly, EffectChange, EffectDestructive:
+	default:
+		return fmt.Errorf("command %s has invalid effect %q", spec.Name, spec.Effect)
+	}
+	for _, kind := range spec.Targets {
+		if kind != spaces.KindSpace && kind != spaces.KindRoom {
+			return fmt.Errorf("command %s has invalid target kind %q", spec.Name, kind)
+		}
+	}
+	seen := make(map[string]bool, len(spec.Parameters))
+	for _, p := range spec.Parameters {
+		if !validIdentifier(p.Name) || p.Summary == "" {
+			return fmt.Errorf("command %s parameter requires lowercase identifier name and summary", spec.Name)
+		}
+		if seen[p.Name] {
+			return fmt.Errorf("command %s has duplicate parameter %s", spec.Name, p.Name)
+		}
+		seen[p.Name] = true
+		switch p.Type {
+		case ParameterWord, ParameterUser:
+			if len(p.Values) > 0 {
+				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
+			}
+		case ParameterEnum:
+			if len(p.Values) == 0 {
+				return fmt.Errorf("command %s enum parameter %s requires values", spec.Name, p.Name)
+			}
+			values := make(map[string]bool, len(p.Values))
+			for _, value := range p.Values {
+				if value == "" || len(value) > 255 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, " \t\r\n") || values[strings.ToLower(value)] {
+					return fmt.Errorf("command %s enum parameter %s has invalid value %q", spec.Name, p.Name, value)
+				}
+				values[strings.ToLower(value)] = true
+			}
+		default:
+			return fmt.Errorf("command %s parameter %s has invalid type %q", spec.Name, p.Name, p.Type)
+		}
+	}
+	return nil
+}
+
 type Registry struct {
 	mu        sync.RWMutex
 	features  map[string]Feature
 	manifests map[string]Manifest
 	commands  map[string]map[string]CommandSpec
 	hosts     map[string]*Host
+	triggers  []ChatTrigger
 	order     []string
 	wg        sync.WaitGroup
 }
@@ -206,17 +391,29 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 		features[key] = f
 	}
 	r.mu.RUnlock()
+	registeredTriggers := make([]ChatTrigger, 0)
+	triggerNames := make(map[string]string)
 	for _, key := range keys {
 		f := features[key]
 		host := &Host{key: key, bot: bot, spaces: sp, forcedJoin: fj, bus: bus, store: store, commands: make(map[string]CommandSpec)}
 		if err := f.Register(host); err != nil {
 			return fmt.Errorf("register feature %s: %w", key, err)
 		}
+		for _, trigger := range host.triggers {
+			if owner, exists := triggerNames[trigger.Name]; exists {
+				return fmt.Errorf("chat trigger %s: registered by %s and %s", trigger.Name, owner, key)
+			}
+			triggerNames[trigger.Name] = key
+			registeredTriggers = append(registeredTriggers, trigger)
+		}
 		r.mu.Lock()
 		r.commands[key] = host.commands
 		r.hosts[key] = host
 		r.mu.Unlock()
 	}
+	r.mu.Lock()
+	r.triggers = registeredTriggers
+	r.mu.Unlock()
 	return nil
 }
 
@@ -291,6 +488,13 @@ func (r *Registry) Commands(featureKey string) []CommandSpec {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ChatTriggers returns feature-declared address triggers in registration order.
+func (r *Registry) ChatTriggers() []ChatTrigger {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]ChatTrigger(nil), r.triggers...)
 }
 
 func (r *Registry) Features() []Manifest {

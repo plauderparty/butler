@@ -48,20 +48,20 @@ func (f *Feature) Manifest() feature.Manifest {
 func (f *Feature) Register(host *feature.Host) error {
 	f.host = host
 	if err := host.Command(feature.CommandSpec{
-		Name: "list", Usage: "!butler directory list [--space <id|alias> | --room <id|alias>]", Summary: "List a non-public Space or channel; public entries are listed automatically",
-		Handler: f.cmdList,
+		Name: "list", Summary: "List a non-public Space or channel; public entries are listed automatically",
+		Effect: feature.EffectChange, Handler: f.cmdList,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "unlist", Usage: "!butler directory unlist [--space <id|alias> | --room <id|alias>]", Summary: "Hide a Space or channel even when it is public",
-		Handler: f.cmdUnlist,
+		Name: "unlist", Summary: "Hide a Space or channel even when it is public",
+		Effect: feature.EffectChange, Handler: f.cmdUnlist,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "status", Usage: "!butler directory status [--space <id|alias> | --room <id|alias>]", Summary: "Show whether an entry is automatically, explicitly or not listed",
-		Handler: f.cmdStatus,
+		Name: "status", Summary: "Show whether an entry is automatically, explicitly or not listed",
+		Effect: feature.EffectReadOnly, Handler: f.cmdStatus,
 	}); err != nil {
 		return err
 	}

@@ -52,9 +52,13 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (fx *fixture) commandContext(root id.RoomID, args ...string) *feature.CommandContext {
+	arguments := feature.Arguments{}
+	if len(args) > 0 {
+		arguments["confirm"] = args[0]
+	}
 	return &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: root}, Args: args,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: root}, Arguments: arguments,
 	}
 }
 

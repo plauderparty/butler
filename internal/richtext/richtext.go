@@ -21,6 +21,21 @@ const HTMLFormat = string(event.FormatHTML)
 // labels are replaced by the exact identifiers from the link targets. Without
 // such links the original plain-text body is returned unchanged.
 func Text(body, format, formattedBody string) string {
+	return text(body, format, formattedBody, "")
+}
+
+// TextWithoutUser returns effective text with the HTML mention link for one
+// user removed. It is used for assistant input so addressing Butler does not
+// count toward the chat length limit. A plain-text message is returned
+// unchanged here; callers can remove an explicitly typed MXID token.
+func TextWithoutUser(body, format, formattedBody string, userID string) string {
+	if userID == "" {
+		return Text(body, format, formattedBody)
+	}
+	return text(body, format, formattedBody, userID)
+}
+
+func text(body, format, formattedBody, skipUser string) string {
 	if body == "" || format != HTMLFormat || strings.TrimSpace(formattedBody) == "" {
 		return body
 	}
@@ -28,22 +43,27 @@ func Text(body, format, formattedBody string) string {
 	if err != nil {
 		return body
 	}
-	var r renderer
+	r := renderer{skipUser: skipUser}
 	r.renderNodes(nodes)
-	if !r.expanded {
+	if !r.expanded && !r.removedUser {
 		return body
 	}
 	text := strings.TrimSpace(r.buf.String())
 	if text == "" {
+		if r.removedUser {
+			return ""
+		}
 		return body
 	}
 	return text
 }
 
 type renderer struct {
-	buf      strings.Builder
-	expanded bool
-	last     byte
+	buf         strings.Builder
+	expanded    bool
+	removedUser bool
+	skipUser    string
+	last        byte
 }
 
 func (r *renderer) write(s string) {
@@ -86,6 +106,10 @@ func (r *renderer) renderNode(n *html.Node) {
 			return
 		case "a":
 			if target, ok := linkTarget(n); ok {
+				if r.skipUser != "" && target == r.skipUser {
+					r.removedUser = true
+					return
+				}
 				r.expanded = true
 				r.write(target)
 				return

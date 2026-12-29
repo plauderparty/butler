@@ -5,8 +5,10 @@ package commands_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
@@ -29,22 +31,44 @@ type probeFeature struct {
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Owner}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin}
 }
 func (p *probeFeature) Register(h *feature.Host) error {
-	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Effect: feature.EffectReadOnly, Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 		p.calls = append(p.calls, c)
 		return feature.Response{Text: "ok"}, nil
 	}}); err != nil {
 		return err
 	}
+	if err := h.ChatTrigger(feature.ChatTrigger{
+		Name: "probe-word",
+		Match: func(text string) (string, bool) {
+			if !strings.HasPrefix(text, "hey probe ") {
+				return "", false
+			}
+			return strings.TrimSpace(strings.TrimPrefix(text, "hey probe ")), true
+		},
+	}); err != nil {
+		return err
+	}
 	return h.Command(feature.CommandSpec{
-		Name: "run", Summary: "default capture", Default: true,
+		Name: "run", Summary: "default capture", Default: true, Effect: feature.EffectChange,
+		Parameters: []feature.Parameter{{Name: "who", Summary: "optional user", Type: feature.ParameterUser}},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.defaultCalls = append(p.defaultCalls, c)
 			return feature.Response{Text: "default ok"}, nil
 		},
 	})
+}
+
+type chatCapture struct {
+	offers  []commands.ChatMessage
+	records []string
+}
+
+func (c *chatCapture) Offer(msg commands.ChatMessage) { c.offers = append(c.offers, msg) }
+func (c *chatCapture) RecordExchange(room id.RoomID, userText, botText string) {
+	c.records = append(c.records, string(room)+"|"+userText+"|"+botText)
 }
 
 type harness struct {
@@ -53,6 +77,7 @@ type harness struct {
 	reg   *feature.Registry
 	cmd   *commands.Router
 	probe *probeFeature
+	chat  *chatCapture
 }
 
 func newHarness(t *testing.T) *harness {
@@ -72,6 +97,11 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, cmd: commands.New(fx.Bot, sp, reg, log)}
+}
+
+func (h *harness) enableChat() {
+	h.chat = &chatCapture{}
+	h.cmd.SetChat(h.chat)
 }
 
 func (h *harness) message(t *testing.T, room id.RoomID, sender id.UserID, body string) {
@@ -252,7 +282,7 @@ func TestFormattedMatrixMentionResolvesTargetAndUser(t *testing.T) {
 		"format":         "org.matrix.custom.html",
 		"formatted_body": `!butler probe <a href="matrix:u/kalle:plauder.party">Kalle</a>`,
 	})
-	if len(h.probe.defaultCalls) != 1 || len(h.probe.defaultCalls[0].Args) != 1 || h.probe.defaultCalls[0].Args[0] != "@kalle:plauder.party" {
+	if len(h.probe.defaultCalls) != 1 || h.probe.defaultCalls[0].Arguments.String("who") != "@kalle:plauder.party" {
 		t.Fatalf("formatted user mention failed: calls=%+v reply=%s", h.probe.defaultCalls, h.lastReply(t, root))
 	}
 }
@@ -315,11 +345,229 @@ func TestDefaultCommandFallback(t *testing.T) {
 		t.Fatalf("default command without args failed: %d", len(h.probe.defaultCalls))
 	}
 	h.message(t, root, owner, "!butler probe kalle --space "+string(root))
-	if len(h.probe.defaultCalls) != 2 || len(h.probe.defaultCalls[1].Args) != 1 || h.probe.defaultCalls[1].Args[0] != "kalle" {
+	if len(h.probe.defaultCalls) != 2 || h.probe.defaultCalls[1].Arguments.String("who") != "kalle" {
 		t.Fatalf("default command with arg/flag failed: %+v", h.probe.defaultCalls)
 	}
 	h.message(t, root, owner, "!butler probe show")
 	if len(h.probe.calls) != 1 {
 		t.Fatal("registered command stopped working after default fallback")
+	}
+}
+
+func TestChatRequiresMentionAndModeratorInGroups(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, _, owner, member := setupSpace(t, h)
+	mention := map[string]any{"user_ids": []any{string(h.fx.Bot.UserID())}}
+	withMention := func(body string) map[string]any {
+		return map[string]any{"msgtype": "m.text", "body": body, "m.mentions": mention}
+	}
+
+	// Plain unmentioned text and a mentioned regular member are both ignored.
+	h.message(t, root, owner, "status please")
+	h.messageContent(t, root, member, withMention("Butler status please"))
+	if len(h.chat.offers) != 0 {
+		t.Fatalf("ineligible messages offered to chat: %+v", h.chat.offers)
+	}
+
+	h.messageContent(t, root, owner, withMention("@butler:test status please"))
+	if len(h.chat.offers) != 1 {
+		t.Fatalf("mentioned moderator message not offered: %d", len(h.chat.offers))
+	}
+	if got := h.chat.offers[0].Body; got != "status please" || h.chat.offers[0].Length != len("status please") {
+		t.Fatalf("mention not removed or counted: %+v", h.chat.offers[0])
+	}
+
+	// A formatted room mention pill is removed by target, not by its label.
+	h.messageContent(t, root, owner, map[string]any{
+		"msgtype": "m.text", "body": "Butler: status now",
+		"format": "org.matrix.custom.html", "formatted_body": `<a href="https://matrix.to/#/@butler:test">Butler</a>: status now`,
+		"m.mentions": mention,
+	})
+	if len(h.chat.offers) != 2 || h.chat.offers[1].Body != "status now" {
+		t.Fatalf("formatted mention handling failed: %+v", h.chat.offers)
+	}
+
+	// Feature-declared triggers add words without bypassing the role gate.
+	h.message(t, root, member, "hey probe status")
+	if len(h.chat.offers) != 2 {
+		t.Fatal("regular member used a feature chat trigger")
+	}
+	h.message(t, root, owner, "hey probe status now")
+	if len(h.chat.offers) != 3 || h.chat.offers[2].Body != "status now" {
+		t.Fatalf("feature chat trigger failed: %+v", h.chat.offers)
+	}
+}
+
+func TestExplicitCommandStillWinsOverMentionAndChat(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, _, owner, _ := setupSpace(t, h)
+	h.messageContent(t, root, owner, map[string]any{
+		"msgtype": "m.text", "body": "!butler probe show",
+		"m.mentions": map[string]any{"user_ids": []any{string(h.fx.Bot.UserID())}},
+	})
+	if len(h.probe.calls) != 1 || len(h.chat.offers) != 0 {
+		t.Fatalf("command precedence broken: calls=%d offers=%d", len(h.probe.calls), len(h.chat.offers))
+	}
+}
+
+func TestChatDirectAdmissionUsesOwnerOrOperator(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	_, _, owner, member := setupSpace(t, h)
+	dm := id.RoomID("!dm-member:test")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, member, map[id.UserID]int{member: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	h.message(t, dm, member, "hello")
+	if len(h.chat.offers) != 0 {
+		t.Fatal("regular member with no verified target was admitted to chat")
+	}
+	// A verified owner in a DM is admitted without a mention.
+	ownerDM := id.RoomID("!dm-owner:test")
+	testsupport.Room(t, h.fx.Bot, ownerDM, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	h.fx.Bot.UpdateRoomMeta(ownerDM, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	h.message(t, ownerDM, owner, "hello")
+	if len(h.chat.offers) != 1 || h.chat.offers[0].Body != "hello" {
+		t.Fatalf("owner DM not offered: %+v", h.chat.offers)
+	}
+	// The global operator is admitted even without owning a known target.
+	operator := id.UserID("@operator:test")
+	h.fx.Cfg.Bot.OwnerMXIDs = []string{string(operator)}
+	opDM := id.RoomID("!dm-op:test")
+	testsupport.Room(t, h.fx.Bot, opDM, "DM", "room", event.JoinRuleInvite, operator, map[id.UserID]int{operator: 100})
+	h.fx.Bot.UpdateRoomMeta(opDM, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	h.message(t, opDM, operator, "hello")
+	if len(h.chat.offers) != 2 {
+		t.Fatalf("operator DM not offered: %+v", h.chat.offers)
+	}
+}
+
+func chatMsg(t *testing.T, h *harness, room id.RoomID, sender id.UserID, body string) commands.ChatMessage {
+	t.Helper()
+	evt := &event.Event{
+		ID: id.EventID("$chat-" + time.Now().Format("150405.000000000")), RoomID: room, Sender: sender,
+		Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Raw: map[string]any{"msgtype": "m.text", "body": body}},
+	}
+	evt.Type.Class = event.MessageEventType
+	info, _ := h.fx.Bot.RoomInfo(room)
+	return commands.ChatMessage{Event: evt, RoomID: room, Actor: sender, Body: body, Length: utf8.RuneCountInString(body), IsDM: info.IsDM(), Received: time.Now()}
+}
+
+func TestChatActionReadOnlyExecutesAndMutationConfirms(t *testing.T) {
+	// Add argument-bearing and mutating probe commands.
+	h := newHarness(t)
+	h.enableChat()
+	root, _, owner, _ := setupSpace(t, h)
+	resp, sent := h.cmd.SubmitChatAction(context.Background(), chatMsg(t, h, root, owner, "show"), commands.ChatAction{
+		Feature: "probe", Command: "show", Arguments: map[string]string{},
+	})
+	if !sent || resp != "ok" || len(h.probe.calls) != 1 {
+		t.Fatalf("read-only action: sent=%v resp=%q calls=%d", sent, resp, len(h.probe.calls))
+	}
+
+	// Confirmation is sender-scoped and successful only for the same actor.
+	confirm := chatMsg(t, h, root, owner, "run it")
+	action := commands.ChatAction{Feature: "probe", Command: "run", Arguments: map[string]string{"who": "kalle"}}
+	preview, sent := h.cmd.SubmitChatAction(context.Background(), confirm, action)
+	if !sent || !contains(preview, "Reply yes") || len(h.probe.defaultCalls) != 0 {
+		t.Fatalf("mutation ran before confirmation: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.defaultCalls))
+	}
+	// Another user's "yes" cannot confirm it.
+	other := id.UserID("@admin:test")
+	otherMsg := chatMsg(t, h, root, other, "yes")
+	if h.cmd.HandleChatFollowUp(context.Background(), otherMsg) {
+		t.Fatal("another sender consumed the confirmation")
+	}
+	yes := chatMsg(t, h, root, owner, "yes")
+	if !h.cmd.HandleChatFollowUp(context.Background(), yes) {
+		t.Fatal("confirmation was not consumed")
+	}
+	if len(h.probe.defaultCalls) != 1 || h.probe.defaultCalls[0].Arguments.String("who") != "kalle" {
+		t.Fatalf("confirmed command did not execute: %+v", h.probe.defaultCalls)
+	}
+	if len(h.chat.records) == 0 || !contains(h.chat.records[len(h.chat.records)-1], "|yes|") {
+		t.Fatalf("follow-up exchange not recorded: %+v", h.chat.records)
+	}
+}
+
+func TestChatTargetPromptInDMAndCancellation(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, channel, owner, _ := setupSpace(t, h)
+	dm := id.RoomID("!dm-owner:test")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+
+	msg := chatMsg(t, h, dm, owner, "show")
+	reply, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "show"})
+	if !sent || !contains(reply, "needs a target") || len(h.probe.calls) != 0 {
+		t.Fatalf("missing target prompt: sent=%v reply=%q calls=%d", sent, reply, len(h.probe.calls))
+	}
+	// Cancellation consumes the prompt without invoking the model.
+	cancel := chatMsg(t, h, dm, owner, "cancel")
+	if !h.cmd.HandleChatFollowUp(context.Background(), cancel) {
+		t.Fatal("cancel was not consumed")
+	}
+	// A second proposal can be resolved with the room ID.
+	_, _ = h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "show"})
+	target := chatMsg(t, h, dm, owner, string(channel))
+	if !h.cmd.HandleChatFollowUp(context.Background(), target) {
+		t.Fatal("target reply was not consumed")
+	}
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != channel {
+		t.Fatalf("DM target action failed: %+v", h.probe.calls)
+	}
+	_ = root
+}
+
+func TestChatConfirmationRechecksRoleBeforeExecuting(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	room := id.RoomID("!confirm:test")
+	founder := id.UserID("@founder:test")
+	operator := id.UserID("@operator:test")
+	testsupport.Room(t, h.fx.Bot, room, "Room", "room", event.JoinRuleInvite, founder,
+		map[id.UserID]int{founder: 100, operator: 50})
+	msg := chatMsg(t, h, room, operator, "change")
+	reply, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "run"})
+	if !sent || !contains(reply, "Reply yes") {
+		t.Fatalf("preview = %q sent=%v", reply, sent)
+	}
+	// Demote the proposer before they confirm.
+	testsupport.State(t, h.fx.Bot, room, event.StatePowerLevels, "", map[string]any{
+		"users":         map[string]any{string(founder): 100, string(operator): 0},
+		"users_default": 0, "events_default": 0, "state_default": 50, "ban": 50, "kick": 50, "invite": 50,
+	})
+	yes := chatMsg(t, h, room, operator, "yes")
+	if !h.cmd.HandleChatFollowUp(context.Background(), yes) {
+		t.Fatal("confirmation not consumed")
+	}
+	if len(h.probe.defaultCalls) != 0 {
+		t.Fatal("demoted user executed the confirmed command")
+	}
+	if got := h.lastReply(t, room); !contains(got, "Permission denied") {
+		t.Fatalf("reply = %q", got)
+	}
+}
+
+func TestChatActionExplicitTargetUsesNormalResolutionAndRoleChecks(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, channel, owner, _ := setupSpace(t, h)
+	msg := chatMsg(t, h, root, owner, "show channel")
+	_, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{
+		Feature: "probe", Command: "show", Target: &commands.ChatTarget{Kind: spaces.KindRoom, Reference: string(channel)},
+	})
+	if !sent || len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != channel {
+		t.Fatalf("explicit target failed: sent=%v calls=%+v", sent, h.probe.calls)
+	}
+	before := len(h.probe.calls)
+	_, _ = h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{
+		Feature: "probe", Command: "show", Target: &commands.ChatTarget{Kind: spaces.KindSpace, Reference: string(channel)},
+	})
+	if len(h.probe.calls) != before {
+		t.Fatal("mismatched target kind executed")
 	}
 }

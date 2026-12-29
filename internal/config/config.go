@@ -104,6 +104,16 @@ type Config struct {
 	Matrix    Matrix
 	Bot       Bot
 	Directory Directory
+	Assistant Assistant
+}
+
+// Assistant controls the optional local language-model chat bridge. It is
+// disabled by default; explicit !butler commands never depend on it.
+type Assistant struct {
+	Enabled   bool
+	BaseURL   string
+	Timeout   time.Duration
+	MaxTokens int
 }
 
 // Defaults is the single source of truth for environment defaults and
@@ -140,6 +150,12 @@ func Defaults() *Config {
 			RefreshSeconds: 30,
 			StaleSeconds:   120,
 			MaxEntries:     500,
+		},
+		Assistant: Assistant{
+			Enabled:   false,
+			BaseURL:   "http://ai:8080",
+			Timeout:   30 * time.Second,
+			MaxTokens: 160,
 		},
 	}
 }
@@ -212,6 +228,17 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	if cfg.Assistant.Enabled, err = envBool("AI_CHAT_ENABLED", cfg.Assistant.Enabled); err != nil {
+		return nil, err
+	}
+	cfg.Assistant.BaseURL = strings.TrimRight(envString("AI_CHAT_URL", cfg.Assistant.BaseURL), "/")
+	if cfg.Assistant.Timeout, err = envDuration("AI_CHAT_TIMEOUT", cfg.Assistant.Timeout); err != nil {
+		return nil, err
+	}
+	if cfg.Assistant.MaxTokens, err = envInt("AI_CHAT_MAX_TOKENS", cfg.Assistant.MaxTokens); err != nil {
+		return nil, err
+	}
+
 	if raw := os.Getenv("MATRIX_CRYPTO_PICKLE_KEY"); raw != "" {
 		key, err := decodeKey(raw)
 		if err != nil {
@@ -229,6 +256,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.Directory.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Assistant.validate(); err != nil {
 		return nil, err
 	}
 	if err := cfg.Matrix.validateShape(); err != nil {
@@ -342,6 +372,20 @@ func (d *Directory) validate() error {
 	}
 	if !ValidDirectoryMaxEntries(d.MaxEntries) {
 		return fmt.Errorf("PUBLIC_DIRECTORY_MAX_ENTRIES must be between %d and %d", MinDirectoryMaxEntries, MaxDirectoryMaxEntries)
+	}
+	return nil
+}
+
+func (a *Assistant) validate() error {
+	u, err := url.Parse(a.BaseURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("AI_CHAT_URL must be an http(s) base URL without path, query or credentials, got %q", a.BaseURL)
+	}
+	if a.Timeout < time.Second || a.Timeout > 2*time.Minute {
+		return fmt.Errorf("AI_CHAT_TIMEOUT must be between 1s and 2m, got %s", a.Timeout)
+	}
+	if !ValidAssistantMaxTokens(a.MaxTokens) {
+		return fmt.Errorf("AI_CHAT_MAX_TOKENS must be between %d and %d, got %d", MinAssistantMaxTokens, MaxAssistantMaxTokens, a.MaxTokens)
 	}
 	return nil
 }

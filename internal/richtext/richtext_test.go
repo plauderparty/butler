@@ -107,3 +107,21 @@ func TestTextSkipsScriptAndStyleContent(t *testing.T) {
 		t.Fatalf("Text() = %q, want %q", got, want)
 	}
 }
+
+func TestTextWithoutUserRemovesOnlyThatMentionPill(t *testing.T) {
+	body := "Butler: show status and @alice please"
+	formatted := `<a href="https://matrix.to/#/@butler:test">Butler</a>: show status and <a href="https://matrix.to/#/@alice:test">Alice</a> please`
+	got := TextWithoutUser(body, HTMLFormat, formatted, "@butler:test")
+	want := ": show status and @alice:test please"
+	if got != want {
+		t.Fatalf("TextWithoutUser() = %q, want %q", got, want)
+	}
+	// No matching mention keeps the ordinary expansion path.
+	if got := TextWithoutUser(body, HTMLFormat, `<a href="matrix:u/alice:test">Alice</a>`, "@butler:test"); got != "@alice:test" {
+		t.Fatalf("ordinary link expansion = %q", got)
+	}
+	// A message consisting only of the mention becomes empty, not the fallback body.
+	if got := TextWithoutUser("Butler", HTMLFormat, `<a href="matrix:u/butler:test">Butler</a>`, "@butler:test"); got != "" {
+		t.Fatalf("mention-only text = %q", got)
+	}
+}

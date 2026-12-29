@@ -13,6 +13,9 @@ const (
 	MaxDirectoryRefreshSeconds = 86400
 	MinDirectoryMaxEntries     = 1
 	MaxDirectoryMaxEntries     = 10000
+
+	MinAssistantMaxTokens = 16
+	MaxAssistantMaxTokens = 512
 )
 
 func ValidJoinRate(v float64) bool {
@@ -37,4 +40,8 @@ func ValidDirectoryStaleSeconds(stale, refresh int) bool {
 
 func ValidDirectoryMaxEntries(v int) bool {
 	return v >= MinDirectoryMaxEntries && v <= MaxDirectoryMaxEntries
+}
+
+func ValidAssistantMaxTokens(v int) bool {
+	return v >= MinAssistantMaxTokens && v <= MaxAssistantMaxTokens
 }

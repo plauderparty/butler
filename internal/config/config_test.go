@@ -2,7 +2,10 @@
 
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestDefaultsDisableOptionalFeatures(t *testing.T) {
 	cfg := Defaults()
@@ -36,6 +39,43 @@ func TestLoadRejectsMalformedScalarValues(t *testing.T) {
 		"MATRIX_JOIN_RATE_PER_SECOND": "fast",
 		"MATRIX_AVATAR_SYNC_INTERVAL": "later",
 		"MATRIX_SPACE_MAX_DEPTH":      "deep",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected %s=%q to fail validation", key, value)
+			}
+		})
+	}
+}
+
+func TestDefaultsDisableAssistant(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Assistant.Enabled {
+		t.Fatal("assistant must default to off")
+	}
+}
+
+func TestLoadParsesAssistantSettings(t *testing.T) {
+	t.Setenv("AI_CHAT_ENABLED", "true")
+	t.Setenv("AI_CHAT_URL", "http://model.internal:8080/")
+	t.Setenv("AI_CHAT_TIMEOUT", "45s")
+	t.Setenv("AI_CHAT_MAX_TOKENS", "96")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Assistant.Enabled || cfg.Assistant.BaseURL != "http://model.internal:8080" ||
+		cfg.Assistant.Timeout != 45*time.Second || cfg.Assistant.MaxTokens != 96 {
+		t.Fatalf("assistant config = %+v", cfg.Assistant)
+	}
+}
+
+func TestLoadRejectsInvalidAssistantSettings(t *testing.T) {
+	for key, value := range map[string]string{
+		"AI_CHAT_URL":        "http://user:secret@model:8080/v1",
+		"AI_CHAT_TIMEOUT":    "0s",
+		"AI_CHAT_MAX_TOKENS": "1000",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, value)

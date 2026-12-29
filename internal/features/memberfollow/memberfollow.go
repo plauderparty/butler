@@ -60,26 +60,28 @@ func (f *Feature) Register(host *feature.Host) error {
 	})
 	host.OnStart(f.run)
 	if err := host.Command(feature.CommandSpec{
-		Name: "enable", Usage: "!butler member-follow enable [--space <id|alias>]", Summary: "Enable member enrollment for a Space",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdEnable,
+		Name: "enable", Summary: "Enable member enrollment for a Space",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectChange, Handler: f.cmdEnable,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "disable", Usage: "!butler member-follow disable [--space <id|alias>]", Summary: "Stop enrolling members (existing memberships stay)",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdDisable,
+		Name: "disable", Summary: "Stop enrolling members (existing memberships stay)",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectChange, Handler: f.cmdDisable,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "join", Usage: "!butler member-follow [user] [--space <id|alias>]", Summary: "Join all eligible Space members, or one specified user, into every verified channel and declared sub-Space",
-		Targets: []spaces.Kind{spaces.KindSpace}, Default: true, Handler: f.cmdJoin,
+		Name: "join", Summary: "Join all eligible Space members, or one specified user, into every verified channel and declared sub-Space",
+		Targets: []spaces.Kind{spaces.KindSpace}, Default: true, Effect: feature.EffectChange,
+		Parameters: []feature.Parameter{{Name: "user", Summary: "Optional user ID or localpart; omit to join all eligible Space members", Type: feature.ParameterUser}},
+		Handler:    f.cmdJoin,
 	}); err != nil {
 		return err
 	}
 	return host.Command(feature.CommandSpec{
-		Name: "status", Usage: "!butler member-follow status [--space <id|alias>]", Summary: "Show enrollment state and mode",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdStatus,
+		Name: "status", Summary: "Show enrollment state and mode",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectReadOnly, Handler: f.cmdStatus,
 	})
 }
 
@@ -132,10 +134,8 @@ func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (fea
 // Tuwunel for local users; invitations are used as the fallback and for remote
 // users.
 func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if len(c.Args) > 1 {
-		return feature.Response{}, fmt.Errorf("usage: !butler member-follow [user]")
-	}
-	if len(c.Args) == 0 {
+	userArg := c.Arguments.String("user")
+	if userArg == "" {
 		cache := f.spaceCache(ctx, c.Target.ID)
 		members := f.eligibleMembers(cache)
 		f.enqueueSpaceCache(c.Target.ID, cache)
@@ -143,9 +143,9 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		return feature.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
 			c.Target.ID, len(cache.targets), len(members))}, nil
 	}
-	userID, ok := matrixid.NormalizeUserID(c.Args[0], matrixid.ServerName(string(f.host.Bot().UserID())))
+	userID, ok := matrixid.NormalizeUserID(userArg, matrixid.ServerName(string(f.host.Bot().UserID())))
 	if !ok {
-		return feature.Response{}, fmt.Errorf("%q is not a valid user ID or localpart", strings.TrimSpace(c.Args[0]))
+		return feature.Response{}, fmt.Errorf("%q is not a valid user ID or localpart", strings.TrimSpace(userArg))
 	}
 	if userID == f.host.Bot().UserID() {
 		return feature.Response{}, fmt.Errorf("cannot join Butler itself")

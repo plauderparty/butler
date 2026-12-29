@@ -55,9 +55,9 @@ func (f *Feature) Register(host *feature.Host) error {
 	f.log = host.Bot().Log().With().Str("component", "feature.space_cleanup").Logger()
 	if err := host.Command(feature.CommandSpec{
 		Name:    "scan",
-		Usage:   "!butler space-cleanup scan [--space <id|alias>]",
 		Summary: "Report stale room references in a Space and its sub-Spaces without changing anything",
 		Targets: []spaces.Kind{spaces.KindSpace},
+		Effect:  feature.EffectReadOnly,
 		Default: true,
 		Handler: f.cmdScan,
 	}); err != nil {
@@ -65,9 +65,13 @@ func (f *Feature) Register(host *feature.Host) error {
 	}
 	return host.Command(feature.CommandSpec{
 		Name:    "prune",
-		Usage:   "!butler space-cleanup prune confirm [--space <id|alias>]",
 		Summary: "Remove stale room references found by scan (requires explicit confirm)",
 		Targets: []spaces.Kind{spaces.KindSpace},
+		Effect:  feature.EffectDestructive,
+		Parameters: []feature.Parameter{{
+			Name: "confirm", Summary: "Must be the literal confirmation token", Type: feature.ParameterEnum,
+			Required: true, Values: []string{"confirm"},
+		}},
 		Handler: f.cmdPrune,
 	})
 }
@@ -111,9 +115,6 @@ type parentCapability struct {
 }
 
 func (f *Feature) cmdScan(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if len(c.Args) > 0 {
-		return feature.Response{}, errors.New("usage: !butler space-cleanup scan [--space <id|alias>]")
-	}
 	result, err := f.scan(ctx, c.Target.ID, c.Actor)
 	if err != nil {
 		return feature.Response{}, err
@@ -127,7 +128,7 @@ type pruneOutcome struct {
 }
 
 func (f *Feature) cmdPrune(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
-	if len(c.Args) != 1 || !strings.EqualFold(c.Args[0], "confirm") {
+	if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
 		return feature.Response{}, errors.New("usage: !butler space-cleanup prune confirm [--space <id|alias>]")
 	}
 	result, err := f.scan(ctx, c.Target.ID, c.Actor)

@@ -222,8 +222,8 @@ func TestMemberFollowJoinCommandForceJoinsSpecifiedUser(t *testing.T) {
 	fx := newFixture(t, true)
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"testuser"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "testuser"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -242,8 +242,8 @@ func TestMemberFollowJoinCommandInviteFallbackAndBans(t *testing.T) {
 	user := id.UserID("@testuser:test")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"testuser"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "testuser"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -322,8 +322,8 @@ func TestJoinCommandExplainsRemoteUserInvite(t *testing.T) {
 	remote := id.UserID("@kalle:remote.test")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{string(remote)},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": string(remote)},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -351,8 +351,8 @@ func TestJoinCommandContinuesForcingAfterRoomSpecificFailure(t *testing.T) {
 	fx.hs.SetAdminJoinResponseFor(fx.channel, http.StatusNotFound, "M_NOT_FOUND", "Room is unknown to this server")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"testuser"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "testuser"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -375,8 +375,8 @@ func TestJoinCommandRefreshesStaleCachedJoin(t *testing.T) {
 	fx.hs.ClearMemberState(fx.channel, fx.alice)
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"alice"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "alice"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -400,8 +400,8 @@ func TestJoinCommandRefreshesStaleCachedJoinToLeave(t *testing.T) {
 	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"alice"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "alice"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -444,8 +444,8 @@ func TestForcedJoinReportsUnconfirmedMembership(t *testing.T) {
 	fx.hs.SetAdminJoinAffectsMembership(false)
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
-		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
-		Args:   []string{"alice"},
+		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Arguments: feature.Arguments{"user": "alice"},
 	}
 	resp, err := fx.f.cmdJoin(context.Background(), ctx)
 	if err != nil {

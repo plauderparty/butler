@@ -432,15 +432,17 @@ func (s *Service) Parents(roomID id.RoomID) []Parent {
 	return out
 }
 
-// OwnsAnyKnownTarget reports whether actor is an owner of any Space or room
-// Butler is already joined to. It is used only to admit a direct-chat invite.
+// OwnsAnyKnownTarget reports whether actor is an owner of any joined Space or
+// non-direct room. Direct rooms are excluded so participation in a DM can
+// never bootstrap authority over that DM. It is used only to admit direct
+// chats (invite and assistant).
 func (s *Service) OwnsAnyKnownTarget(actor id.UserID) bool {
 	if actor == "" {
 		return false
 	}
 	seen := map[id.RoomID]struct{}{}
 	for _, info := range s.allRooms() {
-		if info.Membership != event.MembershipJoin {
+		if info.Membership != event.MembershipJoin || info.IsDM() {
 			continue
 		}
 		if _, ok := seen[info.RoomID]; ok {

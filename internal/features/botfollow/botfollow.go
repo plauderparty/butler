@@ -68,20 +68,20 @@ func (f *Feature) Register(host *feature.Host) error {
 	})
 	host.OnStart(f.run)
 	if err := host.Command(feature.CommandSpec{
-		Name: "enable", Usage: "!butler bot-follow enable [--space <id|alias>]", Summary: "Enable automatic bot membership following for a Space",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdEnable,
+		Name: "enable", Summary: "Enable automatic bot membership following for a Space",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectChange, Handler: f.cmdEnable,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "disable", Usage: "!butler bot-follow disable [--space <id|alias>]", Summary: "Stop following future changes (existing rooms stay joined)",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdDisable,
+		Name: "disable", Summary: "Stop following future changes (existing rooms stay joined)",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectChange, Handler: f.cmdDisable,
 	}); err != nil {
 		return err
 	}
 	return host.Command(feature.CommandSpec{
-		Name: "status", Usage: "!butler bot-follow status [--space <id|alias>]", Summary: "Show follow state and join capability",
-		Targets: []spaces.Kind{spaces.KindSpace}, Handler: f.cmdStatus,
+		Name: "status", Summary: "Show follow state and join capability",
+		Targets: []spaces.Kind{spaces.KindSpace}, Effect: feature.EffectReadOnly, Handler: f.cmdStatus,
 	})
 }
 
