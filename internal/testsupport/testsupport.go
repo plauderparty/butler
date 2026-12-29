@@ -190,6 +190,12 @@ type AdminJoinCall struct {
 	ServerName []string
 }
 
+// AdminRoomAdminCall records one make_room_admin admin API request.
+type AdminRoomAdminCall struct {
+	RoomID id.RoomID
+	UserID id.UserID
+}
+
 // StatePutCall records one client state event sent by Butler.
 type StatePutCall struct {
 	RoomID   id.RoomID
@@ -226,6 +232,8 @@ type FakeHomeserver struct {
 	joinResults                map[id.RoomID]adminJoinResult
 	adminRoomResults           map[id.RoomID]adminJoinResult
 	adminRoomCalls             []id.RoomID
+	adminRoomAdminResults      map[id.RoomID]adminJoinResult
+	adminRoomAdminCalls        []AdminRoomAdminCall
 	statePuts                  []StatePutCall
 	statePutResults            map[id.RoomID]adminJoinResult
 }
@@ -241,6 +249,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 		adminJoinAffectsMembership: true,
 		joinResults:                map[id.RoomID]adminJoinResult{},
 		adminRoomResults:           map[id.RoomID]adminJoinResult{},
+		adminRoomAdminResults:      map[id.RoomID]adminJoinResult{},
 		statePutResults:            map[id.RoomID]adminJoinResult{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +281,35 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				return
 			}
 			_, _ = w.Write([]byte(`{"users":[]}`))
+		case strings.HasPrefix(path, "/_synapse/admin/v1/rooms/") && strings.HasSuffix(path, "/make_room_admin"):
+			room := roomFromPath(path, "/_synapse/admin/v1/rooms/")
+			var body struct {
+				UserID id.UserID `json:"user_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.adminRoomAdminCalls = append(f.adminRoomAdminCalls, AdminRoomAdminCall{RoomID: room, UserID: body.UserID})
+			result, ok := f.adminRoomAdminResults[room]
+			if !ok {
+				result, ok = f.adminRoomAdminResults[""]
+			}
+			if !ok {
+				if len(f.state[room]) > 0 || len(f.members[room]) > 0 {
+					result = adminJoinResult{status: http.StatusOK}
+				} else {
+					result = adminJoinResult{status: http.StatusNotFound, errcode: "M_NOT_FOUND", message: "Room not found"}
+				}
+			}
+			if result.status == 0 || result.status == http.StatusOK {
+				f.grantRoomAdminLocked(room, body.UserID)
+			}
+			f.mu.Unlock()
+			if result.status != 0 && result.status != http.StatusOK {
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
 		case strings.HasPrefix(path, "/_synapse/admin/v1/rooms/"):
 			room := roomFromPath(path, "/_synapse/admin/v1/rooms/")
 			f.mu.Lock()
@@ -583,6 +621,65 @@ func (f *FakeHomeserver) AdminRoomCalls() []id.RoomID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]id.RoomID(nil), f.adminRoomCalls...)
+}
+
+// SetAdminRoomAdminResponseFor configures the make_room_admin endpoint.
+func (f *FakeHomeserver) SetAdminRoomAdminResponseFor(room id.RoomID, status int, errcode, message string) {
+	if errcode == "" {
+		errcode = fakeAdminErrCode(status)
+	}
+	if message == "" {
+		message = "room admin grant failed"
+	}
+	f.mu.Lock()
+	f.adminRoomAdminResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) AdminRoomAdminCalls() []AdminRoomAdminCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]AdminRoomAdminCall(nil), f.adminRoomAdminCalls...)
+}
+
+func (f *FakeHomeserver) grantRoomAdminLocked(room id.RoomID, userID id.UserID) {
+	if userID == "" {
+		return
+	}
+	events := append([]FakeStateEvent(nil), f.state[room]...)
+	found := false
+	for i := range events {
+		if events[i].Type != event.StatePowerLevels.Type || events[i].StateKey != "" {
+			continue
+		}
+		content := make(map[string]any, len(events[i].Content)+1)
+		for key, value := range events[i].Content {
+			content[key] = value
+		}
+		users := map[string]any{}
+		switch current := content["users"].(type) {
+		case map[string]any:
+			for key, value := range current {
+				users[key] = value
+			}
+		case map[string]int:
+			for key, value := range current {
+				users[key] = value
+			}
+		}
+		users[string(userID)] = 100
+		content["users"] = users
+		events[i].Content = content
+		found = true
+	}
+	if !found {
+		events = append(events, FakeStateEvent{
+			Type: event.StatePowerLevels.Type, StateKey: "",
+			Sender:  userID,
+			Content: map[string]any{"users": map[string]any{string(userID): 100}},
+		})
+	}
+	f.state[room] = events
 }
 
 func (f *FakeHomeserver) StatePuts() []StatePutCall {

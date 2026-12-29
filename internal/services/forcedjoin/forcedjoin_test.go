@@ -122,3 +122,62 @@ func TestJoinForbiddenWithWorkingAdminIsRoomSpecificFailure(t *testing.T) {
 		t.Fatalf("room-specific forbidden error classified as capability failure: %v", err)
 	}
 }
+
+func TestMakeRoomAdminGrantsRequestedUser(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = true
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	svc := forcedjoin.New(fx.Bot)
+	room := id.RoomID("!space:test")
+	hs.SetRoomState(room, testsupport.FakeStateEvent{
+		Type: "m.room.power_levels", Content: map[string]any{"users": map[string]any{}},
+	})
+	if err := svc.MakeRoomAdmin(t.Context(), room, fx.Bot.UserID()); err != nil {
+		t.Fatal(err)
+	}
+	calls := hs.AdminRoomAdminCalls()
+	if len(calls) != 1 || calls[0].RoomID != room || calls[0].UserID != fx.Bot.UserID() {
+		t.Fatalf("make_room_admin calls = %+v", calls)
+	}
+}
+
+func TestMakeRoomAdminClassifiesCapabilityFailures(t *testing.T) {
+	t.Run("unsupported", func(t *testing.T) {
+		fx := testsupport.NewBot(t)
+		hs := testsupport.NewFakeHomeserver(t)
+		hs.ForceAvailable = true
+		testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+		room := id.RoomID("!space:test")
+		hs.SetAdminRoomAdminResponseFor(room, http.StatusNotFound, "M_UNRECOGNIZED", "unsupported")
+		err := forcedjoin.New(fx.Bot).MakeRoomAdmin(t.Context(), room, fx.Bot.UserID())
+		if !errors.Is(err, forcedjoin.ErrUnsupported) {
+			t.Fatalf("unsupported grant error = %v", err)
+		}
+	})
+	t.Run("not server admin", func(t *testing.T) {
+		fx := testsupport.NewBot(t)
+		hs := testsupport.NewFakeHomeserver(t)
+		hs.ForceAvailable = true
+		hs.SetAdminProbeStatus(http.StatusForbidden)
+		testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+		room := id.RoomID("!space:test")
+		hs.SetAdminRoomAdminResponseFor(room, http.StatusForbidden, "M_FORBIDDEN", "denied")
+		err := forcedjoin.New(fx.Bot).MakeRoomAdmin(t.Context(), room, fx.Bot.UserID())
+		if !errors.Is(err, forcedjoin.ErrNotServerAdmin) {
+			t.Fatalf("admin grant error = %v", err)
+		}
+	})
+	t.Run("room specific", func(t *testing.T) {
+		fx := testsupport.NewBot(t)
+		hs := testsupport.NewFakeHomeserver(t)
+		hs.ForceAvailable = true
+		testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+		room := id.RoomID("!unknown:test")
+		hs.SetAdminRoomAdminResponseFor(room, http.StatusNotFound, "M_NOT_FOUND", "Room not found")
+		err := forcedjoin.New(fx.Bot).MakeRoomAdmin(t.Context(), room, fx.Bot.UserID())
+		if err == nil || forcedjoin.IsCapabilityError(err) {
+			t.Fatalf("room-specific grant error = %v", err)
+		}
+	})
+}

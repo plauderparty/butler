@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package forcedjoin isolates homeserver-specific privileged operations.
-// Tuwunel supports the narrow admin join endpoint and a read-only room
-// existence lookup; other homeservers fall back to invitations and fail closed
-// for admin-dependent cleanup checks. It never exposes generic account
-// administration.
+// Tuwunel supports the narrow admin join endpoint, a read-only room existence
+// lookup and room-admin grants; other homeservers fall back to invitations and
+// fail closed for admin-dependent cleanup checks. It never exposes generic
+// account administration.
 package forcedjoin
 
 import (
@@ -186,6 +186,63 @@ func (s *Service) RoomExists(ctx context.Context, roomID id.RoomID) (bool, error
 		return false, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	default:
 		return false, err
+	}
+}
+
+// MakeRoomAdmin grants room-administrator power to userID in roomID through
+// the Tuwunel/Synapse-compatible admin endpoint. Callers must already have
+// verified the actor's authority for the operation; this only supplies the
+// homeserver-level capability needed to perform it.
+func (s *Service) MakeRoomAdmin(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	if roomID == "" || userID == "" {
+		return errors.New("room and user are required")
+	}
+	cli := s.bot.Client()
+	if cli == nil {
+		return errors.New("matrix client is not connected")
+	}
+	endpoint := s.adminURL("/_synapse/admin/v1/rooms/"+url.PathEscape(string(roomID))+"/make_room_admin", "")
+	body := struct {
+		UserID string `json:"user_id"`
+	}{UserID: string(userID)}
+	_, err := cli.MakeFullRequest(ctx, mautrix.FullRequest{
+		Method:          http.MethodPost,
+		URL:             endpoint,
+		RequestJSON:     body,
+		MaxAttempts:     1,
+		BackoffDuration: 0,
+	})
+	if err == nil {
+		return nil
+	}
+	return s.classifyRoomAdminError(ctx, err)
+}
+
+func (s *Service) classifyRoomAdminError(ctx context.Context, err error) error {
+	status := httpStatus(err)
+	code := httpErrorCode(err)
+	switch {
+	case status == http.StatusUnauthorized:
+		return fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
+	case status == http.StatusForbidden:
+		ok, probeErr := s.probe(ctx)
+		if !ok && IsCapabilityError(probeErr) {
+			s.storeProbe(false, probeErr)
+			return probeErr
+		}
+		if ok {
+			s.storeProbe(true, nil)
+		}
+		return err
+	case status == http.StatusMethodNotAllowed, code == mautrix.MUnrecognized.ErrCode:
+		return fmt.Errorf("%w: %v", ErrUnsupported, err)
+	case status == http.StatusNotFound && code == mautrix.MNotFound.ErrCode:
+		// The admin endpoint exists but cannot resolve the room.
+		return err
+	case status == http.StatusNotFound:
+		return fmt.Errorf("%w: %v", ErrUnsupported, err)
+	default:
+		return err
 	}
 }
 
