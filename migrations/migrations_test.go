@@ -26,6 +26,18 @@ func TestBaselineSchema(t *testing.T) {
 			t.Errorf("missing collection %s: %v", name, err)
 		}
 	}
+	outbox, err := app.FindCollectionByNameOrId(pb.CollectionOutbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		pb.FieldMessageOperation, pb.FieldMessageState, pb.FieldMessageParent,
+		pb.FieldMessageFinalAction, pb.FieldMessageFinal, pb.FieldMessageTarget,
+	} {
+		if outbox.Fields.GetByName(field) == nil {
+			t.Errorf("outbox is missing replaceable-message field %s", field)
+		}
+	}
 	for _, name := range []string{pb.CollectionSettings, pb.CollectionFeatureSettings, pb.CollectionFeaturePolicies, pb.CollectionFeatureState, pb.CollectionFrameworkJobs} {
 		c, err := app.FindCollectionByNameOrId(name)
 		if err != nil {
