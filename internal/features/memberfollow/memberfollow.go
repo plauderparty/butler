@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package memberfollow implements the opt-in Space feature that enrolls all
-// current and future Space members into verified channels and declared
-// sub-Spaces. On Tuwunel this can force local joins; elsewhere it falls back to ordinary
-// invitations, which users must accept. The effective mode is always reported
-// when the feature is enabled or inspected.
+// Package memberfollow implements the opt-in Space feature that enrolls
+// current and future local Space members into verified channels and declared
+// sub-Spaces. On Tuwunel this can force local joins; elsewhere it falls back
+// to ordinary invitations for local users. Remote users are never invited.
+// The effective mode is always reported when the feature is enabled or
+// inspected.
 package memberfollow
 
 import (
@@ -31,6 +32,7 @@ import (
 
 const Key = "member-follow"
 const maxAttempts = 5
+const remoteEnrollmentBlocked = "remote users are never invited"
 
 type Feature struct {
 	host *feature.Host
@@ -44,7 +46,7 @@ func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
 		Key:         Key,
 		Name:        "Space member follow",
-		Description: "Add members of a Space and its sub-Spaces to verified channels and declared sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
+		Description: "Add local members of a Space and its sub-Spaces to verified channels and declared sub-Spaces. Forced joins on Tuwunel, local invite fallback elsewhere; remote users are never invited.",
 		Role:        access.Owner,
 	}
 }
@@ -72,9 +74,9 @@ func (f *Feature) Register(host *feature.Host) error {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "join", Summary: "Join all eligible Space members, or one specified user, into every verified channel and declared sub-Space",
+		Name: "join", Summary: "Join all eligible local Space members, or one specified local user, into every verified channel and declared sub-Space",
 		Targets: []spaces.Kind{spaces.KindSpace}, Default: true, Effect: feature.EffectChange,
-		Parameters: []feature.Parameter{{Name: "user", Summary: "Optional user ID or localpart; omit to join all eligible Space members", Type: feature.ParameterUser}},
+		Parameters: []feature.Parameter{{Name: "user", Summary: "Optional local user ID or localpart; omit to join all eligible local Space members", Type: feature.ParameterUser}},
 		Handler:    f.cmdJoin,
 	}); err != nil {
 		return err
@@ -94,12 +96,12 @@ func (f *Feature) Wake() {
 
 func (f *Feature) modeText(available bool, err error) string {
 	if available {
-		return "Forced join mode (Tuwunel homeserver admin API). Local members will be added automatically."
+		return "Forced join mode (Tuwunel homeserver admin API). Local members will be added automatically; remote users are never invited."
 	}
 	if err != nil {
-		return "Invite-only mode (" + err.Error() + "). Butler will invite members and each user must accept."
+		return "Invite-only mode (" + err.Error() + "). Butler will invite local members and each must accept; remote users are never invited."
 	}
-	return "Invite-only mode. Butler will invite members and each user must accept."
+	return "Invite-only mode. Butler will invite local members and each must accept; remote users are never invited."
 }
 
 func (f *Feature) cmdEnable(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
@@ -130,9 +132,9 @@ func (f *Feature) cmdStatus(ctx context.Context, c *feature.CommandContext) (fea
 // cmdJoin joins either one specified user or, when the user argument is
 // omitted, all eligible members of the enabled Space and its verified
 // sub-Spaces. A specified user does not need to be a Space member. Existing
-// bans and explicit leaves are still respected. Forced joins are used on
-// Tuwunel for local users; invitations are used as the fallback and for remote
-// users.
+// bans and explicit leaves are still respected. Only users on Butler's own
+// homeserver are eligible. Forced joins are used on Tuwunel; invitations are
+// the fallback for local users only. Remote users are never invited.
 func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (feature.Response, error) {
 	userArg := c.Arguments.String("user")
 	if userArg == "" {
@@ -150,19 +152,15 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 	if userID == f.host.Bot().UserID() {
 		return feature.Response{}, fmt.Errorf("cannot join Butler itself")
 	}
+	if !f.enrollableUser(userID) {
+		return feature.Response{}, fmt.Errorf("%s is not on Butler's homeserver; %s", userID, remoteEnrollmentBlocked)
+	}
 	cache := f.spaceCache(ctx, c.Target.ID)
 	targets := cache.sortedTargets()
 	if len(targets) == 0 {
 		return feature.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", c.Target.ID)
 	}
-	local := f.localUser(userID)
-	canForce := false
-	var capErr error
-	if local {
-		var available bool
-		available, capErr = f.host.ForcedJoin().Availability(ctx)
-		canForce = available
-	}
+	canForce, capErr := f.host.ForcedJoin().Availability(ctx)
 	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	forcedJoined, invited, already, skipped, failed := 0, 0, 0, 0, 0
@@ -232,12 +230,9 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		invited++
 	}
 	mode := "forced join (Tuwunel)"
-	switch {
-	case !local:
-		mode = "invite (remote user; Tuwunel forced join only supports local users)"
-	case !canForce && capErr != nil:
+	if !canForce && capErr != nil {
 		mode = "invite fallback (" + capErr.Error() + ")"
-	case !canForce:
+	} else if !canForce {
 		mode = "invite fallback"
 	}
 	text := fmt.Sprintf("Member-follow join for %s in %s\nMode: %s\nTargets: %d\nForce-joined: %d\nInvited: %d\nAlready joined/invited: %d\nSkipped (banned/left): %d\nFailed: %d",
@@ -292,6 +287,10 @@ func (f *Feature) cleanupJobs(ctx context.Context, enabled map[id.RoomID]bool, c
 		spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
 		roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
 		userID := id.UserID(job.GetString(pb.FieldJobUserID))
+		if !f.enrollableUser(userID) {
+			f.deleteJob(job, remoteEnrollmentBlocked)
+			continue
+		}
 		cache, ok := caches[spaceID]
 		if !enabled[spaceID] || !ok || !cache.targets[roomID] {
 			f.deleteJob(job, "space, target or feature is no longer enabled")
@@ -360,10 +359,9 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 func (f *Feature) eligibleMembers(cache *spaceCache) []id.UserID {
 	seen := make(map[id.UserID]bool)
 	out := make([]id.UserID, 0)
-	botID := f.host.Bot().UserID()
 	for _, spaceID := range cache.spaces {
 		for _, userID := range f.host.Bot().JoinedMembers(spaceID) {
-			if userID == botID || seen[userID] {
+			if seen[userID] || !f.enrollableUser(userID) {
 				continue
 			}
 			seen[userID] = true
@@ -482,6 +480,10 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 	spaceID := id.RoomID(job.GetString(pb.FieldJobSpaceID))
 	roomID := id.RoomID(job.GetString(pb.FieldJobRoomID))
 	userID := id.UserID(job.GetString(pb.FieldJobUserID))
+	if !f.enrollableUser(userID) {
+		f.deleteJob(job, remoteEnrollmentBlocked)
+		return
+	}
 	enabled, err := f.host.Enabled(spaces.KindSpace, spaceID)
 	if err != nil {
 		f.retryJob(job, "", err)
@@ -532,7 +534,7 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 			alreadyInvited = true
 		}
 	}
-	if *available && f.localUser(userID) {
+	if *available {
 		err := f.forceJoin(ctx, roomID, userID)
 		if err == nil {
 			f.finishJob(job, pb.JobDone, "", "forced")
@@ -666,7 +668,10 @@ func (f *Feature) forceJoin(ctx context.Context, roomID id.RoomID, userID id.Use
 	return nil
 }
 
-func (f *Feature) localUser(userID id.UserID) bool {
+func (f *Feature) enrollableUser(userID id.UserID) bool {
+	if userID == f.host.Bot().UserID() {
+		return false
+	}
 	server := matrixid.ServerName(string(userID))
 	return server != "" && server == matrixid.ServerName(string(f.host.Bot().UserID()))
 }

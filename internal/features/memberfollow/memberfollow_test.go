@@ -318,29 +318,46 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	}
 }
 
-func TestJoinCommandExplainsRemoteUserInvite(t *testing.T) {
-	fx := newFixture(t, true)
+func TestJoinCommandRejectsRemoteUserWithoutInvite(t *testing.T) {
+	fx := newFixture(t, false)
 	remote := id.UserID("@kalle:remote.test")
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
 		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
 		Arguments: feature.Arguments{"user": string(remote)},
 	}
-	resp, err := fx.f.cmdJoin(context.Background(), ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !contains(resp.Text, "invite (remote user; Tuwunel forced join only supports local users)") {
-		t.Fatalf("response = %q", resp.Text)
-	}
-	if !contains(resp.Text, "Invited: 2") {
-		t.Fatalf("response = %q", resp.Text)
+	if _, err := fx.f.cmdJoin(context.Background(), ctx); err == nil || !contains(err.Error(), remoteEnrollmentBlocked) {
+		t.Fatalf("err = %v, want remote-user rejection", err)
 	}
 	if fx.hs.AdminJoins() != 0 {
 		t.Fatalf("remote user used forced join: %d", fx.hs.AdminJoins())
 	}
-	if fx.hs.Invites(fx.channel) != 1 || fx.hs.Invites(fx.root) != 1 {
-		t.Fatalf("remote user invites root=%d channel=%d, want 1 each", fx.hs.Invites(fx.root), fx.hs.Invites(fx.channel))
+	if fx.hs.Invites(fx.channel) != 0 || fx.hs.Invites(fx.root) != 0 {
+		t.Fatalf("remote user was invited: root=%d channel=%d", fx.hs.Invites(fx.root), fx.hs.Invites(fx.channel))
+	}
+}
+
+func TestRemoteUsersAreExcludedAndStaleJobsDeleted(t *testing.T) {
+	fx := newFixture(t, false)
+	remote := id.UserID("@kalle:remote.test")
+	testsupport.Member(t, fx.fx.Bot, fx.root, remote, "join")
+	fx.hs.SetMemberState(fx.root, remote, event.MembershipJoin)
+	cache := fx.f.spaceCache(context.Background(), fx.root)
+	for _, userID := range fx.f.eligibleMembers(cache) {
+		if userID == remote {
+			t.Fatal("remote Space member was eligible for enrollment")
+		}
+	}
+	fx.f.createJob(fx.root, fx.channel, remote)
+	fx.f.processJobs(context.Background())
+	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(remote)}); err == nil {
+		t.Fatal("stale remote-user job was not deleted")
+	}
+	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 || fx.hs.Invites(fx.root) != 0 {
+		t.Fatalf("remote user triggered enrollment: admin_joins=%d invites_root=%d invites_channel=%d",
+			fx.hs.AdminJoins(), fx.hs.Invites(fx.root), fx.hs.Invites(fx.channel))
 	}
 }
 
