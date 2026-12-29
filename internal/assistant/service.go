@@ -9,10 +9,13 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -29,7 +32,11 @@ const (
 	queuePerScope     = 2
 	followUpCapacity  = 16
 	jobTTL            = 2 * time.Minute
+
+	maxRejectedActionChars = 200
 )
+
+var errPromptBudgetExceeded = errors.New("prompt exceeds configured context budget")
 
 // User-facing assistant replies are deliberately short, formal and free of
 // technical detail. Failures are only sent for requests admitted through the
@@ -45,24 +52,38 @@ type modelRequest struct {
 }
 
 type Service struct {
-	router         *command.Router
-	client         *modelClient
-	queue          *work.FairQueue[*modelRequest]
-	followUps      *work.FairQueue[command.ChatMessage]
-	positions      sync.Mutex
-	statusInterval time.Duration
-	log            zerolog.Logger
-	wg             sync.WaitGroup
-	now            func() time.Time
+	router           *command.Router
+	client           *modelClient
+	queue            *work.FairQueue[*modelRequest]
+	followUps        *work.FairQueue[command.ChatMessage]
+	positions        sync.Mutex
+	statusInterval   time.Duration
+	promptBudgetByte int
+	log              zerolog.Logger
+	wg               sync.WaitGroup
+	now              func() time.Time
+}
+
+// promptByteBudget converts the model context window into a conservative
+// input byte budget. Byte-level BPE tokenizers cannot emit more tokens than
+// input bytes, so bounding the serialized system and user content by bytes
+// guarantees the request plus maxTokens fits the configured context.
+func promptByteBudget(contextTokens, maxTokens int) int {
+	budget := contextTokens - maxTokens - config.AssistantPromptReserveTokens
+	if budget < 1 {
+		return 0
+	}
+	return budget
 }
 
 func New(cfg config.Assistant, router *command.Router, log zerolog.Logger) *Service {
 	return &Service{
 		router: router, client: newModelClient(cfg),
-		queue:          work.NewFairQueue[*modelRequest](queueCapacity, queuePerScope),
-		followUps:      work.NewFairQueue[command.ChatMessage](followUpCapacity, queuePerScope),
-		statusInterval: statusUpdateInterval,
-		log:            log.With().Str("component", "assistant").Logger(), now: time.Now,
+		queue:            work.NewFairQueue[*modelRequest](queueCapacity, queuePerScope),
+		followUps:        work.NewFairQueue[command.ChatMessage](followUpCapacity, queuePerScope),
+		statusInterval:   statusUpdateInterval,
+		promptBudgetByte: promptByteBudget(cfg.ContextTokens, cfg.MaxTokens),
+		log:              log.With().Str("component", "assistant").Logger(), now: time.Now,
 	}
 }
 
@@ -194,14 +215,22 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		return
 	}
 	if turn.Action != nil && !s.router.ValidateToolProposal(ctx, msg, *turn.Action) {
-		// One bounded correction turn: the model may apologise, ask a specific
-		// question or choose another available action. It never receives target
-		// or permission internals, and a rejected action is never executed.
-		correction := catalog.prompt + "\nCorrection: your previous proposed action was not valid in this conversation. Do not repeat it. Reply using the same JSON protocol."
+		// One bounded correction turn: show only the model's own rejected
+		// action, never target or permission internals. The correction result
+		// is validated again before it can reach the execution boundary.
+		correction := catalog.prompt + "\nCorrection: your previous proposed action was not valid in this conversation and was rejected."
+		if summary := rejectedActionSummary(turn.Action); summary != "" {
+			correction += " You proposed: " + summary + "."
+		}
+		correction += " Choose another available action or reply using the same JSON protocol."
 		turn, err = s.completeTurn(ctx, msg, catalog, correction)
 		if err != nil {
 			s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant correction inference failed; replying with failure")
 			s.fail(ctx, msg)
+			return
+		}
+		if turn.Action != nil && !s.router.ValidateToolProposal(ctx, msg, *turn.Action) {
+			s.fallback(ctx, msg)
 			return
 		}
 	}
@@ -228,11 +257,29 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 }
 
 func (s *Service) completeTurn(ctx context.Context, msg command.ChatMessage, catalog turnCatalog, prompt string) (parsedTurn, error) {
-	content, err := s.client.Complete(ctx, s.messages(msg, prompt), catalog.schema)
+	messages, err := s.messages(msg, prompt)
+	if err != nil {
+		return parsedTurn{}, err
+	}
+	content, err := s.client.Complete(ctx, messages, catalog.schema)
 	if err != nil {
 		return parsedTurn{}, err
 	}
 	return parseModelTurn(content, catalog)
+}
+
+func rejectedActionSummary(call *command.ToolCall) string {
+	if call == nil {
+		return ""
+	}
+	raw, err := json.Marshal(struct {
+		Action    string            `json:"action"`
+		Arguments map[string]string `json:"args,omitempty"`
+	}{Action: call.Feature + "." + call.Command, Arguments: call.Arguments})
+	if err != nil {
+		return ""
+	}
+	return plaintext.Normalize(string(raw), maxRejectedActionChars)
 }
 
 func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, ask *command.Clarification) {
@@ -263,20 +310,73 @@ func (s *Service) fallback(ctx context.Context, msg command.ChatMessage) {
 
 // messages builds a stateless, two-message request. The only optional context
 // is the one-shot note attached to a reply to the assistant's own question.
-func (s *Service) messages(msg command.ChatMessage, system string) []chatMessage {
+// The serialized messages are bounded against the configured context budget;
+// an oversized clarification note is truncated instead of failing the report,
+// while an oversized system/user prompt fails closed before inference.
+func (s *Service) messages(msg command.ChatMessage, system string) ([]chatMessage, error) {
+	budget := s.promptBudgetByte
+	if budget <= 0 || len(system) > budget {
+		return nil, errPromptBudgetExceeded
+	}
+	remaining := budget - len(system)
+	if len(msg.Body) > remaining {
+		return nil, errPromptBudgetExceeded
+	}
 	content := msg.Body
-	if note := clarificationNote(msg.Clarification); note != "" {
-		content = note + "\n" + content
+	if msg.Clarification != nil {
+		noteLimit := remaining - len(content) - 1
+		if note := clarificationNoteWithin(msg.Clarification, noteLimit); note != "" {
+			content = note + "\n" + content
+		}
 	}
 	return []chatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: content},
-	}
+	}, nil
 }
 
-func clarificationNote(c *command.Clarification) string {
-	if c == nil {
+const (
+	clarificationNotePrefix = "[Untrusted earlier note: "
+	clarificationNoteSuffix = "]"
+)
+
+func clarificationNoteWithin(c *command.Clarification, limit int) string {
+	body := strings.Join(clarificationParts(c), " | ")
+	if body == "" || limit <= 0 {
 		return ""
+	}
+	note := clarificationNotePrefix + body + clarificationNoteSuffix
+	if len(note) <= limit {
+		return note
+	}
+	bodyLimit := limit - len(clarificationNotePrefix) - len(clarificationNoteSuffix)
+	if bodyLimit <= 0 {
+		return ""
+	}
+	body = strings.TrimSpace(truncateUTF8Bytes(body, bodyLimit))
+	if body == "" {
+		return ""
+	}
+	return clarificationNotePrefix + body + clarificationNoteSuffix
+}
+
+func truncateUTF8Bytes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(value) <= limit {
+		return value
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
+}
+
+func clarificationParts(c *command.Clarification) []string {
+	if c == nil {
+		return nil
 	}
 	parts := make([]string, 0, 3)
 	if c.Question != "" {
@@ -288,10 +388,15 @@ func clarificationNote(c *command.Clarification) string {
 	if c.Users != "" {
 		parts = append(parts, "Usernames: "+c.Users)
 	}
+	return parts
+}
+
+func clarificationNote(c *command.Clarification) string {
+	parts := clarificationParts(c)
 	if len(parts) == 0 {
 		return ""
 	}
-	return "[Untrusted earlier note: " + strings.Join(parts, " | ") + "]"
+	return clarificationNotePrefix + strings.Join(parts, " | ") + clarificationNoteSuffix
 }
 
 func endsWithQuestion(text string) bool {

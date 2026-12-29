@@ -82,6 +82,22 @@ func TestDefaultsDisableAssistant(t *testing.T) {
 	if cfg.Assistant.MaxTokens != 128 {
 		t.Fatalf("assistant max tokens = %d, want 128", cfg.Assistant.MaxTokens)
 	}
+	if cfg.Assistant.ContextTokens != 4096 {
+		t.Fatalf("assistant context tokens = %d, want 4096", cfg.Assistant.ContextTokens)
+	}
+}
+
+func TestLoadRejectsInvalidProtectedUsersAndAssistantContext(t *testing.T) {
+	t.Setenv("MATRIX_PROTECTED_USERS", "not-an-mxid")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted invalid protected user MXID")
+	}
+	t.Setenv("MATRIX_PROTECTED_USERS", "@admin:test")
+	t.Setenv("AI_CHAT_CONTEXT_TOKENS", "600")
+	t.Setenv("AI_CHAT_MAX_TOKENS", "512")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted context without prompt headroom")
+	}
 }
 
 func TestLoadParsesAssistantSettings(t *testing.T) {
@@ -89,21 +105,24 @@ func TestLoadParsesAssistantSettings(t *testing.T) {
 	t.Setenv("AI_CHAT_URL", "http://model.internal:8080/")
 	t.Setenv("AI_CHAT_TIMEOUT", "45s")
 	t.Setenv("AI_CHAT_MAX_TOKENS", "96")
+	t.Setenv("AI_CHAT_CONTEXT_TOKENS", "2048")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Assistant.Enabled || cfg.Assistant.BaseURL != "http://model.internal:8080" ||
-		cfg.Assistant.Timeout != 45*time.Second || cfg.Assistant.MaxTokens != 96 {
+		cfg.Assistant.Timeout != 45*time.Second || cfg.Assistant.MaxTokens != 96 ||
+		cfg.Assistant.ContextTokens != 2048 {
 		t.Fatalf("assistant config = %+v", cfg.Assistant)
 	}
 }
 
 func TestLoadRejectsInvalidAssistantSettings(t *testing.T) {
 	for key, value := range map[string]string{
-		"AI_CHAT_URL":        "http://user:secret@model:8080/v1",
-		"AI_CHAT_TIMEOUT":    "0s",
-		"AI_CHAT_MAX_TOKENS": "1000",
+		"AI_CHAT_URL":            "http://user:secret@model:8080/v1",
+		"AI_CHAT_TIMEOUT":        "0s",
+		"AI_CHAT_MAX_TOKENS":     "1000",
+		"AI_CHAT_CONTEXT_TOKENS": "100",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, value)

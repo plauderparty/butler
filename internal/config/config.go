@@ -122,10 +122,11 @@ type Config struct {
 // Assistant controls the optional local language-model chat bridge. It is
 // disabled by default; explicit !butler commands never depend on it.
 type Assistant struct {
-	Enabled   bool
-	BaseURL   string
-	Timeout   time.Duration
-	MaxTokens int
+	Enabled       bool
+	BaseURL       string
+	Timeout       time.Duration
+	MaxTokens     int
+	ContextTokens int
 }
 
 // Defaults is the single source of truth for environment defaults and
@@ -166,10 +167,11 @@ func Defaults() *Config {
 			MaxEntries:     500,
 		},
 		Assistant: Assistant{
-			Enabled:   false,
-			BaseURL:   "http://ai:8080",
-			Timeout:   60 * time.Second,
-			MaxTokens: 128,
+			Enabled:       false,
+			BaseURL:       "http://ai:8080",
+			Timeout:       60 * time.Second,
+			MaxTokens:     128,
+			ContextTokens: 4096,
 		},
 	}
 }
@@ -253,6 +255,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if cfg.Assistant.MaxTokens, err = envInt("AI_CHAT_MAX_TOKENS", cfg.Assistant.MaxTokens); err != nil {
+		return nil, err
+	}
+	if cfg.Assistant.ContextTokens, err = envInt("AI_CHAT_CONTEXT_TOKENS", cfg.Assistant.ContextTokens); err != nil {
 		return nil, err
 	}
 
@@ -380,6 +385,15 @@ func (b *Bot) validate() error {
 	return nil
 }
 
+func (m *Matrix) validateProtectedUsers() error {
+	for _, mxid := range m.ProtectedUsers {
+		if err := validateMXID(mxid); err != nil {
+			return fmt.Errorf("MATRIX_PROTECTED_USERS: %w", err)
+		}
+	}
+	return nil
+}
+
 func (v *VoiceRooms) validate() error {
 	if !ValidVoiceRoomsMaxInvites(v.MaxInvites) {
 		return fmt.Errorf("VOICE_ROOMS_MAX_INVITES must be between %d and %d", MinVoiceRoomsMaxInvites, MaxVoiceRoomsMaxInvites)
@@ -411,10 +425,20 @@ func (a *Assistant) validate() error {
 	if !ValidAssistantMaxTokens(a.MaxTokens) {
 		return fmt.Errorf("AI_CHAT_MAX_TOKENS must be between %d and %d, got %d", MinAssistantMaxTokens, MaxAssistantMaxTokens, a.MaxTokens)
 	}
+	if !ValidAssistantContextTokens(a.ContextTokens) {
+		return fmt.Errorf("AI_CHAT_CONTEXT_TOKENS must be between %d and %d, got %d", MinAssistantContextTokens, MaxAssistantContextTokens, a.ContextTokens)
+	}
+	minHeadroom := AssistantPromptReserveTokens + MinAssistantPromptTokens
+	if a.ContextTokens <= a.MaxTokens+minHeadroom {
+		return fmt.Errorf("AI_CHAT_CONTEXT_TOKENS must leave at least %d tokens for template overhead and prompt after AI_CHAT_MAX_TOKENS, got %d context and %d output", minHeadroom, a.ContextTokens, a.MaxTokens)
+	}
 	return nil
 }
 
 func (m *Matrix) validateShape() error {
+	if err := m.validateProtectedUsers(); err != nil {
+		return err
+	}
 	switch m.AppserviceEventMode {
 	case EventModeSync, EventModeTransactions:
 	default:

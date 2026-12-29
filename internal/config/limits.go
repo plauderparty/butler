@@ -14,8 +14,12 @@ const (
 	MinDirectoryMaxEntries     = 1
 	MaxDirectoryMaxEntries     = 10000
 
-	MinAssistantMaxTokens = 16
-	MaxAssistantMaxTokens = 512
+	MinAssistantMaxTokens        = 16
+	MaxAssistantMaxTokens        = 512
+	MinAssistantContextTokens    = 512
+	MaxAssistantContextTokens    = 32768
+	MinAssistantPromptTokens     = 128
+	AssistantPromptReserveTokens = 64
 
 	MinVoiceRoomsMaxInvites = 0
 	MaxVoiceRoomsMaxInvites = 1000
@@ -47,6 +51,10 @@ func ValidDirectoryMaxEntries(v int) bool {
 
 func ValidAssistantMaxTokens(v int) bool {
 	return v >= MinAssistantMaxTokens && v <= MaxAssistantMaxTokens
+}
+
+func ValidAssistantContextTokens(v int) bool {
+	return v >= MinAssistantContextTokens && v <= MaxAssistantContextTokens
 }
 
 func ValidVoiceRoomsMaxInvites(v int) bool {

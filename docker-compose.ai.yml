@@ -6,11 +6,15 @@
 # The model server is never published to the host. Butler talks to it over the
 # dedicated "ai" network; explicit !butler commands keep working if the model
 # is downloading, restarting or unavailable.
+x-ai-context-env: &ai-context-env
+  AI_CHAT_CONTEXT_TOKENS: ${AI_CHAT_CONTEXT_TOKENS:-4096}
+
 services:
   butler:
     environment:
       AI_CHAT_ENABLED: "true"
       AI_CHAT_URL: http://ai:8080
+      <<: *ai-context-env
     networks:
       default: {}
       ai: {}
@@ -41,6 +45,7 @@ services:
       # models and only then execs llama-server.
       AI_MODEL_URL: ${AI_MODEL_URL:?AI_MODEL_URL is required in .env}
       AI_MODEL_SHA256: ${AI_MODEL_SHA256:?AI_MODEL_SHA256 is required in .env}
+      <<: *ai-context-env
       HOME: /tmp
       TMPDIR: /tmp
     healthcheck:

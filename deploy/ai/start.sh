@@ -7,6 +7,7 @@ umask 022
 
 : "${AI_MODEL_URL:?AI_MODEL_URL is required}"
 : "${AI_MODEL_SHA256:?AI_MODEL_SHA256 is required}"
+: "${AI_CHAT_CONTEXT_TOKENS:?AI_CHAT_CONTEXT_TOKENS is required}"
 MODEL_DIR="${AI_MODEL_DIR:-/models}"
 
 lower_sha=$(printf '%s' "$AI_MODEL_SHA256" | tr 'A-F' 'a-f')
@@ -59,9 +60,15 @@ for candidate in "$MODEL_DIR"/.download-*.part; do
 done
 
 # Butler serializes inference itself, so one slot lets every queued request
-# reuse the same cached prompt prefix. The 1k context holds the compact prompt,
-# a bounded clarification note and the response, while the 512-token batch
-# evaluates the system prompt and action catalog in one pass.
+# reuse the same cached prompt prefix. Butler enforces a byte-level prompt
+# budget against the same AI_CHAT_CONTEXT_TOKENS value passed by Compose.
+CTX_SIZE="$AI_CHAT_CONTEXT_TOKENS"
+case "$CTX_SIZE" in
+  *[!0-9]*|'') echo "AI_CHAT_CONTEXT_TOKENS must be a positive integer" >&2; exit 1 ;;
+esac
+[ "$CTX_SIZE" -ge 512 ] || { echo "AI_CHAT_CONTEXT_TOKENS must be at least 512" >&2; exit 1; }
+[ "$CTX_SIZE" -le 32768 ] || { echo "AI_CHAT_CONTEXT_TOKENS must not exceed 32768" >&2; exit 1; }
+
 exec /app/llama-server \
   --model "$MODEL" \
   --host 0.0.0.0 \
@@ -69,7 +76,7 @@ exec /app/llama-server \
   --threads 2 \
   --threads-batch 2 \
   --parallel 1 \
-  --ctx-size 1024 \
+  --ctx-size "$CTX_SIZE" \
   --batch-size 512 \
   --ubatch-size 512 \
   --cache-reuse 256 \

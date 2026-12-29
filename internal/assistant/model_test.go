@@ -11,8 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/config"
+	commands "github.com/plauderparty/butler/internal/framework/command"
 )
 
 func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
@@ -153,6 +157,45 @@ func TestModelClientReadinessRequiresHTTP200(t *testing.T) {
 	status = http.StatusOK
 	if !client.Ready(context.Background()) {
 		t.Fatal("200 reported unavailable")
+	}
+}
+
+func TestMessagesFitPromptBudgetAndTrimClarificationNote(t *testing.T) {
+	cfg := config.Defaults().Assistant
+	svc := New(cfg, nil, zerolog.Nop())
+	if svc.promptBudgetByte <= 0 {
+		t.Fatalf("prompt budget = %d", svc.promptBudgetByte)
+	}
+	message := commands.ChatMessage{Body: strings.Repeat("é", 255)}
+	messages, err := svc.messages(message, strings.Repeat("s", 1000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(messages[0].Content) + len(messages[1].Content); got > svc.promptBudgetByte {
+		t.Fatalf("serialized prompt = %d bytes, budget = %d", got, svc.promptBudgetByte)
+	}
+	if _, err := svc.messages(message, strings.Repeat("s", svc.promptBudgetByte)); err == nil {
+		t.Fatal("oversized system prompt accepted")
+	}
+
+	message.Clarification = &commands.Clarification{
+		Question: strings.Repeat("q", commands.MaxClarificationQuestionChars),
+		Remember: strings.Repeat("r", commands.MaxClarificationRememberChars),
+		Users:    strings.Repeat("u", commands.MaxClarificationUsersChars),
+	}
+	messages, err = svc.messages(message, strings.Repeat("s", 1900))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := messages[1].Content
+	if len(messages[0].Content)+len(content) > svc.promptBudgetByte {
+		t.Fatalf("clarification prompt = %d bytes, budget = %d", len(messages[0].Content)+len(content), svc.promptBudgetByte)
+	}
+	if !strings.Contains(content, clarificationNotePrefix) || !strings.HasSuffix(strings.SplitN(content, "\n", 2)[0], clarificationNoteSuffix) {
+		t.Fatalf("truncated clarification note lost framing: %q", content)
+	}
+	if !utf8.ValidString(content) || !strings.HasSuffix(content, message.Body) {
+		t.Fatal("clarification truncation corrupted user content")
 	}
 }
 

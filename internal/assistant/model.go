@@ -20,9 +20,9 @@ const (
 	maxModelResponseBytes = 256 << 10
 	healthTimeout         = 1500 * time.Millisecond
 
-	// Sampling is fixed for the constrained action selector. The JSON schema
-	// still enforces the response shape; these values vary phrasing without
-	// letting generation drift from the selected action.
+	// Sampling is tuned for the bundled llama.cpp frontend. top_k and min_p are
+	// llama.cpp extensions; the JSON schema still enforces response shape, but
+	// temperature/top_p/top_k affect action selection as well as phrasing.
 	modelTemperature = 0.7
 	modelTopP        = 0.8
 	modelTopK        = 20

@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -70,12 +71,25 @@ func (p *testProbe) Register(h *feature.Host) error {
 	}); err != nil {
 		return err
 	}
-	return h.Command(feature.CommandSpec{
+	if err := h.Command(feature.CommandSpec{
 		Name: "change", Summary: "Change state", Effect: feature.EffectChange,
 		Model: &feature.ModelHint{Name: "probe_change", Description: "Change probe state"},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.record(c)
 			return feature.Response{Text: "changed"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	return h.Command(feature.CommandSpec{
+		Name: "guarded", Summary: "Guarded change", Effect: feature.EffectChange,
+		Preflight: func(context.Context, *feature.CommandContext) error {
+			return errors.New("guarded command rejected")
+		},
+		Model: &feature.ModelHint{Name: "probe_guarded", Description: "Guarded change"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.record(c)
+			return feature.Response{Text: "guarded"}, nil
 		},
 	})
 }
@@ -505,6 +519,36 @@ func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 	}
 	if f.probe.count() != 0 {
 		t.Fatal("invalid command executed")
+	}
+}
+
+func TestCorrectionTurnShowsRejectedActionAndRevalidates(t *testing.T) {
+	f := newAssistantFixture(t, tool("probe_guarded", map[string]string{}), reply("I cannot change that."))
+	f.process(t, f.room, f.owner, "change it")
+	if got := f.lastReply(t, f.room); got != "I cannot change that." {
+		t.Fatalf("correction reply = %q", got)
+	}
+	requests := f.model.requestsSnapshot()
+	if len(requests) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(requests))
+	}
+	correction := requests[1][0].Content
+	if !strings.Contains(correction, "probe.guarded") {
+		t.Fatalf("correction prompt did not identify rejected action: %q", correction)
+	}
+	if strings.Contains(correction, "Permission denied") || strings.Contains(correction, "guarded command rejected") {
+		t.Fatalf("correction prompt leaked preflight detail: %q", correction)
+	}
+
+	// A still-invalid corrected action falls back cleanly instead of leaking the
+	// framework validation message.
+	f = newAssistantFixture(t, tool("probe_guarded", map[string]string{}), tool("probe_guarded", map[string]string{}))
+	f.process(t, f.room, f.owner, "change it")
+	if got := f.lastReply(t, f.room); got != FallbackReply {
+		t.Fatalf("second invalid action reply = %q, want %q", got, FallbackReply)
+	}
+	if f.probe.count() != 0 {
+		t.Fatal("invalid guarded action executed")
 	}
 }
 
