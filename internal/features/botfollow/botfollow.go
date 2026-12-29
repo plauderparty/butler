@@ -295,27 +295,15 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 		return false
 	}
 	if w.forcedAvailable {
-		if err := w.forceJoin(child.RoomID); err == nil {
-			w.f.retries.Clear(key)
-			w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join completed for discovered Space child")
-			if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
-				return w.followChild(parentID, refreshed)
-			}
-			w.f.retries.Defer(key)
-			w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
-			return false
-		} else {
-			w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join failed for discovered Space child")
+		if refreshed, err := w.forcedJoinChild(parentID, child.RoomID, key); err == nil {
+			return w.followChild(parentID, refreshed)
 		}
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
 	if w.queueJoin(child) {
 		return false
 	}
-	// A failed forced join must also back off before retrying.
-	if w.f.retries.Ready(key) {
-		w.f.retries.Defer(key)
-	}
+	w.f.retries.Defer(key)
 	return false
 }
 
@@ -358,17 +346,10 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 		return false
 	}
 	if w.forcedAvailable && child.Reciprocal && w.f.retries.Ready(key) {
-		if err := w.forceJoin(child.RoomID); err == nil {
-			w.f.retries.Clear(key)
-			w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join completed for Space child")
-			if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
-				return w.followChild(parentID, refreshed)
-			}
-			w.f.retries.Defer(key)
-		} else {
-			w.f.retries.Defer(key)
-			w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join failed for Space child")
+		if refreshed, err := w.forcedJoinChild(parentID, child.RoomID, key); err == nil {
+			return w.followChild(parentID, refreshed)
 		}
+		w.f.retries.Defer(key)
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
 	if info.IsSpace() && child.Reciprocal {
@@ -412,13 +393,24 @@ func (w *spaceWalker) queueJoin(child spaces.Child) bool {
 	return true
 }
 
-func (w *spaceWalker) forceJoin(roomID id.RoomID) error {
-	err := w.f.forcedJoinBot(w.ctx, roomID)
-	if err != nil && forcedjoin.IsCapabilityError(err) {
-		w.forcedAvailable = false
-		w.f.host.ForcedJoin().Invalidate()
+func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) (spaces.Child, error) {
+	if err := w.f.forcedJoinBot(w.ctx, roomID); err != nil {
+		if forcedjoin.IsCapabilityError(err) {
+			w.forcedAvailable = false
+			w.f.host.ForcedJoin().Invalidate()
+		}
+		w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join failed for Space child")
+		return spaces.Child{}, err
 	}
-	return err
+	refreshed, ok := w.f.host.Spaces().Child(parentID, roomID)
+	if !ok || !refreshed.Known {
+		err := fmt.Errorf("forced join succeeded for %s but refreshed child state is unavailable", roomID)
+		w.f.log.Warn().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("failed to refresh child after forced join")
+		return spaces.Child{}, err
+	}
+	w.f.retries.Clear(key)
+	w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join completed for Space child")
+	return refreshed, nil
 }
 
 func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) error {
