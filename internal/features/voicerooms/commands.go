@@ -364,8 +364,13 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("create temporary voice room: %w", err)
 	}
+	access, err := f.grantCreatorAccess(ctx, roomID, c.Actor)
+	if err != nil {
+		f.abortCreatedRoom(roomID, "", "failed to grant voice room owner access")
+		return framework.Response{}, fmt.Errorf("grant temporary voice room access: %w", err)
+	}
 	if err := f.host.Actions().AddSpaceChild(ctx, plan.destination, roomID); err != nil {
-		f.abortCreatedRoom(ctx, roomID, "failed to add voice room to Space")
+		f.abortCreatedRoom(roomID, plan.destination, "failed to add voice room to Space")
 		return framework.Response{}, fmt.Errorf("link temporary voice room into Space: %w", err)
 	}
 	now := f.now().UTC()
@@ -383,8 +388,7 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		ManagedInvites: managed,
 	}
 	if err := f.putRecord(ctx, rec); err != nil {
-		f.abortCreatedRoom(ctx, roomID, "failed to persist voice room record")
-		_ = f.host.Actions().RemoveSpaceLink(ctx, plan.destination, roomID)
+		f.abortCreatedRoom(roomID, plan.destination, "failed to persist voice room record")
 		return framework.Response{}, fmt.Errorf("save temporary voice room: %w", err)
 	}
 	f.mu.Lock()
@@ -392,7 +396,11 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	f.mu.Unlock()
 	queued, queueErr := f.enqueueInvites(ctx, rec, plan.users)
 	f.Wake()
+	f.log.Info().Str("room_id", string(roomID)).Str("owner", string(c.Actor)).Str("access", string(access)).Msg("temporary voice room created")
 	text := fmt.Sprintf("Created the %s temporary voice room %q in %s.", plan.visibility, roomName, plan.destinationName)
+	if !access.joined() {
+		text += " An invitation has been sent to you."
+	}
 	if queued > 0 {
 		text += fmt.Sprintf(" Queued %d invitation(s).", queued)
 	}
@@ -407,11 +415,24 @@ func (f *Feature) alreadyOwnsError(rec RoomRecord) error {
 	return fmt.Errorf("you already own active temporary voice room %s; move or close it before creating another", f.recordLabel(rec))
 }
 
-func (f *Feature) abortCreatedRoom(ctx context.Context, roomID id.RoomID, reason string) {
+// abortCreatedRoom removes every trace of a room whose creation could not be
+// completed. The requester may already have been joined or invited, so the
+// same eviction path as normal expiry is used. If cleanup is deferred or
+// fails, Butler stays so startup orphan recovery can retry instead of
+// abandoning an accessible, unmanaged room.
+func (f *Feature) abortCreatedRoom(roomID id.RoomID, destination id.RoomID, reason string) {
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := f.host.Actions().Leave(cleanupCtx, roomID, reason); err != nil {
-		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to clean up newly created voice room")
+	f.unlinkSpace(cleanupCtx, roomID, string(destination))
+	if err := f.host.Actions().SetRoomJoinRule(cleanupCtx, roomID, framework.JoinRuleInvite); err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to restrict aborted voice room")
+	}
+	done, err := f.evictAndLeaveRoom(cleanupCtx, roomID, reason)
+	switch {
+	case err != nil:
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to clean up aborted voice room; keeping Butler for startup orphan recovery")
+	case !done:
+		f.log.Warn().Str("room_id", string(roomID)).Msg("deferred aborted voice room cleanup; keeping Butler for startup orphan recovery")
 	}
 }
 

@@ -30,6 +30,56 @@ type forcedJoinState struct {
 	available bool
 }
 
+// roomAccessMode distinguishes direct membership from an invitation. Creation
+// uses it to describe only access that was actually granted, while the invite
+// worker records it with the completed job.
+type roomAccessMode string
+
+const (
+	roomAccessJoined         roomAccessMode = "already-joined"
+	roomAccessForced         roomAccessMode = "forced"
+	roomAccessInvited        roomAccessMode = "invite"
+	roomAccessAlreadyInvited roomAccessMode = "already-invited"
+)
+
+func (m roomAccessMode) joined() bool {
+	return m == roomAccessJoined || m == roomAccessForced
+}
+
+type roomMembershipClass uint8
+
+const (
+	roomMembershipNone roomMembershipClass = iota
+	roomMembershipJoined
+	roomMembershipInvited
+	roomMembershipBlocked
+)
+
+func classifyRoomMembership(membership event.Membership, known bool) roomMembershipClass {
+	if !known {
+		return roomMembershipNone
+	}
+	switch membership {
+	case event.MembershipJoin:
+		return roomMembershipJoined
+	case event.MembershipInvite:
+		return roomMembershipInvited
+	default:
+		return roomMembershipBlocked
+	}
+}
+
+func (f *Feature) verifyRoomMembership(ctx context.Context, roomID id.RoomID, userID id.UserID, expected event.Membership) error {
+	state, known, err := f.host.Rooms().RefreshMember(ctx, roomID, userID)
+	if err != nil {
+		return err
+	}
+	if !known || state.Membership != expected {
+		return fmt.Errorf("verified membership of %s is %q, want %q", userID, state.Membership, expected)
+	}
+	return nil
+}
+
 func (f *Feature) inviteJobs() *framework.JobQueue {
 	return f.host.Jobs(invitesQueue)
 }
@@ -82,6 +132,67 @@ func (f *Feature) processInvites(ctx context.Context) {
 	}
 }
 
+// grantRoomAccess directly joins a local user when the homeserver supports
+// forced joins, then falls back to a regular invitation. The caller has
+// already confirmed that the user is eligible for the room.
+func (f *Feature) grantRoomAccess(
+	ctx context.Context,
+	roomID id.RoomID,
+	userID id.UserID,
+	forced *forcedJoinState,
+	alreadyInvited bool,
+	reason string,
+) (roomAccessMode, error) {
+	if !forced.checked {
+		forced.checked = true
+		forced.available, _ = f.host.Members().ForcedJoinAvailable(ctx)
+	}
+	if f.isLocalUser(userID) && forced.available {
+		err := f.host.Members().JoinLocalUser(ctx, roomID, userID)
+		if err == nil {
+			if err := f.verifyRoomMembership(ctx, roomID, userID, event.MembershipJoin); err != nil {
+				return "", err
+			}
+			return roomAccessForced, nil
+		}
+		if f.host.Members().IsCapabilityError(err) {
+			f.host.Members().InvalidateForcedJoin()
+			forced.available = false
+		} else {
+			return "", err
+		}
+	}
+	if alreadyInvited {
+		return roomAccessAlreadyInvited, nil
+	}
+	if err := f.host.Actions().Invite(ctx, roomID, userID, reason); err != nil {
+		return "", err
+	}
+	if err := f.verifyRoomMembership(ctx, roomID, userID, event.MembershipInvite); err != nil {
+		return "", err
+	}
+	return roomAccessInvited, nil
+}
+
+// grantCreatorAccess makes the requester's access part of room creation. It
+// verifies the resulting membership so Butler never reports a room the
+// requester cannot see or join.
+func (f *Feature) grantCreatorAccess(ctx context.Context, roomID id.RoomID, owner id.UserID) (roomAccessMode, error) {
+	state, known, err := f.host.Rooms().RefreshMember(ctx, roomID, owner)
+	if err != nil {
+		return "", err
+	}
+	class := classifyRoomMembership(state.Membership, known)
+	switch class {
+	case roomMembershipJoined:
+		return roomAccessJoined, nil
+	case roomMembershipBlocked:
+		return "", fmt.Errorf("requester is not eligible to join the new room: %s", state.Membership)
+	}
+	forced := forcedJoinState{}
+	return f.grantRoomAccess(ctx, roomID, owner, &forced, class == roomMembershipInvited, "Temporary voice room owner access")
+}
+
 func (f *Feature) processInvite(ctx context.Context, job framework.Job, forced *forcedJoinState) {
 	payload, ok := decodeInviteJob(job)
 	if !ok {
@@ -124,59 +235,29 @@ func (f *Feature) processInvite(ctx context.Context, job framework.Job, forced *
 		f.retryInvite(ctx, job, payload, err)
 		return
 	}
-	alreadyInvited := false
-	if roomKnown {
-		switch roomState.Membership {
-		case event.MembershipJoin:
-			f.finishInvite(ctx, job, payload, framework.JobDone, "", "already-joined")
-			return
-		case event.MembershipBan, event.MembershipLeave, event.MembershipKnock:
-			f.finishInvite(ctx, job, payload, framework.JobSkipped, "user is not eligible: "+string(roomState.Membership), "")
-			return
-		case event.MembershipInvite:
-			alreadyInvited = true
-		}
+	class := classifyRoomMembership(roomState.Membership, roomKnown)
+	switch class {
+	case roomMembershipJoined:
+		f.finishInvite(ctx, job, payload, framework.JobDone, "", string(roomAccessJoined))
+		return
+	case roomMembershipBlocked:
+		f.finishInvite(ctx, job, payload, framework.JobSkipped, "user is not eligible: "+string(roomState.Membership), "")
+		return
 	}
 	if !f.inviteActorLimit.Allow(payload.Owner) || !f.inviteGlobalLimit.Allow("global") {
 		f.deferInvite(ctx, job, 2*time.Second)
 		return
 	}
-	if !forced.checked {
-		forced.checked = true
-		forced.available, _ = f.host.Members().ForcedJoinAvailable(ctx)
-	}
-	if f.isLocalUser(userID) && forced.available {
-		err := f.host.Members().JoinLocalUser(ctx, roomID, userID)
-		if err == nil {
-			after, joinedKnown, checkErr := f.host.Rooms().RefreshMember(ctx, roomID, userID)
-			if checkErr != nil {
-				f.retryInvite(ctx, job, payload, checkErr)
-				return
-			}
-			if joinedKnown && after.Membership == event.MembershipJoin {
-				f.finishInvite(ctx, job, payload, framework.JobDone, "", "forced")
-				return
-			}
-			f.retryInvite(ctx, job, payload, fmt.Errorf("forced join did not add %s to %s", userID, f.roomLabel(roomID)))
-			return
-		}
-		if f.host.Members().IsCapabilityError(err) {
-			f.host.Members().InvalidateForcedJoin()
-			forced.available = false
-		} else {
-			f.retryInvite(ctx, job, payload, err)
-			return
-		}
-	}
-	if alreadyInvited {
-		f.finishInvite(ctx, job, payload, framework.JobSkipped, "user already has an invitation", "invite")
-		return
-	}
-	if err := f.host.Actions().Invite(ctx, roomID, userID, "Temporary voice room invitation"); err != nil {
+	mode, err := f.grantRoomAccess(ctx, roomID, userID, forced, class == roomMembershipInvited, "Temporary voice room invitation")
+	if err != nil {
 		f.retryInvite(ctx, job, payload, err)
 		return
 	}
-	f.finishInvite(ctx, job, payload, framework.JobDone, "", "invite")
+	if mode == roomAccessAlreadyInvited {
+		f.finishInvite(ctx, job, payload, framework.JobSkipped, "user already has an invitation", string(roomAccessInvited))
+		return
+	}
+	f.finishInvite(ctx, job, payload, framework.JobDone, "", string(mode))
 }
 
 func (f *Feature) finishInvite(ctx context.Context, job framework.Job, payload inviteJob, status, reason, mode string) {

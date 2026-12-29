@@ -225,6 +225,7 @@ type FakeHomeserver struct {
 	joins                      map[id.RoomID]int
 	leaves                     map[id.RoomID]int
 	invites                    map[id.RoomID]int
+	inviteResults              map[id.RoomID]adminJoinResult
 	kicks                      map[id.RoomID][]id.UserID
 	createdRooms               []id.RoomID
 	createdCounter             int
@@ -250,8 +251,9 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	t.Helper()
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
-		kicks:   map[id.RoomID][]id.UserID{},
-		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
+		inviteResults: map[id.RoomID]adminJoinResult{},
+		kicks:         map[id.RoomID][]id.UserID{},
+		aliases:       map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
 		stateStatus: map[id.RoomID]int{}, hierarchy: map[id.RoomID][]FakeHierarchyRoom{},
 		members:                    map[id.RoomID]map[id.UserID]event.Membership{},
 		adminJoinResults:           map[id.RoomID]adminJoinResult{},
@@ -489,6 +491,16 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
+			result, exists := f.inviteResults[room]
+			if !exists {
+				result, exists = f.inviteResults[""]
+			}
+			if exists && result.status != 0 {
+				f.mu.Unlock()
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
+				return
+			}
 			f.invites[room]++
 			if body.UserID != "" {
 				f.putMemberLocked(room, body.UserID, event.MembershipInvite)
@@ -871,6 +883,20 @@ func (f *FakeHomeserver) SetAdminJoinResponseFor(room id.RoomID, status int, err
 	}
 	f.mu.Lock()
 	f.adminJoinResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
+	f.mu.Unlock()
+}
+
+// SetInviteResponseFor makes room invitations to the room fail with the given
+// status. An empty room ID sets the default for all rooms.
+func (f *FakeHomeserver) SetInviteResponseFor(room id.RoomID, status int, errcode, message string) {
+	if errcode == "" {
+		errcode = fakeAdminErrCode(status)
+	}
+	if message == "" {
+		message = "invite failed"
+	}
+	f.mu.Lock()
+	f.inviteResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
 	f.mu.Unlock()
 }
 

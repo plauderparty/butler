@@ -168,6 +168,20 @@ func createForTest(f *Feature, ctx context.Context, c *framework.CommandContext)
 	return f.cmdCreate(ctx, c)
 }
 
+func requireNoRoomAccess(t *testing.T, bot *matrix.Bot, roomID id.RoomID, userID id.UserID) {
+	t.Helper()
+	if state, known := bot.Member(roomID, userID); known && (state.Membership == event.MembershipJoin || state.Membership == event.MembershipInvite) {
+		t.Fatalf("membership = %+v, want no access", state)
+	}
+}
+
+func requireNoActiveRecord(t *testing.T, f *Feature, owner id.UserID) {
+	t.Helper()
+	if rec, ok, err := f.getRecord(context.Background(), owner); err != nil || ok {
+		t.Fatalf("record = %+v ok=%v err=%v, want none", rec, ok, err)
+	}
+}
+
 func (fx *fixture) configure(t *testing.T, prefix string) {
 	t.Helper()
 	ctx := context.Background()
@@ -265,6 +279,12 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	if len(rec.ManagedInvites) != 2 || rec.EmptySince == nil {
 		t.Fatalf("record invites/timer = %+v", rec)
 	}
+	if state, known := fx.fx.Bot.Member(roomID, fx.alice); !known || state.Membership != event.MembershipInvite {
+		t.Fatalf("creator membership = %+v known=%v, want invite when forced join is unavailable", state, known)
+	}
+	if !strings.Contains(resp.Text, "An invitation has been sent to you.") {
+		t.Fatalf("response does not mention the creator invitation: %q", resp.Text)
+	}
 
 	// Only one active room per user globally.
 	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
@@ -275,8 +295,8 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 
 	// Invitations are queued durably and processed by the watcher worker.
 	fx.f.processInvites(context.Background())
-	if got := fx.hs.Invites(roomID); got != 2 {
-		t.Fatalf("invitations sent = %d, want 2 (one local, one remote)", got)
+	if got := fx.hs.Invites(roomID); got != 3 {
+		t.Fatalf("invitations sent = %d, want 3 (creator, one local invitee, one remote invitee)", got)
 	}
 
 	// Public room: restricted join rule limited to the root Space.
@@ -387,8 +407,8 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 	}
 	roomID := fx.hs.CreatedRooms()[0]
 	fx.f.processInvites(context.Background())
-	if got := fx.hs.Invites(roomID); got != 2 {
-		t.Fatalf("initial invites = %d, want 2", got)
+	if got := fx.hs.Invites(roomID); got != 3 {
+		t.Fatalf("initial invites = %d, want 3 (creator plus two invitees)", got)
 	}
 	// Cumulative cap cannot be bypassed by another invite command.
 	fx.hs.SetMemberState(fx.root, fx.carol, event.MembershipJoin)
@@ -403,8 +423,8 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 	if !strings.Contains(resp.Text, "No new invitations") {
 		t.Fatalf("repeat invite response = %q", resp.Text)
 	}
-	if got := fx.hs.Invites(roomID); got != 2 {
-		t.Fatalf("invites after duplicate command = %d, want 2", got)
+	if got := fx.hs.Invites(roomID); got != 3 {
+		t.Fatalf("invites after duplicate command = %d, want 3", got)
 	}
 }
 
@@ -434,8 +454,11 @@ func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 	roomID := fx.hs.CreatedRooms()[0]
 	fx.f.processInvites(context.Background())
 	calls := fx.hs.AdminJoinCalls()
-	if len(calls) != 1 || calls[0].RoomID != roomID || calls[0].UserID != fx.bob {
-		t.Fatalf("admin join calls = %+v, want only local bob", calls)
+	if len(calls) != 2 || calls[0].RoomID != roomID || calls[0].UserID != fx.alice || calls[1].RoomID != roomID || calls[1].UserID != fx.bob {
+		t.Fatalf("admin join calls = %+v, want creator alice and local invitee bob", calls)
+	}
+	if state, known := fx.fx.Bot.Member(roomID, fx.alice); !known || state.Membership != event.MembershipJoin {
+		t.Fatalf("creator membership = %+v known=%v, want immediate join", state, known)
 	}
 	if got := fx.hs.Invites(roomID); got != 1 {
 		t.Fatalf("invites = %d, want only remote user", got)
@@ -443,6 +466,107 @@ func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 	if state, known := fx.fx.Bot.Member(roomID, fx.remote); !known || state.Membership != event.MembershipInvite {
 		t.Fatalf("remote membership = %+v known=%v, want invite", state, known)
 	}
+}
+
+func TestCreateJoinsLocalOwnerBeforeReportingSuccess(t *testing.T) {
+	fx := newFixture(t, 12, true)
+	fx.configure(t, "")
+	resp, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	}))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	if state, known := fx.fx.Bot.Member(roomID, fx.alice); !known || state.Membership != event.MembershipJoin {
+		t.Fatalf("creator membership = %+v known=%v, want join", state, known)
+	}
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 1 || calls[0].RoomID != roomID || calls[0].UserID != fx.alice {
+		t.Fatalf("admin join calls = %+v, want the creator joined immediately", calls)
+	}
+	if !strings.Contains(resp.Text, "Created the private temporary voice room") || strings.Contains(resp.Text, "invitation has been sent") {
+		t.Fatalf("response = %q, want direct creation without an invitation notice", resp.Text)
+	}
+	if rec, ok, err := fx.f.getRecord(context.Background(), fx.alice); err != nil || !ok || rec.RoomID != string(roomID) {
+		t.Fatalf("record = %+v ok=%v err=%v", rec, ok, err)
+	}
+}
+
+func TestCreateFallsBackToInviteWhenForcedJoinIsUnavailable(t *testing.T) {
+	fx := newFixture(t, 12, true)
+	fx.configure(t, "")
+	fx.hs.SetAdminProbeStatus(403)
+	resp, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	}))
+	if err != nil {
+		t.Fatalf("create with invite fallback: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	if state, known := fx.fx.Bot.Member(roomID, fx.alice); !known || state.Membership != event.MembershipInvite {
+		t.Fatalf("creator membership = %+v known=%v, want invite", state, known)
+	}
+	if !strings.Contains(resp.Text, "An invitation has been sent to you.") {
+		t.Fatalf("response = %q, want invitation notice", resp.Text)
+	}
+}
+
+func TestCreateRollsBackWhenOwnerJoinFails(t *testing.T) {
+	fx := newFixture(t, 12, true)
+	fx.configure(t, "")
+	fx.hs.SetAdminJoinResponseFor("", 500, "M_UNKNOWN", "join failed")
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err == nil || !strings.Contains(err.Error(), "grant temporary voice room access") {
+		t.Fatalf("create error = %v, want owner access failure", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	requireNoActiveRecord(t, fx.f, fx.alice)
+	if got := fx.hs.Leaves(roomID); got != 1 {
+		t.Fatalf("leaves = %d, want 1", got)
+	}
+	requireNoRoomAccess(t, fx.fx.Bot, roomID, fx.alice)
+}
+
+func TestCreateRollsBackWhenOwnerInviteFails(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	fx.hs.SetInviteResponseFor("", 500, "M_UNKNOWN", "invite failed")
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err == nil || !strings.Contains(err.Error(), "grant temporary voice room access") {
+		t.Fatalf("create error = %v, want owner access failure", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	requireNoActiveRecord(t, fx.f, fx.alice)
+	if got := fx.hs.Invites(roomID); got != 0 {
+		t.Fatalf("successful invites = %d, want 0", got)
+	}
+	if got := fx.hs.Leaves(roomID); got != 1 {
+		t.Fatalf("leaves = %d, want 1", got)
+	}
+	requireNoRoomAccess(t, fx.fx.Bot, roomID, fx.alice)
+}
+
+func TestCreateRollsBackOwnerAccessWhenSpaceLinkFails(t *testing.T) {
+	fx := newFixture(t, 12, true)
+	fx.configure(t, "")
+	fx.hs.SetStatePutResponseFor("", 500, "M_UNKNOWN", "state write failed")
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err == nil || !strings.Contains(err.Error(), "link temporary voice room into Space") {
+		t.Fatalf("create error = %v, want Space link failure", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	requireNoRoomAccess(t, fx.fx.Bot, roomID, fx.alice)
+	if kicks := fx.hs.Kicks(roomID); len(kicks) != 1 || kicks[0] != fx.alice {
+		t.Fatalf("kicks = %+v, want creator removed before Butler leaves", kicks)
+	}
+	if got := fx.hs.Leaves(roomID); got != 1 {
+		t.Fatalf("leaves = %d, want 1", got)
+	}
+	requireNoActiveRecord(t, fx.f, fx.alice)
 }
 
 func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
@@ -553,8 +677,8 @@ func TestInvitationRateLimitDefersBurst(t *testing.T) {
 	}
 	roomID := fx.hs.CreatedRooms()[0]
 	fx.f.processInvites(context.Background())
-	if got := fx.hs.Invites(roomID); got != 1 {
-		t.Fatalf("invites in one burst = %d, want 1", got)
+	if got := fx.hs.Invites(roomID); got != 2 {
+		t.Fatalf("invites in one burst = %d, want 2 (immediate creator invite plus one queued invite)", got)
 	}
 	jobs, err := fx.f.inviteJobs().List(context.Background())
 	if err != nil {

@@ -138,6 +138,13 @@ func (f *Feature) cleanupRoomResources(ctx context.Context, rec RoomRecord, reas
 	if err := f.host.Actions().SetRoomJoinRule(ctx, roomID, framework.JoinRuleInvite); err != nil {
 		return false, fmt.Errorf("make room invite-only: %w", err)
 	}
+	return f.evictAndLeaveRoom(ctx, roomID, reason)
+}
+
+// evictAndLeaveRoom removes every other member and then makes Butler leave.
+// It returns done=false without error when the bounded kick budget defers the
+// remaining work.
+func (f *Feature) evictAndLeaveRoom(ctx context.Context, roomID id.RoomID, reason string) (bool, error) {
 	members := f.host.Rooms().Members(roomID)
 	users := make([]id.UserID, 0, len(members))
 	for userID, state := range members {
