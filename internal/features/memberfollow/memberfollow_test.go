@@ -625,3 +625,47 @@ func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 		t.Fatal("removed target job was not cleaned up")
 	}
 }
+
+func TestOnlyMarkedTemporaryCallRoomsAreExcludedFromMemberEnrollment(t *testing.T) {
+	fx := newFixture(t, true)
+	permanent := id.RoomID("!permanent-call:test")
+	temporary := id.RoomID("!temporary-voice:test")
+	testsupport.Room(t, fx.fx.Bot, permanent, "Permanent Call", feature.CallRoomType, event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, permanent, true)
+	var err error
+	temporary, err = fx.f.host.Actions().CreateRoom(context.Background(), feature.RoomCreateRequest{
+		Name: "voice-Kalle", RoomType: feature.CallRoomType, JoinRule: event.JoinRuleInvite, Owner: fx.owner,
+		InitialState: []feature.RoomStateEvent{{
+			Type: feature.TemporaryRoomMarkerType, StateKey: "", Content: map[string]any{
+				"version": 1, "owner": string(fx.owner), "space_id": string(fx.root), "destination_id": string(fx.root), "visibility": "private",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create temporary room: %v", err)
+	}
+	testsupport.Child(t, fx.fx.Bot, fx.root, temporary, true)
+	fx.hs.SetMemberState(permanent, fx.owner, event.MembershipJoin)
+	fx.hs.SetMemberState(temporary, fx.owner, event.MembershipJoin)
+	cache := fx.f.spaceCache(context.Background(), fx.root)
+	if cache.targets[temporary] {
+		t.Fatal("marked temporary voice room was included in member-follow targets")
+	}
+	if !cache.targets[permanent] {
+		t.Fatal("permanent call room was incorrectly excluded from member-follow targets")
+	}
+	if !cache.targets[fx.channel] {
+		t.Fatal("ordinary channel missing from member-follow targets")
+	}
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	if _, err := findJobRecord(t, fx.fx.App, temporary, fx.alice); err == nil {
+		t.Fatal("member-follow queued an enrollment job for a marked temporary room")
+	}
+	if _, err := findJobRecord(t, fx.fx.App, permanent, fx.alice); err != nil {
+		t.Fatalf("member-follow did not enroll the permanent call room: %v", err)
+	}
+	if fx.hs.Invites(temporary) != 0 {
+		t.Fatal("temporary room received member-follow invitations")
+	}
+}

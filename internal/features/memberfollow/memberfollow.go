@@ -39,7 +39,7 @@ func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
 		Key:         Key,
 		Name:        "Space member follow",
-		Description: "Add local members of a Space and its sub-Spaces to verified channels and declared sub-Spaces. Forced joins on Tuwunel, local invite fallback elsewhere; remote users are never invited.",
+		Description: "Add local members of a Space and its sub-Spaces to verified channels and declared sub-Spaces (temporary rooms are excluded). Forced joins on Tuwunel, local invite fallback elsewhere; remote users are never invited.",
 		Role:        framework.Owner,
 		Chat:        true,
 	}
@@ -349,6 +349,19 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 		}
 		if f.host.Rooms().Protected(child.RoomID) {
 			return false
+		}
+		// Butler-managed temporary rooms are invite-managed and must never be
+		// auto-enrolled with every Space member. Permanent call rooms remain
+		// eligible like any other channel.
+		if child.Info.Kind() == framework.RoomTypeCall {
+			_, marked, err := f.host.Rooms().StateEvent(ctx, child.RoomID, framework.TemporaryRoomMarkerType, "")
+			if err != nil {
+				f.log.Debug().Err(err).Str("room_id", string(child.RoomID)).Msg("deferring temporary-room check; skipping call room")
+				return false
+			}
+			if marked {
+				return false
+			}
 		}
 		if child.Info.IsSpace() {
 			c.spaces = append(c.spaces, child.RoomID)
