@@ -197,8 +197,11 @@ func (b *Bot) InviteUser(ctx context.Context, roomID id.RoomID, userID id.UserID
 	}
 	inviteCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err := cli.InviteUser(inviteCtx, roomID, &mautrix.ReqInviteUser{UserID: userID, Reason: reason})
-	return err
+	if _, err := cli.InviteUser(inviteCtx, roomID, &mautrix.ReqInviteUser{UserID: userID, Reason: reason}); err != nil {
+		return err
+	}
+	b.applyLocalMembership(ctx, roomID, userID, event.MembershipInvite)
+	return nil
 }
 
 // RefreshRoomMetadata replaces room metadata (join rules, hierarchy links,

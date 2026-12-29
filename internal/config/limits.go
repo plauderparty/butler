@@ -16,6 +16,9 @@ const (
 
 	MinAssistantMaxTokens = 16
 	MaxAssistantMaxTokens = 512
+
+	MinVoiceRoomsMaxInvites = 0
+	MaxVoiceRoomsMaxInvites = 1000
 )
 
 func ValidJoinRate(v float64) bool {
@@ -44,4 +47,8 @@ func ValidDirectoryMaxEntries(v int) bool {
 
 func ValidAssistantMaxTokens(v int) bool {
 	return v >= MinAssistantMaxTokens && v <= MaxAssistantMaxTokens
+}
+
+func ValidVoiceRoomsMaxInvites(v int) bool {
+	return v >= MinVoiceRoomsMaxInvites && v <= MaxVoiceRoomsMaxInvites
 }

@@ -14,7 +14,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -108,40 +107,7 @@ func (r *Router) expand(ctx context.Context, target spaces.Target) framework.Tar
 }
 
 func (r *Router) resolveRoomID(ctx context.Context, raw string) (id.RoomID, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", errors.New("empty target")
-	}
-	identifier, ok := matrixid.Parse(raw)
-	if !ok {
-		switch raw[0] {
-		case '#':
-			return "", fmt.Errorf("invalid room alias %q: use #alias:server", raw)
-		case '!':
-			return "", fmt.Errorf("invalid room ID %q: use !id:server", raw)
-		default:
-			return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
-		}
-	}
-	switch identifier.Kind {
-	case matrixid.KindRoomAlias:
-		cli := r.bot.Client()
-		if cli == nil {
-			return "", errors.New("matrix client is not connected")
-		}
-		resp, err := cli.ResolveAlias(ctx, id.RoomAlias(identifier.Raw))
-		if err != nil {
-			return "", fmt.Errorf("resolve alias %s: %w", identifier.Raw, err)
-		}
-		if resp == nil || resp.RoomID == "" {
-			return "", fmt.Errorf("alias %s did not resolve", identifier.Raw)
-		}
-		return resp.RoomID, nil
-	case matrixid.KindRoomID:
-		return id.RoomID(identifier.Raw), nil
-	default:
-		return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
-	}
+	return r.bot.ResolveRoom(ctx, raw)
 }
 
 func (r *Router) targetPrompt(actor id.UserID, manifest framework.Manifest, spec framework.CommandSpec) string {

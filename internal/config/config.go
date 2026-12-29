@@ -89,6 +89,14 @@ type Bot struct {
 	OwnerMXIDs []string
 }
 
+// VoiceRooms controls server-wide limits for the temporary voice-room feature.
+type VoiceRooms struct {
+	// MaxInvites is the maximum number of users a temporary voice room may
+	// have invited or force-joined through bot commands. Manual Matrix client
+	// invitations are unaffected.
+	MaxInvites int
+}
+
 // Directory controls the optional public frontend. The master switch defaults
 // to off; a Space owner must additionally opt their Space in.
 type Directory struct {
@@ -99,12 +107,13 @@ type Directory struct {
 }
 
 type Config struct {
-	Runtime   Runtime
-	Retention Retention
-	Matrix    Matrix
-	Bot       Bot
-	Directory Directory
-	Assistant Assistant
+	Runtime    Runtime
+	Retention  Retention
+	Matrix     Matrix
+	Bot        Bot
+	VoiceRooms VoiceRooms
+	Directory  Directory
+	Assistant  Assistant
 }
 
 // Assistant controls the optional local language-model chat bridge. It is
@@ -144,6 +153,9 @@ func Defaults() *Config {
 			SpaceMaxDepth:        12,
 			JoinRatePerSecond:    1.0,
 			SyncTimeout:          90 * time.Second,
+		},
+		VoiceRooms: VoiceRooms{
+			MaxInvites: 12,
 		},
 		Directory: Directory{
 			Enabled:        false,
@@ -214,6 +226,9 @@ func Load() (*Config, error) {
 	}
 
 	cfg.Bot.OwnerMXIDs = envList("OWNER_MXIDS")
+	if cfg.VoiceRooms.MaxInvites, err = envInt("VOICE_ROOMS_MAX_INVITES", cfg.VoiceRooms.MaxInvites); err != nil {
+		return nil, err
+	}
 
 	if cfg.Directory.Enabled, err = envBool("PUBLIC_DIRECTORY_ENABLED", cfg.Directory.Enabled); err != nil {
 		return nil, err
@@ -253,6 +268,9 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.Bot.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.VoiceRooms.validate(); err != nil {
 		return nil, err
 	}
 	if err := cfg.Directory.validate(); err != nil {
@@ -359,6 +377,13 @@ func (b *Bot) validate() error {
 		if err := validateMXID(mxid); err != nil {
 			return fmt.Errorf("OWNER_MXIDS: %w", err)
 		}
+	}
+	return nil
+}
+
+func (v *VoiceRooms) validate() error {
+	if !ValidVoiceRoomsMaxInvites(v.MaxInvites) {
+		return fmt.Errorf("VOICE_ROOMS_MAX_INVITES must be between %d and %d", MinVoiceRoomsMaxInvites, MaxVoiceRoomsMaxInvites)
 	}
 	return nil
 }

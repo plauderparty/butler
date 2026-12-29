@@ -40,7 +40,7 @@ func (r Role) String() string {
 // Conventional power-level thresholds. They are derived from a room's
 // m.room.power_levels state, not stored in the bot database.
 const (
-	OwnerPowerLevel     = 100
+	OwnerPowerLevel     = matrix.OwnerPowerLevel
 	AdminPowerLevel     = 50
 	ModeratorPowerLevel = 25
 )

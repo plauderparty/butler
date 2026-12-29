@@ -284,6 +284,17 @@ func (b *Bot) Member(roomID id.RoomID, userID id.UserID) (MemberState, bool) {
 	return state, ok
 }
 
+// Members returns a copy of the cached membership states for a room.
+func (b *Bot) Members(roomID id.RoomID) map[id.UserID]MemberState {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	out := make(map[id.UserID]MemberState, len(b.members[roomID]))
+	for userID, state := range b.members[roomID] {
+		out[userID] = state
+	}
+	return out
+}
+
 // JoinedMembers returns the local cached set of joined user IDs in a room.
 func (b *Bot) JoinedMembers(roomID id.RoomID) []id.UserID {
 	b.roomsMu.RLock()

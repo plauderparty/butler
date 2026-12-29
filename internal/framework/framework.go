@@ -13,11 +13,13 @@ import (
 	"strings"
 	"unicode"
 
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/framework/store"
+	"github.com/plauderparty/butler/internal/framework/work"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/spaces"
@@ -116,7 +118,16 @@ const (
 	ParameterWord ParameterType = "word"
 	ParameterUser ParameterType = "user"
 	ParameterEnum ParameterType = "enum"
+	// ParameterList consumes one or more tokens (comma- or whitespace-separated
+	// in chat; supplied as a comma-separated string by the assistant). It must
+	// be the last parameter of a command and is canonicalised as a
+	// comma-separated list.
+	ParameterList ParameterType = "list"
 )
+
+// MaxListParameterItems bounds the number of entries one list parameter may
+// carry so untrusted input cannot amplify work.
+const MaxListParameterItems = 50
 
 type Parameter struct {
 	Name     string        `json:"name"`
@@ -200,6 +211,14 @@ func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, erro
 		if raw == "" {
 			return nil, fmt.Errorf("%s must not be empty", p.Name)
 		}
+		if p.Type == ParameterList {
+			items, err := parseListArgument(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", p.Name, err)
+			}
+			out[p.Name] = strings.Join(items, ",")
+			continue
+		}
 		if len([]rune(raw)) > 255 || strings.IndexFunc(raw, func(r rune) bool {
 			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
 		}) >= 0 || strings.ContainsAny(raw, " \t\r\n") {
@@ -225,6 +244,27 @@ func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, erro
 		}
 	}
 	return out, nil
+}
+
+func parseListArgument(raw string) ([]string, error) {
+	if len([]rune(raw)) > 4096 || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return nil, errors.New("contains control characters or is too long")
+	}
+	items := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	if len(items) == 0 {
+		return nil, errors.New("must not be empty")
+	}
+	if len(items) > MaxListParameterItems {
+		return nil, fmt.Errorf("must contain at most %d items", MaxListParameterItems)
+	}
+	for _, item := range items {
+		if len([]rune(item)) > 255 {
+			return nil, errors.New("item is too long")
+		}
+	}
+	return items, nil
 }
 
 type CommandContext struct {
@@ -292,7 +332,7 @@ func validateCommandSpec(spec CommandSpec) error {
 		}
 	}
 	seen := make(map[string]bool, len(spec.Parameters))
-	for _, p := range spec.Parameters {
+	for i, p := range spec.Parameters {
 		if !validIdentifier(p.Name) || p.Summary == "" {
 			return fmt.Errorf("command %s parameter requires lowercase identifier name and summary", spec.Name)
 		}
@@ -302,6 +342,13 @@ func validateCommandSpec(spec CommandSpec) error {
 		seen[p.Name] = true
 		switch p.Type {
 		case ParameterWord, ParameterUser:
+			if len(p.Values) > 0 {
+				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
+			}
+		case ParameterList:
+			if i != len(spec.Parameters)-1 {
+				return fmt.Errorf("command %s list parameter %s must be last", spec.Name, p.Name)
+			}
 			if len(p.Values) > 0 {
 				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
 			}
@@ -339,11 +386,28 @@ type RoomInfo = matrix.RoomInfo
 type JoinRules = matrix.JoinRules
 type MemberState = matrix.MemberState
 type CallMember = matrix.CallMember
+type JoinRule = event.JoinRule
 
 const (
 	RoomTypeRoom  = pb.RoomTypeRoom
 	RoomTypeSpace = pb.RoomTypeSpace
+	RoomTypeCall  = pb.RoomTypeCall
+	// CallRoomType is the MSC3417 creation content room type for MatrixRTC
+	// voice/video rooms.
+	CallRoomType = matrix.CallRoomType
+
+	JoinRulePublic     = event.JoinRulePublic
+	JoinRuleInvite     = event.JoinRuleInvite
+	JoinRuleRestricted = event.JoinRuleRestricted
 )
+
+// RateLimiter is the framework-owned bounded token bucket primitive exposed
+// to features for operation-specific throttling.
+type RateLimiter = work.RateLimiter
+
+func NewRateLimiter(capacity, ratePerSecond float64, maxKeys int) *RateLimiter {
+	return work.NewRateLimiter(capacity, ratePerSecond, maxKeys)
+}
 
 // Event aliases keep features independent from bus internals.
 type Event = events.Event

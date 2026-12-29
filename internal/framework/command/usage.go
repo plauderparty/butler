@@ -20,6 +20,9 @@ func commandUsage(featureKey string, spec framework.CommandSpec) string {
 		if p.Type == framework.ParameterEnum {
 			value = strings.Join(p.Values, "|")
 		}
+		if p.Type == framework.ParameterList {
+			value += "..."
+		}
 		if p.Required {
 			if p.Type == framework.ParameterEnum && len(p.Values) == 1 {
 				b.WriteString(" " + p.Values[0])

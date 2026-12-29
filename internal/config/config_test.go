@@ -49,6 +49,28 @@ func TestLoadRejectsMalformedScalarValues(t *testing.T) {
 	}
 }
 
+func TestLoadParsesVoiceRoomInviteLimit(t *testing.T) {
+	t.Setenv("VOICE_ROOMS_MAX_INVITES", "25")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.VoiceRooms.MaxInvites != 25 {
+		t.Fatalf("max invites = %d, want 25", cfg.VoiceRooms.MaxInvites)
+	}
+	if def := Defaults(); def.VoiceRooms.MaxInvites != 12 {
+		t.Fatalf("default max invites = %d, want 12", def.VoiceRooms.MaxInvites)
+	}
+	for _, value := range []string{"-1", "1001", "many"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("VOICE_ROOMS_MAX_INVITES", value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected VOICE_ROOMS_MAX_INVITES=%q to fail validation", value)
+			}
+		})
+	}
+}
+
 func TestDefaultsDisableAssistant(t *testing.T) {
 	cfg := Defaults()
 	if cfg.Assistant.Enabled {

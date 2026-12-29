@@ -58,6 +58,9 @@ func buildResponseSchema(catalog []commandDef) (json.RawMessage, error) {
 			if p.Type == framework.ParameterEnum {
 				desc += " Allowed values: " + strings.Join(p.Values, ", ") + "."
 			}
+			if p.Type == framework.ParameterList {
+				desc += " Comma-separated list."
+			}
 			if p.Required {
 				desc += " Required."
 				requiredArgs = append(requiredArgs, p.Name)

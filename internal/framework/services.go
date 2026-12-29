@@ -30,6 +30,11 @@ func (r *RoomsAPI) Info(roomID id.RoomID) (RoomInfo, bool) { return r.bot.RoomIn
 
 func (r *RoomsAPI) JoinedMembers(roomID id.RoomID) []id.UserID { return r.bot.JoinedMembers(roomID) }
 
+// Members returns a copy of the cached membership states for a room.
+func (r *RoomsAPI) Members(roomID id.RoomID) map[id.UserID]MemberState {
+	return r.bot.Members(roomID)
+}
+
 func (r *RoomsAPI) Member(roomID id.RoomID, userID id.UserID) (MemberState, bool) {
 	return r.bot.Member(roomID, userID)
 }
@@ -53,6 +58,16 @@ func (r *RoomsAPI) RefreshMember(ctx context.Context, roomID id.RoomID, userID i
 }
 
 func (r *RoomsAPI) Quarantined(roomID id.RoomID) bool { return r.bot.IsQuarantined(roomID) }
+
+// ResolveRoom resolves a complete room ID or room alias to a room ID.
+func (r *RoomsAPI) ResolveRoom(ctx context.Context, raw string) (id.RoomID, error) {
+	return r.bot.ResolveRoom(ctx, raw)
+}
+
+// StateEvent reads one state event content from the homeserver.
+func (r *RoomsAPI) StateEvent(ctx context.Context, roomID id.RoomID, eventType, stateKey string) (map[string]any, bool, error) {
+	return r.bot.StateEventContent(ctx, roomID, eventType, stateKey)
+}
 
 // HierarchyRoom is the framework view of a Matrix /hierarchy room chunk.
 type HierarchyRoom struct {
@@ -191,10 +206,66 @@ type JoinRequest struct {
 	OnFailure func(error)
 }
 
+// RoomStateEvent is one initial room state event supplied at creation time.
+type RoomStateEvent struct {
+	Type     string
+	StateKey string
+	Content  map[string]any
+}
+
+// RoomCreateRequest describes a room created through the framework. The
+// framework sets Butler and Owner to owner power and keeps Butler joined so
+// the creating feature can manage and clean up the room.
+type RoomCreateRequest struct {
+	Name           string
+	Topic          string
+	RoomType       string
+	JoinRule       event.JoinRule
+	AllowedRoomIDs []id.RoomID
+	Owner          id.UserID
+	InitialState   []RoomStateEvent
+}
+
 // ActionsAPI owns mutating Matrix operations. Features request intent here;
 // the adapter applies transport rules, queueing and outbox delivery.
 type ActionsAPI struct {
 	bot *matrix.Bot
+}
+
+// CreateRoom creates a room with framework-enforced creator power levels and
+// hydrates its state into the shared cache.
+func (a *ActionsAPI) CreateRoom(ctx context.Context, req RoomCreateRequest) (id.RoomID, error) {
+	initial := make([]matrix.RoomStateSpec, 0, len(req.InitialState))
+	for _, state := range req.InitialState {
+		initial = append(initial, matrix.RoomStateSpec{
+			Type: state.Type, StateKey: state.StateKey, Content: state.Content,
+		})
+	}
+	return a.bot.CreateRoom(ctx, matrix.CreateRoomRequest{
+		Name: req.Name, Topic: req.Topic, RoomType: req.RoomType,
+		JoinRule: req.JoinRule, AllowedRoomIDs: append([]id.RoomID(nil), req.AllowedRoomIDs...),
+		Owner: req.Owner, InitialState: initial,
+	})
+}
+
+// SetRoomJoinRule updates a room's join rule and routing cache.
+func (a *ActionsAPI) SetRoomJoinRule(ctx context.Context, roomID id.RoomID, rule event.JoinRule, allowed ...id.RoomID) error {
+	return a.bot.SetRoomJoinRule(ctx, roomID, rule, allowed)
+}
+
+// KickUser removes a joined or invited user from a room.
+func (a *ActionsAPI) KickUser(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	return a.bot.KickUser(ctx, roomID, userID, reason)
+}
+
+// AddSpaceChild adds a reciprocal parent/child Space link.
+func (a *ActionsAPI) AddSpaceChild(ctx context.Context, parentID, childID id.RoomID) error {
+	return a.bot.AddSpaceChild(ctx, parentID, childID)
+}
+
+// RemoveSpaceLink removes both sides of a parent/child Space link.
+func (a *ActionsAPI) RemoveSpaceLink(ctx context.Context, parentID, childID id.RoomID) error {
+	return a.bot.RemoveSpaceLink(ctx, parentID, childID)
 }
 
 func (a *ActionsAPI) EnqueueJoin(req JoinRequest) bool {

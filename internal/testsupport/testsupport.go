@@ -6,6 +6,7 @@ package testsupport
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -221,6 +222,9 @@ type FakeHomeserver struct {
 	joins                      map[id.RoomID]int
 	leaves                     map[id.RoomID]int
 	invites                    map[id.RoomID]int
+	kicks                      map[id.RoomID][]id.UserID
+	createdRooms               []id.RoomID
+	createdCounter             int
 	aliases                    map[id.RoomAlias]id.RoomID
 	state                      map[id.RoomID][]FakeStateEvent
 	stateStatus                map[id.RoomID]int
@@ -243,6 +247,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	t.Helper()
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
+		kicks:   map[id.RoomID][]id.UserID{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
 		stateStatus: map[id.RoomID]int{}, hierarchy: map[id.RoomID][]FakeHierarchyRoom{},
 		members:                    map[id.RoomID]map[id.UserID]event.Membership{},
@@ -257,6 +262,87 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/createRoom"):
+			var req struct {
+				Name            string           `json:"name"`
+				Topic           string           `json:"topic"`
+				CreationContent map[string]any   `json:"creation_content"`
+				Invite          []id.UserID      `json:"invite"`
+				InitialState    []map[string]any `json:"initial_state"`
+				PowerOverride   map[string]any   `json:"power_level_content_override"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.mu.Lock()
+			f.createdCounter++
+			room := id.RoomID(fmt.Sprintf("!created-%d:test", f.createdCounter))
+			f.createdRooms = append(f.createdRooms, room)
+			state := make([]FakeStateEvent, 0, 4+len(req.InitialState))
+			createContent := map[string]any{"room_version": "10"}
+			for k, v := range req.CreationContent {
+				createContent[k] = v
+			}
+			state = append(state, FakeStateEvent{
+				Type: event.StateCreate.Type, StateKey: "", Sender: "@butler:test", Content: createContent,
+			})
+			if req.Name != "" {
+				state = append(state, FakeStateEvent{
+					Type: event.StateRoomName.Type, StateKey: "", Sender: "@butler:test", Content: map[string]any{"name": req.Name},
+				})
+			}
+			if req.Topic != "" {
+				state = append(state, FakeStateEvent{
+					Type: event.StateTopic.Type, StateKey: "", Sender: "@butler:test", Content: map[string]any{"topic": req.Topic},
+				})
+			}
+			if req.PowerOverride != nil {
+				state = append(state, FakeStateEvent{
+					Type: event.StatePowerLevels.Type, StateKey: "", Sender: "@butler:test", Content: req.PowerOverride,
+				})
+			}
+			for _, item := range req.InitialState {
+				typ, _ := item["type"].(string)
+				key, _ := item["state_key"].(string)
+				content, _ := item["content"].(map[string]any)
+				if typ == "" {
+					continue
+				}
+				state = append(state, FakeStateEvent{Type: typ, StateKey: key, Sender: "@butler:test", Content: content})
+			}
+			hasJoinRules := false
+			for _, evt := range state {
+				if evt.Type == event.StateJoinRules.Type && evt.StateKey == "" {
+					hasJoinRules = true
+					break
+				}
+			}
+			if !hasJoinRules {
+				state = append(state, FakeStateEvent{
+					Type: event.StateJoinRules.Type, StateKey: "", Sender: "@butler:test",
+					Content: map[string]any{"join_rule": string(event.JoinRuleInvite)},
+				})
+			}
+			f.state[room] = state
+			f.putMemberLocked(room, "@butler:test", event.MembershipJoin)
+			for _, userID := range req.Invite {
+				if userID != "" {
+					f.putMemberLocked(room, userID, event.MembershipInvite)
+				}
+			}
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room})
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/kick"):
+			room := roomBeforeLast(path)
+			var body struct {
+				UserID id.UserID `json:"user_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.kicks[room] = append(f.kicks[room], body.UserID)
+			if body.UserID != "" {
+				f.putMemberLocked(room, body.UserID, event.MembershipLeave)
+			}
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
 		case strings.HasPrefix(path, "/_matrix/client/v3/directory/room/"):
 			alias := id.RoomAlias(strings.TrimPrefix(path, "/_matrix/client/v3/directory/room/"))
 			f.mu.Lock()
@@ -403,6 +489,32 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"membership": string(membership)})
+		case r.Method == http.MethodGet && strings.Contains(path, "/state/"):
+			room := roomBetween(path, "/rooms/", "/state/")
+			marker := "/state/"
+			rest := path[strings.Index(path, marker)+len(marker):]
+			parts := strings.SplitN(rest, "/", 2)
+			typ := parts[0]
+			key := ""
+			if len(parts) == 2 {
+				key = parts[1]
+			}
+			f.mu.Lock()
+			var found *FakeStateEvent
+			for i := range f.state[room] {
+				if f.state[room][i].Type == typ && f.state[room][i].StateKey == key {
+					cp := f.state[room][i]
+					found = &cp
+					break
+				}
+			}
+			f.mu.Unlock()
+			if found == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"State event not found"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(found.Content)
 		case strings.HasSuffix(path, "/members"):
 			room := roomBetween(path, "/rooms/", "/members")
 			f.mu.Lock()
@@ -561,6 +673,16 @@ func (f *FakeHomeserver) Invites(room id.RoomID) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.invites[room]
+}
+func (f *FakeHomeserver) CreatedRooms() []id.RoomID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]id.RoomID(nil), f.createdRooms...)
+}
+func (f *FakeHomeserver) Kicks(room id.RoomID) []id.UserID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]id.UserID(nil), f.kicks[room]...)
 }
 func (f *FakeHomeserver) AdminJoins() int {
 	f.mu.Lock()

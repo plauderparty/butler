@@ -192,12 +192,23 @@ func (r *Router) dispatch(ctx context.Context, evt *event.Event, isDM bool, feat
 }
 
 func parseCLIArguments(spec framework.CommandSpec, positional []string) (framework.Arguments, error) {
-	if len(positional) > len(spec.Parameters) {
+	listIndex := -1
+	if len(spec.Parameters) > 0 && spec.Parameters[len(spec.Parameters)-1].Type == framework.ParameterList {
+		listIndex = len(spec.Parameters) - 1
+	}
+	fixed := len(spec.Parameters)
+	if listIndex >= 0 {
+		fixed = listIndex
+	}
+	if len(positional) > fixed && listIndex < 0 {
 		return nil, errors.New("too many arguments")
 	}
-	input := make(map[string]string, len(positional))
-	for i, value := range positional {
-		input[spec.Parameters[i].Name] = value
+	input := make(map[string]string, len(spec.Parameters))
+	for i := 0; i < fixed && i < len(positional); i++ {
+		input[spec.Parameters[i].Name] = positional[i]
+	}
+	if listIndex >= 0 && len(positional) > fixed {
+		input[spec.Parameters[listIndex].Name] = strings.Join(positional[fixed:], ",")
 	}
 	return spec.ValidateArguments(input)
 }
