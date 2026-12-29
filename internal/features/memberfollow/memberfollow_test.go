@@ -3,6 +3,7 @@
 package memberfollow
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"testing"
@@ -398,6 +399,8 @@ func TestJoinCommandRefreshesStaleCachedJoinToLeave(t *testing.T) {
 	fx := newFixture(t, true)
 	testsupport.Member(t, fx.fx.Bot, fx.channel, fx.alice, "join")
 	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
+	var logs bytes.Buffer
+	fx.f.log = zerolog.New(&logs)
 	ctx := &feature.CommandContext{
 		Feature: Key, Actor: fx.owner, Role: access.Owner,
 		Target:    feature.Target{Kind: spaces.KindSpace, ID: fx.root},
@@ -416,6 +419,9 @@ func TestJoinCommandRefreshesStaleCachedJoinToLeave(t *testing.T) {
 	state, known := fx.fx.Bot.Member(fx.channel, fx.alice)
 	if !known || state.Membership != event.MembershipLeave {
 		t.Fatalf("cache not refreshed to leave: %+v, known=%v", state, known)
+	}
+	if out := logs.String(); !contains(out, "member-follow target skipped") || !contains(out, "leave") {
+		t.Fatalf("command skip was not logged: %s", out)
 	}
 }
 
@@ -459,9 +465,58 @@ func TestForcedJoinReportsUnconfirmedMembership(t *testing.T) {
 	}
 }
 
+func TestSkippedMemberJobIsLogged(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipBan)
+	var logs bytes.Buffer
+	fx.f.log = zerolog.New(&logs)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	out := logs.String()
+	if !contains(out, "member-follow job skipped") || !contains(out, "user is not eligible: ban") || !contains(out, "@alice:test") {
+		t.Fatalf("skip was not logged with context: %s", out)
+	}
+}
+
+func TestCleanupRefreshesCachedSpaceEligibility(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.f.reconcile(context.Background())
+	testsupport.Member(t, fx.fx.Bot, fx.root, fx.alice, "leave")
+	fx.f.reconcile(context.Background())
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("stale cached membership deleted a still-eligible job: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) == "" {
+		t.Fatal("job status was cleared")
+	}
+}
+
+func TestCleanupDeletesIneligibleJobWithLog(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.f.reconcile(context.Background())
+	testsupport.Member(t, fx.fx.Bot, fx.root, fx.alice, "leave")
+	fx.hs.SetMemberState(fx.root, fx.alice, event.MembershipLeave)
+	var logs bytes.Buffer
+	fx.f.log = zerolog.New(&logs)
+	fx.f.reconcile(context.Background())
+	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)}); err == nil {
+		t.Fatal("ineligible job was not deleted")
+	}
+	if got := logs.String(); !contains(got, "member-follow job deleted") || !contains(got, "no longer a member of the Space tree") {
+		t.Fatalf("deletion was not logged: %s", got)
+	}
+}
+
 func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
 	fx := newFixture(t, true)
 	fx.hs.SetAdminJoinAffectsMembership(false)
+	var logs bytes.Buffer
+	fx.f.log = zerolog.New(&logs)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
 	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
@@ -475,6 +530,9 @@ func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
 	}
 	if verdict := job.GetString(pb.FieldLastError); !contains(verdict, "forced join did not add") {
 		t.Fatalf("last error = %q", verdict)
+	}
+	if out := logs.String(); !contains(out, "member-follow job failed; retrying") || !contains(out, "forced join did not add") {
+		t.Fatalf("retry was not logged: %s", out)
 	}
 }
 
