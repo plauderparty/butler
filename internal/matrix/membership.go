@@ -170,12 +170,17 @@ func (b *Bot) replaceRoomMembers(roomID id.RoomID, next map[id.UserID]MemberStat
 		next = make(map[id.UserID]MemberState)
 	}
 	var old map[id.UserID]MemberState
+	countChanged := false
 	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
 		old = cloneMemberStates(b.members[roomID])
 		b.members[roomID] = next
-		info.MemberCount = countJoinedMembers(next)
+		count := countJoinedMembers(next)
+		countChanged = count != info.MemberCount
+		info.MemberCount = count
 	})
-	b.persistRoom(snap)
+	if countChanged {
+		b.persistRoom(snap)
+	}
 	for userID, state := range next {
 		prev, known := old[userID]
 		if known && prev == state {

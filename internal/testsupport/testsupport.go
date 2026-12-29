@@ -175,17 +175,17 @@ type FakeHomeserver struct {
 	Server         *httptest.Server
 	ForceAvailable bool
 
-	mu               sync.Mutex
-	joins            map[id.RoomID]int
-	leaves           map[id.RoomID]int
-	invites          map[id.RoomID]int
-	aliases          map[id.RoomAlias]id.RoomID
-	state            map[id.RoomID][]FakeStateEvent
-	members          map[id.RoomID]map[id.UserID]event.Membership
-	probeStatus      int
-	adminJoinResults map[id.RoomID]adminJoinResult
-	adminJoinCalls   []AdminJoinCall
-	adminJoinNoState bool
+	mu                         sync.Mutex
+	joins                      map[id.RoomID]int
+	leaves                     map[id.RoomID]int
+	invites                    map[id.RoomID]int
+	aliases                    map[id.RoomAlias]id.RoomID
+	state                      map[id.RoomID][]FakeStateEvent
+	members                    map[id.RoomID]map[id.UserID]event.Membership
+	probeStatus                int
+	adminJoinResults           map[id.RoomID]adminJoinResult
+	adminJoinCalls             []AdminJoinCall
+	adminJoinAffectsMembership bool
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
@@ -193,8 +193,9 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
-		members:          map[id.RoomID]map[id.UserID]event.Membership{},
-		adminJoinResults: map[id.RoomID]adminJoinResult{},
+		members:                    map[id.RoomID]map[id.UserID]event.Membership{},
+		adminJoinResults:           map[id.RoomID]adminJoinResult{},
+		adminJoinAffectsMembership: true,
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -240,7 +241,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			if result.status == 0 {
 				result = f.adminJoinResults[""]
 			}
-			if result.status == 0 && body.UserID != "" && !f.adminJoinNoState {
+			if result.status == 0 && body.UserID != "" && f.adminJoinAffectsMembership {
 				f.putMemberLocked(room, body.UserID, event.MembershipJoin)
 			}
 			f.mu.Unlock()
@@ -383,7 +384,7 @@ func (f *FakeHomeserver) SetAdminProbeStatus(status int) {
 // accepting the request without the user appearing joined.
 func (f *FakeHomeserver) SetAdminJoinAffectsMembership(effects bool) {
 	f.mu.Lock()
-	f.adminJoinNoState = !effects
+	f.adminJoinAffectsMembership = effects
 	f.mu.Unlock()
 }
 

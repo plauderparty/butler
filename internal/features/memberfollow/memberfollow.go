@@ -197,12 +197,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 			}
 		}
 		if canForce {
-			if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err == nil {
-				if verifyErr := f.verifyJoined(joinCtx, roomID, userID); verifyErr != nil {
-					failed++
-					lastErr = verifyErr
-					continue
-				}
+			if err := f.forceJoin(joinCtx, roomID, userID); err == nil {
 				forcedJoined++
 				continue
 			} else if forcedjoin.IsCapabilityError(err) {
@@ -495,12 +490,8 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 		}
 	}
 	if *available && f.localUser(userID) {
-		err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID)
+		err := f.forceJoin(ctx, roomID, userID)
 		if err == nil {
-			if verifyErr := f.verifyJoined(ctx, roomID, userID); verifyErr != nil {
-				f.retryJob(job, "forced", verifyErr)
-				return
-			}
 			f.finishJob(job, pb.JobDone, "", "forced")
 			return
 		}
@@ -572,7 +563,10 @@ func (f *Feature) deferJob(job *core.Record, delay time.Duration) {
 	}
 }
 
-func (f *Feature) verifyJoined(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+func (f *Feature) forceJoin(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID); err != nil {
+		return err
+	}
 	state, known, err := f.host.Bot().RefreshMember(ctx, roomID, userID)
 	if err != nil {
 		return fmt.Errorf("verify forced join of %s in %s: %w", userID, roomID, err)
