@@ -281,21 +281,22 @@ func (b *Bot) JoinedMembers(roomID id.RoomID) []id.UserID {
 	return out
 }
 
-// ActiveCallCount counts distinct users with an unexpired m.call.member state.
-func (b *Bot) ActiveCallCount(roomID id.RoomID, now time.Time) int {
+// ActiveCallMembers returns a copy of the unexpired m.call.member presence
+// for a room. Presence is best-effort and expires independently of new events.
+func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
 	b.roomsMu.RLock()
 	defer b.roomsMu.RUnlock()
 	info := b.rooms[roomID]
 	if info == nil {
-		return 0
+		return nil
 	}
-	count := 0
-	for _, member := range info.CallMembers {
+	out := make(map[id.UserID]CallMember)
+	for userID, member := range info.CallMembers {
 		if member.ExpiresAt.After(now) {
-			count++
+			out[userID] = member
 		}
 	}
-	return count
+	return out
 }
 
 // UpdateRoomMeta applies an internal bookkeeping change and persists it.

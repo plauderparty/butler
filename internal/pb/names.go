@@ -74,6 +74,7 @@ const (
 const (
 	FieldRoomID             = "room_id"
 	FieldAlias              = "alias"
+	FieldAliases            = "aliases"
 	FieldName               = "name"
 	FieldTopic              = "topic"
 	FieldRoomType           = "room_type"

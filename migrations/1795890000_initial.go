@@ -54,6 +54,7 @@ func upInitial(app core.App) error {
 	rooms.Fields.Add(
 		text(pb.FieldRoomID, true),
 		text(pb.FieldAlias, false),
+		jsonField(pb.FieldAliases),
 		text(pb.FieldName, false),
 		longText(pb.FieldTopic),
 		selectOne(pb.FieldRoomType, pb.RoomTypeRoom, pb.RoomTypeSpace, pb.RoomTypeDM, pb.RoomTypeCall),

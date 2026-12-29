@@ -10,7 +10,7 @@ Single-homeserver Matrix application-service bot (Go, PocketBase) with modular f
 | `bot-follow` | off | Owner | Discovers and joins all channels and nested sub-Spaces of an enabled Space; leaves removed/deleted managed rooms. |
 | `member-follow` | off | Owner | Adds Space + declared sub-Space members to verified channels and declared sub-Spaces; forced join on Tuwunel, invite fallback elsewhere. |
 | `space-cleanup` | command-only | Owner | Finds stale room references in a Space and its sub-Spaces and removes them after explicit confirmation. |
-| `directory` | off | Owner | Publishes a Space + public channels with member and best-effort `m.call.member` activity. |
+| `directory` | off | Owner | Publishes top-level Spaces and their channels with activity and best-effort call presence. |
 
 The bot avatar is the embedded root `logo.jpg` (change rules in [AGENTS.md](AGENTS.md)).
 
@@ -27,8 +27,7 @@ Fixed hierarchy: `owner > admin > moderator > member` (creator or PL 100 / 50 / 
 !butler member-follow [user] [--space <id|alias>]
 !butler space-cleanup scan [--space <id|alias>]
 !butler space-cleanup prune confirm [--space <id|alias>]
-!butler directory enable|disable|status [--space <id|alias>]
-!butler directory list|unlist [--room <id|alias>]
+!butler directory list|unlist|status [--space <id|alias> | --room <id|alias>]
 ```
 
 Space chat targets that Space + declared subtree (keeping reciprocal verification for private channels); channel targets that channel; `--space`/`--room` override; DM prompts for target unless passed. Targets accept full `!id:server` room IDs or `#alias:server` aliases. Rich-text Matrix room and user mentions (such as Sable's clickable room pills) are resolved from their `matrix:` or `matrix.to` link targets rather than their visible labels; bare aliases without a server are rejected with a usage hint.
@@ -39,9 +38,13 @@ Space chat targets that Space + declared subtree (keeping reciprocal verificatio
 
 ## Public directory
 
-Off by default; requires `PUBLIC_DIRECTORY_ENABLED=true` and owner `!butler directory enable`. Publicly joinable channels are auto-listed: `public` channels, and `restricted` or `knock_restricted` channels whose allowed Space is itself publicly joinable (recursively). Invite-only, request-access-only (`knock`), and other private channels require `!butler directory list`; an explicit `!butler directory unlist` still hides any channel. On startup and reconnect the Matrix framework reconciles `/joined_rooms`, reloads room metadata from the homeserver and persists the recovered Spaces, subspaces and channels, so a reset or missing database recovers automatically. Join-rule and hierarchy changes from Matrix events update the listing immediately for joined rooms. Unjoined rooms discovered through the Space hierarchy refresh with the directory refresh interval. Failed/stale metadata refresh or unreconciled room state hides content. Read-only, fail-closed; exposes only cached metadata/activity counts (no message content, identifiers or tokens).
+Off by default; requires `PUBLIC_DIRECTORY_ENABLED=true`. A top-level Space is one with no verified Matrix parent. A top-level community, its sub-Spaces and its channels are listed automatically when publicly joinable: `public`, or `restricted`/`knock_restricted` through a chain that ends in a publicly joinable Space. Invite-only, request-access-only (`knock`) and other non-public entries require an owner `!butler directory list`; explicit `!butler directory unlist` hides public entries as well. A listed sub-Space remains inside its top-level community, and an unlisted parent hides its subtree instead of promoting children. On startup and reconnect the Matrix framework reconciles `/joined_rooms`, reloads room metadata from the homeserver and persists the recovered Spaces, subspaces and channels, so a reset or missing database recovers automatically. Join-rule and hierarchy changes from Matrix events update the listing immediately for joined rooms. Unjoined rooms discovered through the Space hierarchy refresh with the directory refresh interval. Failed/stale metadata refresh or unreconciled room state hides content.
 
-The website at `/` always shows Butler's Overview, with the directory state and a table of published communities when available. `/status` publishes only an operational/degraded summary and coarse affected areas, never raw diagnostics. English and German are supported under `/en/…` and `/de/…`; unprefixed routes negotiate from `Accept-Language` and fall back to English. The language chooser, footer communities and localised Plauder.Party imprint/privacy links stay within the selected language.
+Only top-level communities have pages. A community page contains the complete listed Space tree, including nested sub-Spaces and channels; channels have no separate pages. Community URLs use the first advertised public alias (`#alias:server`, with canonical alias before declared alternates), then the Space name, then the stable opaque token. The opaque token and Matrix room ID always resolve and redirect to the readable address when one exists. Suffixes disambiguate readable name collisions.
+
+The public snapshot exposes cached room metadata, counts and best-effort active `m.call.member` presence. Active participants appear under their channel by their room-scoped display name, including in manually listed non-public channels; user IDs, room-member identifiers, device IDs, call IDs, message content and tokens are never exposed. Presence expires independently and is not a guarantee of audible participation. Read-only and fail-closed when data is unavailable, stale or unreconciled.
+
+The website at `/` always shows Butler's Overview, with the directory state and a table of top-level communities when available. `/status` publishes only an operational/degraded summary and coarse affected areas, never raw diagnostics. English and German are supported under `/en/…` and `/de/…`; unprefixed routes negotiate from `Accept-Language` and fall back to English. The language chooser, footer communities and localised Plauder.Party imprint/privacy links stay within the selected language.
 
 ## Run and deploy
 

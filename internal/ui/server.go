@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -23,7 +24,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
 
@@ -155,7 +155,6 @@ func (s *Server) Register(e *core.ServeEvent) {
 		{pattern: "/{$}", handler: s.handleHome},
 		{pattern: "/status", handler: s.handleStatus},
 		{pattern: "/c/{slug}", handler: s.handleCommunity},
-		{pattern: "/r/{slug}", handler: s.handleRoom},
 	}
 
 	for i := range localeDefinitions {
@@ -257,39 +256,50 @@ func (s *Server) handleStatus(re *core.RequestEvent) error {
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
 	page := s.newPageContext(re)
-	space, ok := publicsite.Lookup(page.snapshot, re.Request.PathValue("slug"))
-	if !ok || space.Kind != pb.RoomTypeSpace {
+	identifier := re.Request.PathValue("slug")
+	target, ok := publicsite.Resolve(page.snapshot, identifier)
+	if !ok || target.Community == nil || target.Entry == nil {
 		return s.writeNotFound(re, page, "notfound.community")
+	}
+	canonical := target.Community.Slug
+	if canonical == "" {
+		return s.writeNotFound(re, page, "notfound.community")
+	}
+	if target.Entry.RoomID != target.Community.RoomID {
+		return s.redirectCommunity(re, target.Community, "space-"+target.Entry.Anchor)
+	}
+	if identifier != canonical {
+		return s.redirectCommunity(re, target.Community, "")
 	}
 	locz := localizerFor(page.locale)
 	data := s.baseData(page)
-	data.Title = space.Name + " · Butler"
-	data.Description = space.Topic
+	data.Title = target.Community.Name + " · Butler"
+	data.Description = target.Community.Topic
 	if data.Description == "" {
 		data.Description = locz.T("space.topicFallback")
 	}
-	data.Space = space
+	data.Space = target.Community
 	return s.writePage(re, page.locale, "community", data, http.StatusOK, pageCacheTTL)
 }
 
-func (s *Server) handleRoom(re *core.RequestEvent) error {
-	page := s.newPageContext(re)
-	room, ok := publicsite.Lookup(page.snapshot, re.Request.PathValue("slug"))
-	if !ok || room.Kind == pb.RoomTypeSpace {
-		return s.writeNotFound(re, page, "notfound.channel")
+// redirectCommunity sends alternate identifiers and sub-Space addresses to
+// the one canonical community page while preserving the request's explicit
+// language prefix and query string.
+func (s *Server) redirectCommunity(re *core.RequestEvent, community *publicsite.Entry, fragment string) error {
+	prefix := ""
+	for i := range localeDefinitions {
+		candidate := "/" + string(localeDefinitions[i].code)
+		if strings.HasPrefix(re.Request.URL.Path, candidate+"/") {
+			prefix = candidate
+			break
+		}
 	}
-	locz := localizerFor(page.locale)
-	data := s.baseData(page)
-	data.Title = room.Name + " · Butler"
-	data.Description = room.Topic
-	if data.Description == "" {
-		data.Description = locz.T("room.topicFallback")
+	target := url.URL{
+		Path:     prefix + "/c/" + community.Slug,
+		RawQuery: re.Request.URL.RawQuery,
+		Fragment: fragment,
 	}
-	data.Room = room
-	if parent, found := publicsite.Lookup(page.snapshot, publicsite.Slug(room.ParentID)); found {
-		data.Parent = parent
-	}
-	return s.writePage(re, page.locale, "room", data, http.StatusOK, pageCacheTTL)
+	return re.Redirect(http.StatusFound, target.String())
 }
 
 func (s *Server) handleAsset(re *core.RequestEvent) error {

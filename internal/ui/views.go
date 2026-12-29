@@ -105,8 +105,6 @@ type templateData struct {
 	Spaces        []*publicsite.Entry
 	EmptyStateKey string
 	Space         *publicsite.Entry
-	Room          *publicsite.Entry
-	Parent        *publicsite.Entry
 	NoticeKey     string
 }
 
@@ -128,8 +126,8 @@ func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
 		if a.MemberCount != b.MemberCount {
 			return a.MemberCount > b.MemberCount
 		}
-		if a.CallCount != b.CallCount {
-			return a.CallCount > b.CallCount
+		if a.ActivePeople != b.ActivePeople {
+			return a.ActivePeople > b.ActivePeople
 		}
 		if a.ChannelCount != b.ChannelCount {
 			return a.ChannelCount > b.ChannelCount

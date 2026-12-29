@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
@@ -158,12 +159,12 @@ func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
 	}
 }
 
-func TestEnableCommandRequiresGlobalSwitch(t *testing.T) {
+func TestListCommandRequiresGlobalSwitch(t *testing.T) {
 	fx := newFixture(t, false)
 	target := feature.Target{Kind: spaces.KindSpace, ID: fx.root}
 	ctx := &feature.CommandContext{Feature: Key, Actor: fx.owner, Role: access.Owner, Target: target}
-	if _, err := fx.f.cmdEnable(context.Background(), ctx); err == nil {
-		t.Fatal("enable succeeded while server-wide directory switch was off")
+	if _, err := fx.f.cmdList(context.Background(), ctx); err == nil {
+		t.Fatal("list succeeded while server-wide directory switch was off")
 	}
 	if _, err := fx.f.Build(context.Background()); err == nil {
 		t.Fatal("build succeeded while server-wide directory switch was off")
@@ -445,5 +446,189 @@ func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 	}
 	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil || !entry.Listed {
 		t.Fatalf("recovered room not listed after metadata refresh: %+v", entry)
+	}
+}
+
+func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {
+	fx := newFixture(t, true)
+	publicSpace := id.RoomID("!publicspace:test")
+	privateSpace := id.RoomID("!privatespace:test")
+	testsupport.Room(t, fx.fx.Bot, publicSpace, "Public Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, privateSpace, "Private Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+
+	contains := func(snap *publicsite.Snapshot, id id.RoomID) bool {
+		for _, space := range snap.Spaces {
+			if space.RoomID == id {
+				return true
+			}
+		}
+		return false
+	}
+	snap := buildSnapshot(t, fx.f)
+	if !contains(snap, publicSpace) {
+		t.Fatal("public top-level Space was not listed automatically")
+	}
+	if contains(snap, privateSpace) {
+		t.Fatal("private top-level Space was listed without an owner decision")
+	}
+	if !contains(snap, fx.root) {
+		t.Fatal("explicitly listed private top-level Space is missing")
+	}
+
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, publicSpace, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if contains(buildSnapshot(t, fx.f), publicSpace) {
+		t.Fatal("explicit unlist did not hide a public top-level Space")
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, publicSpace, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(buildSnapshot(t, fx.f), publicSpace) {
+		t.Fatal("explicit list did not restore a top-level Space")
+	}
+}
+
+func TestSubSpaceSharesTopLevelRulesAndNeverBecomesCommunity(t *testing.T) {
+	fx := newFixture(t, true)
+	sub := id.RoomID("!sub:test")
+	deep := id.RoomID("!deep:test")
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, sub, true)
+	testsupport.Room(t, fx.fx.Bot, deep, "Deep Channel", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, sub, deep, true)
+
+	if entry := child(buildSnapshot(t, fx.f), sub); entry != nil {
+		t.Fatalf("private sub-Space listed without owner opt-in: %+v", entry)
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, sub, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, deep, true, map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	snap := buildSnapshot(t, fx.f)
+	if len(snap.Spaces) != 1 || snap.Spaces[0].RoomID != fx.root {
+		t.Fatalf("sub-Space became a top-level community: %+v", snap.Spaces)
+	}
+	subEntry := child(snap, sub)
+	if subEntry == nil || !subEntry.Listed || !subEntry.Manual {
+		t.Fatalf("explicitly listed sub-Space = %+v", subEntry)
+	}
+	if deepEntry := child(snap, deep); deepEntry == nil || !deepEntry.Listed || !deepEntry.Manual {
+		t.Fatalf("channel inside listed sub-Space = %+v", deepEntry)
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, sub, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if child(buildSnapshot(t, fx.f), deep) != nil {
+		t.Fatal("unlisted sub-Space leaked a child channel")
+	}
+}
+
+func TestSubSpaceCannotFallBackToCommunityWhenParentUnlisted(t *testing.T) {
+	fx := newFixture(t, true)
+	sub := id.RoomID("!sub:test")
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, sub, true)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, fx.root, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	snap := buildSnapshot(t, fx.f)
+	if len(snap.Spaces) != 0 {
+		t.Fatalf("sub-Space with an unlisted verified parent became a community: %+v", snap.Spaces)
+	}
+}
+
+func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.State(t, fx.fx.Bot, fx.root, event.StateCanonicalAlias, "", map[string]any{
+		"alias":       "#Kandru:test",
+		"alt_aliases": []string{"#second:test"},
+	})
+	privateChannel := fx.private
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, privateChannel, true,
+		map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	alice := id.UserID("@alice:test")
+	bob := id.UserID("@bob:test")
+	charlie := id.UserID("@charlie:test")
+	for user, name := range map[id.UserID]string{alice: "Alice", bob: "Bob", charlie: "Charlie"} {
+		testsupport.State(t, fx.fx.Bot, privateChannel, event.StateMember, string(user), map[string]any{
+			"membership": "join", "displayname": name,
+		})
+	}
+	expires := time.Now().Add(10 * time.Minute).UnixMilli()
+	for user, expiry := range map[id.UserID]float64{alice: float64(expires), bob: float64(expires + 1000), charlie: float64(expires - int64(time.Hour/time.Millisecond))} {
+		testsupport.State(t, fx.fx.Bot, privateChannel, event.Type{Type: "m.call.member", Class: event.StateEventType}, string(user), map[string]any{
+			"memberships": []any{map[string]any{"expires_ts": expiry}},
+		})
+	}
+	testsupport.State(t, fx.fx.Bot, fx.pub, event.Type{Type: "m.call.member", Class: event.StateEventType}, string(alice), map[string]any{
+		"memberships": []any{map[string]any{"expires_ts": float64(expires)}},
+	})
+	if got := len(fx.fx.Bot.ActiveCallMembers(privateChannel, time.Now())); got != 2 {
+		t.Fatalf("seeded active call members = %d, want 2", got)
+	}
+	snap := buildSnapshot(t, fx.f)
+	root := snap.Spaces[0]
+	if root.Slug != "kandru" {
+		t.Fatalf("canonical slug = %q, want kandru", root.Slug)
+	}
+	entry := child(snap, privateChannel)
+	if entry == nil || !entry.Listed || !entry.Manual || entry.CallCount != 2 {
+		t.Fatalf("manually listed channel presence = %+v", entry)
+	}
+	if len(entry.Participants) != 2 || entry.Participants[0].Name != "Alice" || entry.Participants[1].Name != "Bob" {
+		t.Fatalf("participant display names = %+v", entry.Participants)
+	}
+	if root.ActivePeople != 2 {
+		t.Fatalf("community active people = %d, want 2", root.ActivePeople)
+	}
+	if snap.NextExpiry.IsZero() || snap.NextExpiry.UnixMilli() != expires {
+		t.Fatalf("next expiry = %v, want %d", snap.NextExpiry, expires)
+	}
+}
+
+func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
+	fx := newFixture(t, true)
+	publicSpace := id.RoomID("!publicspace:test")
+	testsupport.Room(t, fx.fx.Bot, publicSpace, "Public Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	spaceCtx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: publicSpace},
+	}
+	if _, err := fx.f.cmdList(context.Background(), spaceCtx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.f.cmdUnlist(context.Background(), spaceCtx); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, root := range buildSnapshot(t, fx.f).Spaces {
+		if root.RoomID == publicSpace {
+			found = true
+		}
+	}
+	if found {
+		t.Fatal("unlist command did not hide a public Space")
+	}
+
+	roomCtx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindRoom, ID: fx.private},
+	}
+	if _, err := fx.f.cmdList(context.Background(), roomCtx); err != nil {
+		t.Fatal(err)
+	}
+	if entry := child(buildSnapshot(t, fx.f), fx.private); entry == nil || !entry.Manual {
+		t.Fatalf("list command did not expose private channel: %+v", entry)
+	}
+	if _, err := fx.f.cmdUnlist(context.Background(), roomCtx); err != nil {
+		t.Fatal(err)
+	}
+	if entry := child(buildSnapshot(t, fx.f), fx.private); entry != nil {
+		t.Fatalf("unlist command left private channel visible: %+v", entry)
 	}
 }

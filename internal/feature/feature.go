@@ -121,6 +121,12 @@ func (h *Host) EnabledSettings() ([]Setting, error) {
 	return h.store.Enabled(h.key)
 }
 
+// Settings returns every explicit setting scoped to this feature, including
+// explicit opt-outs. Callers that implement automatic publication need both.
+func (h *Host) Settings() ([]Setting, error) {
+	return h.store.List(h.key)
+}
+
 // OnStart registers a background worker. It is invoked once after Matrix and
 // the event bus are ready. Workers must return when ctx is cancelled.
 func (h *Host) OnStart(fn func(context.Context)) {

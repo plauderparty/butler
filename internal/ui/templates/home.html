@@ -35,7 +35,7 @@
             <td class="max-w-xl px-5 py-4 text-body">{{ if .Topic }}{{ .Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</td>
             <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ChannelCount }}</td>
             <td class="px-5 py-4 text-right tabular-nums text-body">{{ .MemberCount }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .CallCount }}</td>
+            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ActivePeople }}</td>
           </tr>
         {{ else }}
           <tr>

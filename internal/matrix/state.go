@@ -90,7 +90,9 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 		info.Topic = evt.Content.AsTopic().Topic
 		dirty = true
 	case event.StateCanonicalAlias:
-		info.Alias = evt.Content.AsCanonicalAlias().Alias
+		content := evt.Content.AsCanonicalAlias()
+		info.Alias = content.Alias
+		info.Aliases = advertisedAliases(content.Alias, content.AltAliases)
 		dirty = true
 	case event.StateEncryption:
 		content := evt.Content.AsEncryption()
@@ -274,6 +276,26 @@ func joinRulesFromContent(content *event.JoinRulesEventContent) JoinRules {
 	return rules
 }
 
+func advertisedAliases(alias id.RoomAlias, alternates []id.RoomAlias) []id.RoomAlias {
+	out := make([]id.RoomAlias, 0, len(alternates)+1)
+	seen := make(map[id.RoomAlias]struct{}, len(alternates)+1)
+	add := func(value id.RoomAlias) {
+		if value == "" {
+			return
+		}
+		if _, exists := seen[value]; exists {
+			return
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	add(alias)
+	for _, alternate := range alternates {
+		add(alternate)
+	}
+	return out
+}
+
 func parseCallMember(raw map[string]any) (CallMember, bool) {
 	var best CallMember
 	if raw == nil {
@@ -333,6 +355,7 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 		return RoomInfo{}
 	}
 	out := *info
+	out.Aliases = append([]id.RoomAlias(nil), info.Aliases...)
 	out.AdditionalCreators = append([]id.UserID(nil), info.AdditionalCreators...)
 	out.JoinRules = info.JoinRules.Clone()
 	out.SpaceChildren = make(map[id.RoomID]SpaceChild, len(info.SpaceChildren))
@@ -479,6 +502,7 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	rec.Set(pb.FieldBotPowerLevel, info.ActorPowerLevel(b.UserID()))
 	rec.Set(pb.FieldCreator, string(info.Creator))
 	setJSONFields(b, rec, map[string]any{
+		pb.FieldAliases:            info.Aliases,
 		pb.FieldJoinRules:          info.JoinRules.Clone(),
 		pb.FieldPowerLevels:        info.PowerLevels,
 		pb.FieldAdditionalCreators: info.AdditionalCreators,
@@ -594,6 +618,10 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			SpaceChildren: make(map[id.RoomID]SpaceChild),
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
 			CallMembers:   make(map[id.UserID]CallMember),
+		}
+		recordutil.DecodeJSON(rec, pb.FieldAliases, &info.Aliases)
+		if len(info.Aliases) == 0 && info.Alias != "" {
+			info.Aliases = []id.RoomAlias{info.Alias}
 		}
 		recordutil.DecodeJSON(rec, pb.FieldJoinRules, &info.JoinRules)
 		recordutil.DecodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)

@@ -93,7 +93,7 @@ func (f *websiteFixture) get(t *testing.T, target string, headers ...string) *ht
 func testSpace(roomID, name, topic string, members, calls, channels int) *publicsite.Entry {
 	space := &publicsite.Entry{
 		RoomID: id.RoomID(roomID), Name: name, Topic: topic, Kind: pb.RoomTypeSpace,
-		Listed: true, Public: true, MemberCount: members, CallCount: calls,
+		Listed: true, Public: true, MemberCount: members, CallCount: calls, ActivePeople: calls,
 	}
 	for i := 0; i < channels; i++ {
 		space.Children = append(space.Children, &publicsite.Entry{
@@ -303,7 +303,8 @@ func TestHomeListsActiveCommunitiesAndFooterTopThree(t *testing.T) {
 	}
 	body := res.Body.String()
 	assertContains(t, body, "Welcome to Butler", "<h2", "Overview", "<table", ">Community</th>",
-		">Members</th>", ">In call</th>", "Large", "Medium", "Rising", "Small")
+		">Members</th>", ">In call</th>", "Large", "Medium", "Rising", "Small", `href="/en/c/large"`,
+		`href="/en/c/rising"`)
 	if strings.Contains(body, "Hidden") {
 		t.Error("unlisted Space leaked to public table")
 	}
@@ -367,30 +368,66 @@ func TestStatusPageIsPublicSafe(t *testing.T) {
 	assertContains(t, en.Body.String(), "Status", `href="/en/status"`, "Affected areas")
 }
 
-func TestCommunityAndRoomPagesAreLocalizedAndPrefixed(t *testing.T) {
+func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	space := testSpace("!space:test", "Community", "Topic", 3, 1, 1)
-	space.Children[0].Alias = id.RoomAlias("#channel:test")
+	space.Aliases = []id.RoomAlias{"#community:test", "#alternate:test"}
+	channel := space.Children[0]
+	channel.Name = "Lounge"
+	channel.Alias = id.RoomAlias("#lounge:test")
+	channel.Participants = []publicsite.Participant{{Name: "Alice"}, {Name: ""}}
+	channel.CallCount = 2
+	space.Children = append(space.Children, &publicsite.Entry{
+		RoomID: "!sub:test", Name: "Nested Space", Aliases: []id.RoomAlias{"#nested:test"},
+		Kind: pb.RoomTypeSpace, Listed: true, Public: true, ParentID: space.RoomID,
+		Children: []*publicsite.Entry{{
+			RoomID: "!nested-channel:test", Name: "Nested Lounge", Kind: pb.RoomTypeRoom,
+			Listed: true, Public: true, ParentID: "!sub:test",
+		}},
+	})
 	f := newWebsiteFixture(t, &publicsite.Snapshot{Spaces: []*publicsite.Entry{space}}, true, nil)
 
-	spaceSlug := publicsite.Slug(space.RoomID)
-	community := f.get(t, "/de/c/"+spaceSlug)
+	community := f.get(t, "/de/c/community")
 	if community.Code != http.StatusOK {
 		t.Fatalf("community page = %d", community.Code)
 	}
-	assertContains(t, community.Body.String(), `<html lang="de">`, `href="/de/"`, "Übersicht", "Community", "1 gelisteter Kanal", "3 Mitglieder", "1 Person im Gespräch", "Kanäle")
-	if strings.Contains(community.Body.String(), string(space.RoomID)) {
-		t.Error("internal room ID should not be rendered")
-	}
-
-	roomSlug := publicsite.Slug(space.Children[0].RoomID)
-	room := f.get(t, "/de/r/"+roomSlug)
-	if room.Code != http.StatusOK {
-		t.Fatalf("room page = %d", room.Code)
-	}
-	assertContains(t, room.Body.String(), `<html lang="de">`, "Öffentlicher Kanal",
-		"Impressum", "Datenschutz", "/de/c/"+spaceSlug, "Zurück zu Community",
-		`href="https://plauder.party/de/impressum.html"`,
+	body := community.Body.String()
+	assertContains(t, body, `<html lang="de">`, `href="/de/"`, "Übersicht", "Community",
+		"2 gelistete Kanäle", "2 Personen im Gespräch", "Lounge", "Alice", "Unbenannte Person",
+		"Nested Space", "Nested Lounge", `<details class="community-space" open id="space-`,
+		`id="channel-`, "In Matrix öffnen", "Teilnehmende werden mit ihrem Raumnamen angezeigt",
 	)
+	assertNotContains(t, body, "Zurück zu Community", "Öffentlicher Kanal", string(space.RoomID)+`"`)
+
+	legacy := f.get(t, "/de/c/"+publicsite.Slug(space.RoomID)+"?from=old")
+	if legacy.Code != http.StatusFound {
+		t.Fatalf("opaque ID status = %d", legacy.Code)
+	}
+	if got := legacy.Header().Get("Location"); got != "/de/c/community?from=old" {
+		t.Errorf("opaque ID redirect = %q", got)
+	}
+	alias := f.get(t, "/en/c/%23alternate:test")
+	if alias.Code != http.StatusFound || alias.Header().Get("Location") != "/en/c/community" {
+		t.Errorf("alternate alias = %d %q", alias.Code, alias.Header().Get("Location"))
+	}
+	unprefixed := f.get(t, "/c/"+publicsite.Slug(space.RoomID), "Accept-Language", "de")
+	if unprefixed.Code != http.StatusFound || unprefixed.Header().Get("Location") != "/c/community" {
+		t.Errorf("unprefixed redirect = %d %q", unprefixed.Code, unprefixed.Header().Get("Location"))
+	}
+	rawID := f.get(t, "/en/c/!space:test")
+	if rawID.Code != http.StatusFound || rawID.Header().Get("Location") != "/en/c/community" {
+		t.Errorf("Matrix room ID redirect = %d %q", rawID.Code, rawID.Header().Get("Location"))
+	}
+	namespace := f.get(t, "/de/c/nested")
+	if namespace.Code != http.StatusFound {
+		t.Fatalf("sub-Space identifier status = %d", namespace.Code)
+	}
+	if got := namespace.Header().Get("Location"); got != "/de/c/community#space-"+publicsite.Slug("!sub:test") {
+		t.Errorf("sub-Space redirect = %q", got)
+	}
+	roomPage := f.get(t, "/de/r/"+publicsite.Slug(channel.RoomID))
+	if roomPage.Code != http.StatusNotFound {
+		t.Errorf("channel page route still exists: %d", roomPage.Code)
+	}
 
 	missing := f.get(t, "/en/c/missing")
 	if missing.Code != http.StatusNotFound {

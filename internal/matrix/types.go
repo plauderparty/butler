@@ -67,6 +67,7 @@ func (r JoinRules) Clone() JoinRules {
 type RoomInfo struct {
 	RoomID      id.RoomID
 	Alias       id.RoomAlias
+	Aliases     []id.RoomAlias
 	Name        string
 	Topic       string
 	Type        string // room | space | dm | call
