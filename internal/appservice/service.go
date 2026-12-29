@@ -346,9 +346,9 @@ func (s *Service) AppserviceLoginRequest(deviceID id.DeviceID, displayName strin
 	}
 }
 
-// ReloginDevice replaces a rejected device-scoped access token with a fresh
-// appservice login for the same device, using the static as_token.
-func (s *Service) ReloginDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID, displayName string) error {
+// LoginDevice authenticates the bot as a specific device with the static
+// appservice as_token, creating the device if needed or reusing it.
+func (s *Service) LoginDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID, displayName string) error {
 	if cli == nil {
 		return errors.New("matrix client is nil")
 	}

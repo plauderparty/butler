@@ -69,7 +69,9 @@ func Open(dataDir string) (*DB, error) {
 	return &DB{raw: raw, db: db}, nil
 }
 
-// Database returns the mautrix-compatible handle. It is nil after Close.
+// Database returns the borrowed mautrix-compatible handle. Callers must not
+// close it; only Close on the owning pbutil.DB releases the connection. It is
+// nil after Close.
 func (d *DB) Database() *dbutil.Database {
 	d.mu.RLock()
 	defer d.mu.RUnlock()

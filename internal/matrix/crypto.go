@@ -30,30 +30,37 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 		return nil
 	}
 
-	helper, err := cryptohelper.NewCryptoHelper(cli, b.cfg.Matrix.PickleKey, b.mdb.Database())
+	store, err := b.openCryptoStore(ctx)
+	if err != nil {
+		return b.cryptoFailure(ctx, cli, fmt.Errorf("open crypto state store: %w", err))
+	}
+	reset, err := b.prepareCryptoDevice(ctx, cli, store)
+	if err != nil {
+		return b.cryptoFailure(ctx, cli, err)
+	}
+	var resetAt time.Time
+	if reset {
+		resetAt = time.Now()
+	}
+	// Pass the concrete crypto store instead of the shared dbutil.Database.
+	// cryptohelper then treats the store as unmanaged and its Close method
+	// never closes the database owned by pbutil.
+	helper, err := cryptohelper.NewCryptoHelper(cli, b.cfg.Matrix.PickleKey, store)
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, fmt.Errorf("create crypto helper: %w", err))
 	}
-	helper.LoginAs = b.service.AppserviceLoginRequest(id.DeviceID(b.cfg.Matrix.DeviceID), b.cfg.Matrix.DeviceName)
 	helper.DecryptErrorCallback = func(evt *event.Event, err error) {
-		b.log.Warn().
-			Err(err).
-			Str("room_id", string(evt.RoomID)).
-			Str("event_id", string(evt.ID)).
-			Str("sender", string(evt.Sender)).
-			Msg("failed to decrypt event")
+		b.handleDecryptError(evt, err, resetAt)
 	}
 	if err := helper.Init(ctx); err != nil {
 		_ = helper.Close()
-		return b.cryptoFailure(ctx, cli, fmt.Errorf(
-			"initialise crypto as appservice device: %w (hint: if this device was logged out or deleted on the homeserver, "+
-				"set a new MATRIX_DEVICE_ID and MATRIX_CRYPTO_PICKLE_KEY; old encrypted history stays unreadable)", err))
+		return b.cryptoFailure(ctx, cli, fmt.Errorf("initialise crypto as appservice device: %w", err))
 	}
-	if cli.DeviceID != id.DeviceID(b.cfg.Matrix.DeviceID) {
+	if configured := b.configuredDeviceID(); cli.DeviceID != configured {
 		_ = helper.Close()
 		return b.cryptoFailure(ctx, cli, fmt.Errorf(
 			"crypto store device %q does not match configured MATRIX_DEVICE_ID %q; never change the device ID of an existing E2EE store",
-			cli.DeviceID, b.cfg.Matrix.DeviceID))
+			cli.DeviceID, configured))
 	}
 	if b.cfg.Matrix.UsesTransactions() {
 		helper.CustomPostDecrypt = func(ctx context.Context, evt *event.Event) {
@@ -76,6 +83,29 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 		b.log.Info().Str("fingerprint", helper.Machine().Fingerprint()).Msg("E2EE ready")
 	}
 	return nil
+}
+
+// handleDecryptError ignores undecryptable events from before a local E2EE
+// state reset: their Megolm keys are gone with the deleted database and they
+// must not spam warnings or block live traffic.
+func (b *Bot) handleDecryptError(evt *event.Event, err error, resetAt time.Time) {
+	if evt == nil {
+		b.log.Warn().Err(err).Msg("failed to decrypt event")
+		return
+	}
+	logger := b.log.With().
+		Err(err).
+		Str("room_id", string(evt.RoomID)).
+		Str("event_id", string(evt.ID)).
+		Str("sender", string(evt.Sender)).
+		Logger()
+	if !resetAt.IsZero() && evt.Timestamp > 0 && evt.Timestamp <= resetAt.UnixMilli() {
+		logger.Debug().Msg("ignoring undecryptable event from before local E2EE state reset")
+		return
+	}
+	// Keep the warning for events that should be decryptable with the current
+	// crypto state.
+	logger.Warn().Msg("failed to decrypt event")
 }
 
 func (b *Bot) cryptoFailure(ctx context.Context, cli *mautrix.Client, err error) error {

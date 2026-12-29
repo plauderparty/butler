@@ -127,7 +127,7 @@ func TestWriteRegistrationModes(t *testing.T) {
 	}
 }
 
-func TestServiceReloginDeviceUsesAppserviceToken(t *testing.T) {
+func TestServiceLoginDeviceUsesAppserviceToken(t *testing.T) {
 	var requests atomic.Int32
 	var expectedToken string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +197,7 @@ func TestServiceReloginDeviceUsesAppserviceToken(t *testing.T) {
 		t.Fatal("new client must start with the as_token")
 	}
 	cli.AccessToken = "rejected-device-token"
-	if err := svc.ReloginDevice(ctx, cli, "BUTLER", "Butler"); err != nil {
+	if err := svc.LoginDevice(ctx, cli, "BUTLER", "Butler"); err != nil {
 		t.Fatal(err)
 	}
 	if cli.AccessToken != "device-token" || cli.DeviceID != "BUTLER" {

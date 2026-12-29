@@ -230,6 +230,8 @@ func (b *Bot) closeCrypto() {
 	b.cryptoReady.Store(false)
 	b.cryptoMu.Unlock()
 	if helper != nil {
+		// The helper uses an unmanaged crypto store over pbutil's shared
+		// database handle, so Close does not release the database connection.
 		if err := helper.Close(); err != nil {
 			b.log.Warn().Err(err).Msg("closing crypto helper")
 		}
@@ -478,7 +480,7 @@ func (b *Bot) recoverAuth(ctx context.Context, cli *mautrix.Client) error {
 	if !b.cfg.Matrix.E2EE {
 		return errors.New("appservice as_token was rejected; update the registration and restart")
 	}
-	if err := b.service.ReloginDevice(ctx, cli, id.DeviceID(b.cfg.Matrix.DeviceID), b.cfg.Matrix.DeviceName); err != nil {
+	if err := b.service.LoginDevice(ctx, cli, b.configuredDeviceID(), b.cfg.Matrix.DeviceName); err != nil {
 		return err
 	}
 	return b.authenticate(ctx, cli)

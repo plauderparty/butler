@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,11 @@ type fakeCryptoHomeserver struct {
 	oneTimeKeys   map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
 	sentToDevice  []sentToDeviceRequest
 	claimRequests int
+	asToken       string
+	logins        int
+	deletes       int
+	keyUploads    int
+	failUpload    atomic.Bool
 }
 
 func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
@@ -69,17 +75,133 @@ func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
 func (hs *fakeCryptoHomeserver) handle(w http.ResponseWriter, r *http.Request) {
 	const clientPrefix = "/_matrix/client/v3"
 	switch {
+	case r.URL.Path == clientPrefix+"/register":
+		writeTestJSON(w, map[string]any{"user_id": testBotUserID})
+	case r.URL.Path == clientPrefix+"/login":
+		hs.handleLogin(w, r)
+	case r.URL.Path == clientPrefix+"/account/whoami":
+		hs.handleWhoami(w, r)
 	case r.URL.Path == clientPrefix+"/keys/upload":
 		hs.handleUploadKeys(w, r)
 	case r.URL.Path == clientPrefix+"/keys/query":
 		hs.handleQueryKeys(w, r)
 	case r.URL.Path == clientPrefix+"/keys/claim":
 		hs.handleClaimKeys(w, r)
+	case r.URL.Path == clientPrefix+"/joined_rooms":
+		writeTestJSON(w, map[string]any{"joined_rooms": []string{}})
+	case strings.HasSuffix(r.URL.Path, "/filter"):
+		writeTestJSON(w, map[string]any{"filter_id": "1"})
+	case strings.HasSuffix(r.URL.Path, "/sync"):
+		writeTestJSON(w, map[string]any{
+			"next_batch": "s1",
+			"rooms": map[string]any{
+				"join": map[string]any{}, "invite": map[string]any{}, "leave": map[string]any{},
+			},
+			"to_device":    map[string]any{"events": []any{}},
+			"device_lists": map[string]any{"changed": []any{}, "left": []any{}},
+			"presence":     map[string]any{"events": []any{}},
+			"account_data": map[string]any{"events": []any{}},
+		})
+	case strings.HasPrefix(r.URL.Path, clientPrefix+"/devices/") && r.Method == http.MethodDelete:
+		hs.handleDeleteDevice(w, r)
 	case strings.HasPrefix(r.URL.Path, clientPrefix+"/sendToDevice/"):
 		hs.handleSendToDevice(w, r)
 	default:
 		http.Error(w, fmt.Sprintf("unexpected endpoint %s %s", r.Method, r.URL.Path), http.StatusNotFound)
 	}
+}
+
+func (hs *fakeCryptoHomeserver) setAppserviceToken(token string) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	hs.asToken = token
+	hs.tokens[token] = testDeviceIdentity{userID: testBotUserID}
+}
+
+func (hs *fakeCryptoHomeserver) handleLogin(w http.ResponseWriter, r *http.Request) {
+	hs.mu.Lock()
+	expectedToken := hs.asToken
+	hs.mu.Unlock()
+	if expectedToken != "" && r.Header.Get("Authorization") != "Bearer "+expectedToken {
+		http.Error(w, "invalid appservice token", http.StatusUnauthorized)
+		return
+	}
+	var req mautrix.ReqLogin
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		http.Error(w, fmt.Sprintf("decode login request: %v", err), http.StatusBadRequest)
+		return
+	}
+	if req.Type != mautrix.AuthTypeAppservice {
+		http.Error(w, "expected appservice login", http.StatusForbidden)
+		return
+	}
+	if req.DeviceID == "" {
+		http.Error(w, "missing device_id", http.StatusBadRequest)
+		return
+	}
+	hs.mu.Lock()
+	hs.logins++
+	token := fmt.Sprintf("device-token-%d", hs.logins)
+	hs.tokens[token] = testDeviceIdentity{userID: testBotUserID, deviceID: req.DeviceID}
+	hs.mu.Unlock()
+	writeTestJSON(w, map[string]any{
+		"user_id":      testBotUserID,
+		"device_id":    req.DeviceID,
+		"access_token": token,
+	})
+}
+
+func (hs *fakeCryptoHomeserver) handleWhoami(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	payload := map[string]any{"user_id": identity.userID}
+	if identity.deviceID != "" {
+		payload["device_id"] = identity.deviceID
+	}
+	writeTestJSON(w, payload)
+}
+
+func (hs *fakeCryptoHomeserver) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	const prefix = "/_matrix/client/v3/devices/"
+	deviceID, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, prefix))
+	if err != nil {
+		http.Error(w, "invalid device id", http.StatusBadRequest)
+		return
+	}
+	devID := id.DeviceID(deviceID)
+	hs.mu.Lock()
+	existingToken := false
+	for _, tokenIdentity := range hs.tokens {
+		if tokenIdentity.userID == identity.userID && tokenIdentity.deviceID == devID {
+			existingToken = true
+			break
+		}
+	}
+	_, existingKeys := hs.devices[identity.userID][devID]
+	_, existingOTKs := hs.oneTimeKeys[identity.userID][devID]
+	if !existingToken && !existingKeys && !existingOTKs {
+		hs.mu.Unlock()
+		writeTestJSONStatus(w, http.StatusNotFound, map[string]any{"errcode": "M_NOT_FOUND", "error": "device not found"})
+		return
+	}
+	hs.deletes++
+	delete(hs.devices[identity.userID], devID)
+	delete(hs.oneTimeKeys[identity.userID], devID)
+	for token, tokenIdentity := range hs.tokens {
+		if tokenIdentity.userID == identity.userID && tokenIdentity.deviceID == devID {
+			delete(hs.tokens, token)
+		}
+	}
+	hs.mu.Unlock()
+	writeTestJSON(w, map[string]any{})
 }
 
 func (hs *fakeCryptoHomeserver) handleUploadKeys(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +220,13 @@ func (hs *fakeCryptoHomeserver) handleUploadKeys(w http.ResponseWriter, r *http.
 		http.Error(w, "device keys do not match authenticated device", http.StatusBadRequest)
 		return
 	}
+	if hs.failUpload.Load() {
+		http.Error(w, `{"errcode":"M_UNKNOWN","error":"temporary key upload failure"}`, http.StatusInternalServerError)
+		return
+	}
 
 	hs.mu.Lock()
+	hs.keyUploads++
 	if req.DeviceKeys != nil {
 		if hs.devices[identity.userID] == nil {
 			hs.devices[identity.userID] = make(map[id.DeviceID]mautrix.DeviceKeys)
@@ -260,6 +387,28 @@ func (hs *fakeCryptoHomeserver) identityForRequest(r *http.Request) (testDeviceI
 	return identity, ok
 }
 
+func (hs *fakeCryptoHomeserver) seedDeviceKeys(userID id.UserID, deviceID id.DeviceID, keys mautrix.DeviceKeys) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	if hs.devices[userID] == nil {
+		hs.devices[userID] = make(map[id.DeviceID]mautrix.DeviceKeys)
+	}
+	hs.devices[userID][deviceID] = keys
+}
+
+func (hs *fakeCryptoHomeserver) deviceKeys(userID id.UserID, deviceID id.DeviceID) (mautrix.DeviceKeys, bool) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	keys, ok := hs.devices[userID][deviceID]
+	return keys, ok
+}
+
+func (hs *fakeCryptoHomeserver) counts() (logins, deletes, uploads int) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	return hs.logins, hs.deletes, hs.keyUploads
+}
+
 func (hs *fakeCryptoHomeserver) oneTimeKeyCount(userID id.UserID, deviceID id.DeviceID) int {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
@@ -309,7 +458,14 @@ func (testCryptoStateStore) FindSharedRooms(context.Context, id.UserID) ([]id.Ro
 }
 
 func writeTestJSON(w http.ResponseWriter, payload any) {
+	writeTestJSONStatus(w, http.StatusOK, payload)
+}
+
+func writeTestJSONStatus(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	if err := json.MarshalWrite(w, payload); err != nil {
 		http.Error(w, fmt.Sprintf("encode response: %v", err), http.StatusInternalServerError)
 	}
