@@ -722,7 +722,9 @@ func (b *Bot) migrateRoomReferences(oldID, newID id.RoomID) {
 	query := "UPDATE " + pb.CollectionOutbox +
 		" SET " + pb.FieldRoomID + " = {:new}" +
 		" WHERE " + pb.FieldRoomID + " = {:old}" +
-		" AND " + pb.FieldStatus + " IN ({:pending}, {:failed}, {:sending})"
+		" AND " + pb.FieldStatus + " IN ({:pending}, {:failed}, {:sending})" +
+		// Edit and redaction rows target an event in the original room.
+		" AND COALESCE(" + pb.FieldMessageTarget + ", '') = ''"
 	if _, err := b.app.DB().NewQuery(query).Bind(dbx.Params{
 		"new": string(newID), "old": string(oldID),
 		"pending": pb.OutboxPending, "failed": pb.OutboxFailed, "sending": pb.OutboxSending,

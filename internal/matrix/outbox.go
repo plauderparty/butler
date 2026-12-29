@@ -49,31 +49,57 @@ func NewOutbox(b *Bot) *Outbox {
 // Enqueue stores a message and wakes the sender. The returned transaction ID
 // identifies the row for auditing.
 func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string) (string, error) {
-	collection, err := o.bot.app.FindCollectionByNameOrId(pb.CollectionOutbox)
+	rec, err := o.newRecord(o.bot.app, roomID, evtType, content, origin, pb.MessageSend)
 	if err != nil {
-		return "", fmt.Errorf("outbox collection: %w", err)
+		return "", err
 	}
-	txnID := fmt.Sprintf("%s-%d-%s", o.bot.UserID(), time.Now().UnixNano(), randomHex(6))
+	if err := o.bot.app.Save(rec); err != nil {
+		return "", fmt.Errorf("queue message: %w", err)
+	}
+	o.wakeUp()
+	return rec.GetString(pb.FieldTxnID), nil
+}
+
+// newRecord is the single constructor for outbox rows. Callers add lifecycle
+// metadata and save through either the app or the current transaction.
+func (o *Outbox) newRecord(
+	app core.App,
+	roomID id.RoomID,
+	evtType event.Type,
+	content any,
+	origin, operation string,
+) (*core.Record, error) {
+	if origin == "" {
+		origin = "bot"
+	}
+	collection, err := app.FindCollectionByNameOrId(pb.CollectionOutbox)
+	if err != nil {
+		return nil, fmt.Errorf("outbox collection: %w", err)
+	}
 	rec := core.NewRecord(collection)
 	rec.Set(pb.FieldRoomID, string(roomID))
 	rec.Set(pb.FieldEventType, evtType.Type)
 	if err := recordutil.SetJSON(rec, pb.FieldContent, content); err != nil {
-		return "", fmt.Errorf("encode outbox content: %w", err)
+		return nil, fmt.Errorf("encode outbox content: %w", err)
 	}
-	rec.Set(pb.FieldTxnID, txnID)
+	rec.Set(pb.FieldTxnID, o.newTxn())
 	rec.Set(pb.FieldStatus, pb.OutboxPending)
 	rec.Set(pb.FieldAttempts, 0)
 	rec.Set(pb.FieldNextAttemptAt, time.Now().UTC())
 	rec.Set(pb.FieldCreatedBy, origin)
+	rec.Set(pb.FieldMessageOperation, operation)
+	return rec, nil
+}
 
-	if err := o.bot.app.Save(rec); err != nil {
-		return "", fmt.Errorf("queue message: %w", err)
-	}
+func (o *Outbox) newTxn() string {
+	return fmt.Sprintf("%s-%d-%s", o.bot.UserID(), time.Now().UnixNano(), randomHex(6))
+}
+
+func (o *Outbox) wakeUp() {
 	select {
 	case o.wake <- struct{}{}:
 	default:
 	}
-	return txnID, nil
 }
 
 // Run processes the queue until the context is cancelled.
@@ -92,6 +118,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		}).Execute(); err != nil {
 		o.log.Warn().Err(err).Msg("failed to reset stale outbox rows")
 	}
+	o.reconcileOpenReplaceables(ctx)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -140,76 +167,161 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 		// Leave the row pending/failed and retry when the client reconnects.
 		return
 	}
-	rec.Set(pb.FieldStatus, pb.OutboxSending)
-	if err := o.bot.app.Save(rec); err != nil {
-		o.log.Warn().Err(err).Msg("failed to mark outbox row as sending")
+	claimed, ok := o.claim(rec.Id)
+	if !ok {
 		return
 	}
+	rec = claimed
 
 	roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
-	evtType := event.Type{Type: rec.GetString(pb.FieldEventType), Class: event.MessageEventType}
-	content := rec.Get(pb.FieldContent)
-
-	sendType := evtType
-	sendContent := content
-	if o.bot.IsEncrypted(roomID) {
-		crypto := o.bot.Crypto()
-		if crypto == nil {
-			o.fail(rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
-			return
-		}
-		encrypted, err := crypto.Encrypt(ctx, roomID, evtType, content)
-		if err != nil {
-			o.fail(rec, fmt.Errorf("encrypt message: %w", err), false)
-			return
-		}
-		sendType = event.EventEncrypted
-		sendContent = encrypted
-	}
+	operation := rec.GetString(pb.FieldMessageOperation)
 
 	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	resp, err := cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
-		mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
-	if err != nil {
-		o.fail(rec, err, isPermanentSendError(err))
-		return
+	var eventID id.EventID
+	switch operation {
+	case pb.MessageRedact:
+		target := id.EventID(rec.GetString(pb.FieldMessageTarget))
+		if target == "" {
+			o.fail(rec.Id, fmt.Errorf("redaction has no target event"), true)
+			return
+		}
+		resp, err := cli.RedactEvent(sendCtx, roomID, target, mautrix.ReqRedact{TxnID: rec.GetString(pb.FieldTxnID)})
+		if err != nil {
+			o.fail(rec.Id, err, isPermanentSendError(err))
+			return
+		}
+		eventID = resp.EventID
+	default:
+		evtType := event.Type{Type: rec.GetString(pb.FieldEventType), Class: event.MessageEventType}
+		content := rec.Get(pb.FieldContent)
+		if operation == pb.MessageEdit {
+			target := id.EventID(rec.GetString(pb.FieldMessageTarget))
+			if target == "" {
+				o.fail(rec.Id, fmt.Errorf("edit has no target event"), true)
+				return
+			}
+			var final event.MessageEventContent
+			recordutil.DecodeJSON(rec, pb.FieldContent, &final)
+			if final.Body == "" {
+				o.fail(rec.Id, fmt.Errorf("edit has no final content"), true)
+				return
+			}
+			content = editMessageContent(final, target)
+			evtType = event.EventMessage
+		}
+
+		sendType := evtType
+		sendContent := content
+		if o.bot.IsEncrypted(roomID) {
+			crypto := o.bot.Crypto()
+			if crypto == nil {
+				o.fail(rec.Id, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
+				return
+			}
+			encrypted, err := crypto.Encrypt(ctx, roomID, evtType, content)
+			if err != nil {
+				o.fail(rec.Id, fmt.Errorf("encrypt message: %w", err), false)
+				return
+			}
+			sendType = event.EventEncrypted
+			sendContent = encrypted
+		}
+		resp, err := cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
+			mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
+		if err != nil {
+			o.fail(rec.Id, err, isPermanentSendError(err))
+			return
+		}
+		eventID = resp.EventID
 	}
 
-	rec.Set(pb.FieldStatus, pb.OutboxSent)
-	rec.Set(pb.FieldSentEventID, string(resp.EventID))
-	rec.Set(pb.FieldLastError, "")
-	if err := o.bot.app.Save(rec); err != nil {
+	if err := o.messageSent(rec.Id, eventID); err != nil {
 		o.log.Warn().Err(err).Msg("failed to mark outbox row as sent")
 	}
 }
 
-func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
-	attempts := rec.GetInt(pb.FieldAttempts) + 1
-	rec.Set(pb.FieldAttempts, attempts)
-	rec.Set(pb.FieldLastError, err.Error())
+// editMessageContent wraps the final content as a Matrix m.replace edit. The
+// fallback body is only rendered by clients without edit support; supporting
+// clients read m.new_content. Reply/thread metadata belongs to the original
+// placeholder and is deliberately absent from the replacement content.
+func editMessageContent(final event.MessageEventContent, target id.EventID) event.MessageEventContent {
+	inner := final
+	inner.RelatesTo = nil
+	inner.NewContent = nil
+	outer := inner
+	outer.NewContent = &inner
+	outer.Body = "* " + inner.Body
+	outer.RelatesTo = &event.RelatesTo{Type: event.RelReplace, EventID: target}
+	return outer
+}
 
-	if permanent || attempts >= outboxMaxAttempts {
-		rec.Set(pb.FieldStatus, pb.OutboxDead)
-		o.log.Error().Err(err).
-			Str("room_id", rec.GetString(pb.FieldRoomID)).
-			Int("attempts", attempts).
-			Msg("outbox message dead-lettered")
-		if saveErr := o.bot.app.Save(rec); saveErr != nil {
-			o.log.Warn().Err(saveErr).Msg("failed to persist dead-lettered outbox row")
+// claim atomically moves one due row to sending. Reloading inside the
+// transaction is important: a response may settle a placeholder while the
+// dispatcher is working through an earlier query snapshot.
+func (o *Outbox) claim(recID string) (*core.Record, bool) {
+	var claimed *core.Record
+	err := o.bot.app.RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindRecordById(pb.CollectionOutbox, recID)
+		if err != nil {
+			return err
 		}
-		return
+		status := rec.GetString(pb.FieldStatus)
+		if status != pb.OutboxPending && status != pb.OutboxFailed {
+			return nil
+		}
+		rec.Set(pb.FieldStatus, pb.OutboxSending)
+		if err := tx.Save(rec); err != nil {
+			return err
+		}
+		claimed = rec
+		return nil
+	})
+	if err != nil {
+		o.log.Warn().Err(err).Msg("failed to mark outbox row as sending")
+		return nil, false
 	}
+	return claimed, claimed != nil
+}
 
-	backoff := time.Duration(1<<min(attempts, 10)) * 2 * time.Second
-	if delay, ok := retryAfter(err); ok {
-		backoff = delay
+// fail records a failed attempt. It returns true when the row is permanently
+// abandoned and a lifecycle fallback may be required. The update reloads the
+// row so a concurrently recorded final response is never overwritten.
+func (o *Outbox) fail(recID string, err error, permanent bool) bool {
+	dead := false
+	txErr := o.bot.app.RunInTransaction(func(tx core.App) error {
+		rec, loadErr := tx.FindRecordById(pb.CollectionOutbox, recID)
+		if loadErr != nil {
+			return loadErr
+		}
+		attempts := rec.GetInt(pb.FieldAttempts) + 1
+		rec.Set(pb.FieldAttempts, attempts)
+		rec.Set(pb.FieldLastError, err.Error())
+		if permanent || attempts >= outboxMaxAttempts {
+			rec.Set(pb.FieldStatus, pb.OutboxDead)
+			dead = true
+			return tx.Save(rec)
+		}
+		backoff := time.Duration(1<<min(attempts, 10)) * 2 * time.Second
+		if delay, ok := retryAfter(err); ok {
+			backoff = delay
+		}
+		rec.Set(pb.FieldStatus, pb.OutboxFailed)
+		rec.Set(pb.FieldNextAttemptAt, time.Now().UTC().Add(backoff))
+		return tx.Save(rec)
+	})
+	if txErr != nil {
+		o.log.Warn().Err(txErr).Msg("failed to persist outbox failure")
+		return false
 	}
-	rec.Set(pb.FieldStatus, pb.OutboxFailed)
-	rec.Set(pb.FieldNextAttemptAt, time.Now().UTC().Add(backoff))
-	if serr := o.bot.app.Save(rec); serr != nil {
-		o.log.Warn().Err(serr).Msg("failed to reschedule outbox row")
+	if !dead {
+		return false
 	}
+	o.log.Error().Err(err).
+		Str("outbox_id", recID).
+		Msg("outbox message dead-lettered")
+	o.messageDead(recID)
+	return true
 }
 
 func isPermanentSendError(err error) bool {

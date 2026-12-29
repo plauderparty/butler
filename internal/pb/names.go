@@ -151,6 +151,14 @@ const (
 	FieldNextAttemptAt = "next_attempt_at"
 	FieldCreatedBy     = "created_by"
 	FieldSentEventID   = "sent_event_id"
+
+	// Replaceable-message lifecycle. Ordinary outbox rows leave these empty.
+	FieldMessageOperation   = "message_operation"
+	FieldMessageState       = "message_state"
+	FieldMessageParent      = "message_parent"
+	FieldMessageFinalAction = "message_final_action"
+	FieldMessageFinal       = "message_final_content"
+	FieldMessageTarget      = "message_target_event_id"
 )
 
 const (
@@ -159,6 +167,28 @@ const (
 	OutboxSent    = "sent"
 	OutboxFailed  = "failed"
 	OutboxDead    = "dead"
+)
+
+// Outbox message operations. An empty operation on legacy rows means send.
+const (
+	MessageSend        = "send"
+	MessageReplaceable = "replaceable"
+	MessageEdit        = "edit"
+	MessageRedact      = "redact"
+)
+
+// Replaceable-message states.
+const (
+	MessageOpen       = "open"
+	MessageSent       = "sent"
+	MessageDirect     = "direct"
+	MessageFinalizing = "finalizing"
+	MessageSettled    = "settled"
+)
+
+const (
+	MessageActionReplace = "replace"
+	MessageActionRemove  = "remove"
 )
 
 // feature_settings fields.

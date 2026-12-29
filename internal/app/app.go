@@ -281,9 +281,14 @@ func (a *App) cleanup(pbApp core.App) {
 		a.log.Warn().Err(err).Msg("inbox retention cleanup failed")
 	}
 	outboxQuery := "DELETE FROM " + pb.CollectionOutbox +
-		" WHERE " + pb.FieldStatus + " IN ({:sent}, {:dead}) AND " + pb.FieldCreated + " < {:cutoff}"
+		" WHERE " + pb.FieldStatus + " IN ({:sent}, {:dead}) AND " + pb.FieldCreated + " < {:cutoff}" +
+		" AND (COALESCE(" + pb.FieldMessageState + ", '') = '' OR " +
+		pb.FieldMessageState + " = {:settled})"
 	if _, err := pbApp.DB().NewQuery(outboxQuery).
-		Bind(dbx.Params{"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": cutoff}).Execute(); err != nil {
+		Bind(dbx.Params{
+			"sent": pb.OutboxSent, "dead": pb.OutboxDead, "cutoff": cutoff,
+			"settled": pb.MessageSettled,
+		}).Execute(); err != nil {
 		a.log.Warn().Err(err).Msg("outbox retention cleanup failed")
 	}
 	jobsQuery := "DELETE FROM " + pb.CollectionFrameworkJobs +

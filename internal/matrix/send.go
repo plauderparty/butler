@@ -26,6 +26,15 @@ func (b *Bot) SendText(ctx context.Context, roomID id.RoomID, text string, opts 
 	if len(opts) > 0 {
 		o = opts[0]
 	}
+	content := messageContent(text, o)
+	origin := o.Origin
+	if origin == "" {
+		origin = "bot"
+	}
+	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin)
+}
+
+func messageContent(text string, o SendOptions) event.MessageEventContent {
 	content := event.MessageEventContent{
 		MsgType: event.MsgText,
 		Body:    text,
@@ -52,11 +61,7 @@ func (b *Bot) SendText(ctx context.Context, roomID id.RoomID, text string, opts 
 	} else if o.ReplyTo != "" {
 		content.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: o.ReplyTo}}
 	}
-	origin := o.Origin
-	if origin == "" {
-		origin = "bot"
-	}
-	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin)
+	return content
 }
 
 // Reply sends a threaded-free reply to an event.

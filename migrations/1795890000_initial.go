@@ -128,9 +128,16 @@ func upInitial(app core.App) error {
 		text(pb.FieldLastError, false),
 		text(pb.FieldSentEventID, false),
 		text(pb.FieldCreatedBy, false),
+		selectOne(pb.FieldMessageOperation, pb.MessageSend, pb.MessageReplaceable, pb.MessageEdit, pb.MessageRedact),
+		selectOne(pb.FieldMessageState, pb.MessageOpen, pb.MessageSent, pb.MessageDirect, pb.MessageFinalizing, pb.MessageSettled),
+		text(pb.FieldMessageParent, false),
+		selectOne(pb.FieldMessageFinalAction, pb.MessageActionReplace, pb.MessageActionRemove),
+		jsonField(pb.FieldMessageFinal),
+		text(pb.FieldMessageTarget, false),
 	)
 	outbox.AddIndex("idx_outbox_txn", true, "txn_id", "")
 	outbox.AddIndex("idx_outbox_status", false, "status,next_attempt_at", "")
+	outbox.AddIndex("idx_outbox_message_parent", false, "message_parent", "")
 	if err := createCollection(app, outbox); err != nil {
 		return err
 	}
