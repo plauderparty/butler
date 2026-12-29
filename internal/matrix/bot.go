@@ -57,6 +57,7 @@ type Bot struct {
 	settingsMu sync.RWMutex
 	settings   pb.Settings
 
+	persistMu      sync.Mutex
 	roomsMu        sync.RWMutex
 	rooms          map[id.RoomID]*RoomInfo
 	members        map[id.RoomID]map[id.UserID]MemberState

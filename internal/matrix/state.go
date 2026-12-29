@@ -380,6 +380,8 @@ func (b *Bot) upsertMemberRecord(u MemberUpdate) error {
 }
 
 func (b *Bot) persistRoom(info RoomInfo) {
+	b.persistMu.Lock()
+	defer b.persistMu.Unlock()
 	b.roomsMu.RLock()
 	recID := b.roomIDs[info.RoomID]
 	b.roomsMu.RUnlock()

@@ -3,10 +3,13 @@
 package matrix
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,6 +63,41 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 // TestOutboxRefusesPlaintextInEncryptedRoom is the security regression test:
 // with E2EE unavailable, the message must be dead-lettered and nothing may
 // reach the homeserver.
+func TestPersistRoomSerializesConcurrentMirrorWrites(t *testing.T) {
+	b, app := newMatrixTestBot(t, "http://127.0.0.1:1")
+	var logs bytes.Buffer
+	b.log = zerolog.New(&logs)
+	roomID := id.RoomID("!concurrent:example.org")
+
+	const writers = 16
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
+				info.Name = "Concurrent"
+				info.Membership = event.MembershipJoin
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if strings.Contains(logs.String(), "failed to mirror room") {
+		t.Fatalf("concurrent persist failed: %s", logs.String())
+	}
+	records, err := app.FindAllRecords(pb.CollectionRooms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("room records = %d, want 1", len(records))
+	}
+}
+
 func TestOutboxRefusesPlaintextInEncryptedRoom(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
