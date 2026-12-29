@@ -73,7 +73,6 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 				continue
 			}
 			view.Commands = append(view.Commands, ChatCommand{
-				ID:         manifest.Key + "." + spec.Name,
 				Feature:    manifest.Key,
 				Command:    spec.Name,
 				Summary:    spec.Summary,
@@ -161,6 +160,15 @@ func (r *Router) chatChoices(manifest framework.Manifest, spec framework.Command
 	return choices, len(choices) > 0
 }
 
+// chatCommandChoices includes the chat-only feature and visibility checks in
+// addition to the shared target scope used by the filtered tool view.
+func (r *Router) chatCommandChoices(manifest framework.Manifest, spec framework.CommandSpec, o origin) ([]targetChoice, bool) {
+	if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
+		return nil, false
+	}
+	return r.chatChoices(manifest, spec, o)
+}
+
 func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
 	if !r.chatActorBase(evt.RoomID, evt.Sender, isDM) {
 		return ChatMessage{}, false
@@ -216,32 +224,15 @@ func (r *Router) followUpMessage(evt *event.Event, expandedBody string, isDM boo
 		return ChatMessage{}, false
 	}
 	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
-	targetPending, confirmPending, ok := r.hasChatFollowUp(key)
-	if !ok {
+	flow, ok := r.peekPending(key)
+	if !ok || flow.surface != surfaceAssistant {
 		return ChatMessage{}, false
 	}
-	msg := ChatMessage{
+	return ChatMessage{
 		Event: evt, RoomID: evt.RoomID, Actor: evt.Sender, Body: text, Length: length,
 		IsDM: isDM, Received: r.now(), FollowUp: true,
-	}
-	if targetPending.feature != "" {
-		msg.Feature = targetPending.feature
-	}
-	if confirmPending.prepared.feature != "" {
-		msg.Feature = confirmPending.prepared.feature
-	}
-	if mode, conversation := pendingChatContext(targetPending, confirmPending); mode != "" {
-		msg.Mode = mode
-		msg.Conversation = conversation
-	}
-	return msg, true
-}
-
-func pendingChatContext(target pendingChatTarget, confirm pendingChatConfirm) (framework.ChatMode, string) {
-	if target.mode != "" {
-		return target.mode, target.conversation
-	}
-	return confirm.prepared.mode, confirm.prepared.conversation
+		Feature: flow.feature, Mode: flow.mode, Conversation: flow.conversation,
+	}, true
 }
 
 func ConversationKey(msg ChatMessage, mode framework.ChatMode) string {
@@ -321,59 +312,37 @@ func stripPlainMention(text string, bot id.UserID, displayName string) string {
 	return strings.Join(out, " ")
 }
 
-func (r *Router) chatInvocationError(manifest framework.Manifest, spec framework.CommandSpec, o origin) string {
-	if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
-		return "That command is not available to chat."
-	}
-	return ""
-}
-
 // SubmitToolCall accepts one untrusted assistant tool call and runs it through
 // the same target scope, authorization, confirmation and command gate as a
 // typed command. Any target is chosen by Butler, never by the model.
 func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolCall) (string, bool) {
 	o, ok := r.originForMessage(msg)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available.", "assistant")
+		return r.send(ctx, msg.Event, "That command is not available.", surfaceAssistant.origin())
 	}
 	if msg.Feature != "" && call.Feature != msg.Feature {
-		return r.send(ctx, msg.Event, "That feature is not available in this conversation.", "assistant")
+		return r.send(ctx, msg.Event, "That feature is not available in this conversation.", surfaceAssistant.origin())
 	}
 	spec, manifest, ok := r.registry.Command(call.Feature, call.Command)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available.", "assistant")
-	}
-	if problem := r.chatInvocationError(manifest, spec, o); problem != "" {
-		return r.send(ctx, msg.Event, problem, "assistant")
+		return r.send(ctx, msg.Event, "That command is not available.", surfaceAssistant.origin())
 	}
 	args, err := spec.ValidateArguments(call.Arguments)
 	if err != nil {
-		return r.send(ctx, msg.Event, "Invalid arguments: "+err.Error(), "assistant")
+		return r.send(ctx, msg.Event, "Invalid arguments: "+err.Error(), surfaceAssistant.origin())
 	}
-	choices, ok := r.chatChoices(manifest, spec, o)
+	choices, ok := r.chatCommandChoices(manifest, spec, o)
 	if !ok {
-		return r.send(ctx, msg.Event, "That command is not available to you here.", "assistant")
+		return r.send(ctx, msg.Event, "That command is not available to you here.", surfaceAssistant.origin())
 	}
-	// In a direct chat the actor always chooses a target, even when exactly
-	// one is currently authorized. In a group, the current room/Space is the
-	// default when authorized; otherwise a unique or user-chosen in-scope
-	// target is used. The model never selects a target.
-	if o.IsDM {
-		return r.promptChatTarget(ctx, msg, manifest, spec, args, choices)
+	plan := r.planTarget(ctx, o, manifest, spec, surfaceAssistant, choices)
+	if plan.problem != "" {
+		return r.send(ctx, msg.Event, plan.problem, surfaceAssistant.origin())
 	}
-	if selected, ok := currentChoice(o, choices); ok {
-		return r.submitChatTarget(ctx, msg, manifest, spec, args, r.targetByChoice(ctx, selected))
+	if plan.needsChoice {
+		return r.promptChatTarget(ctx, msg, manifest, spec, args, plan.choices)
 	}
-	// When the command can act on the current room/Space type but the actor
-	// lacks authority there, do not silently retarget an enclosing Space. The
-	// actor chooses an authorized in-scope target explicitly.
-	if r.currentKindAllowed(o, spec) {
-		return r.promptChatTarget(ctx, msg, manifest, spec, args, choices)
-	}
-	if len(choices) == 1 {
-		return r.submitChatTarget(ctx, msg, manifest, spec, args, r.targetByChoice(ctx, choices[0]))
-	}
-	return r.promptChatTarget(ctx, msg, manifest, spec, args, choices)
+	return r.submitChatTarget(ctx, msg, manifest, spec, args, plan.target)
 }
 
 func (r *Router) originForMessage(msg ChatMessage) (origin, bool) {
@@ -397,65 +366,70 @@ func capChoices(choices []targetChoice) []targetChoice {
 func (r *Router) promptChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, choices []targetChoice) (string, bool) {
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	choices = capChoices(choices)
-	if !r.setChatTarget(key, pendingChatTarget{
+	if !r.setPending(key, pendingFlow{
+		kind: pendingTarget, surface: surfaceAssistant,
 		feature: manifest.Key, command: spec.Name, arguments: args, candidates: choices,
 		mode: msg.Mode, conversation: msg.Conversation, expires: r.now().Add(pendingTTL),
 	}) {
-		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", "assistant")
+		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
-	return r.send(ctx, msg.Event, r.targetPrompt(manifest, spec, choices), "assistant")
+	return r.send(ctx, msg.Event, targetPrompt(manifest, choices), surfaceAssistant.origin())
 }
 
 func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, target framework.Target) (string, bool) {
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
-	if problem := r.chatInvocationError(manifest, spec, o); problem != "" {
-		return r.send(ctx, msg.Event, problem, "assistant")
-	}
-	if _, problem := r.invocationError(o, manifest, spec, target); problem != "" {
-		return r.send(ctx, msg.Event, problem, "assistant")
-	}
 	if spec.Effect == framework.EffectReadOnly {
-		return r.execute(ctx, msg.Event, o, manifest, spec, target, args, "assistant")
+		return r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
+	}
+	// Preview state changes immediately so denied or stale proposals never
+	// become confirmations. The confirmed execution repeats every check.
+	if _, problem := r.authorizationError(o, manifest, spec, target, surfaceAssistant); problem != "" {
+		return r.send(ctx, msg.Event, problem, surfaceAssistant.origin())
 	}
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
-	if !r.setChatConfirm(key, pendingChatConfirm{
-		prepared: preparedCommand{
-			feature: manifest.Key, command: spec.Name, arguments: args,
-			targetKind: target.Kind, targetID: target.ID,
-			mode: msg.Mode, conversation: msg.Conversation,
-		},
+	if !r.setPending(key, pendingFlow{
+		kind: pendingConfirm, surface: surfaceAssistant,
+		feature: manifest.Key, command: spec.Name, arguments: args,
+		targetKind: target.Kind, targetID: target.ID,
+		mode: msg.Mode, conversation: msg.Conversation,
 		expires: r.now().Add(pendingTTL),
 	}) {
-		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", "assistant")
+		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
 	preview := fmt.Sprintf("This changes state. Run: %s\nReply yes to confirm or no to cancel.", concreteUsage(manifest.Key, spec, args, target.Kind, target.ID))
-	return r.send(ctx, msg.Event, preview, "assistant")
+	return r.send(ctx, msg.Event, preview, surfaceAssistant.origin())
 }
 
 // HandleChatFollowUp consumes a pending target selection or confirmation.
 func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
+	flow, ok := r.takePending(key)
+	if !ok {
+		return false
+	}
+	if flow.surface != surfaceAssistant {
+		r.setPending(key, flow)
+		return false
+	}
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
-	if p, ok := r.takeChatConfirm(key); ok {
-		answer := strings.ToLower(strings.TrimSpace(msg.Body))
+	answer := strings.ToLower(strings.TrimSpace(msg.Body))
+	switch flow.kind {
+	case pendingConfirm:
 		switch answer {
 		case "yes":
-			spec, manifest, exists := r.registry.Command(p.prepared.feature, p.prepared.command)
+			spec, manifest, exists := r.registry.Command(flow.feature, flow.command)
 			if !exists {
 				return r.recordSend(ctx, msg, "That command is no longer available.")
 			}
-			if problem := r.chatInvocationError(manifest, spec, o); problem != "" {
-				return r.recordSend(ctx, msg, problem)
-			}
-			target, problem := r.chatTargetByID(o, p.prepared.targetKind, p.prepared.targetID)
+			target, problem := r.chatTargetByID(o, flow.targetKind, flow.targetID)
 			if problem != "" {
 				return r.recordSend(ctx, msg, problem)
 			}
-			args, err := spec.ValidateArguments(p.prepared.arguments)
+			args, err := spec.ValidateArguments(flow.arguments)
 			if err != nil {
 				return r.recordSend(ctx, msg, "Invalid arguments: "+err.Error())
 			}
-			reply, sent := r.execute(ctx, msg.Event, o, manifest, spec, r.expand(ctx, spaces.Target{Kind: target.Kind, ID: target.ID}), args, "assistant")
+			reply, sent := r.execute(ctx, msg.Event, o, manifest, spec, r.expand(ctx, spaces.Target{Kind: target.Kind, ID: target.ID}), args, surfaceAssistant)
 			if sent {
 				r.record(msg, reply)
 			}
@@ -466,29 +440,24 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			// A pending confirmation owns the actor's next reply in this room.
 			// Consume it here so an unrelated message can never bypass the AI
 			// request gate by masquerading as a framework follow-up.
-			r.setChatConfirm(key, p)
+			r.setPending(key, flow)
 			return r.recordSend(ctx, msg, "Please reply yes to confirm or no to cancel.")
 		}
-	}
-	if p, ok := r.takeChatTarget(key); ok {
-		answer := strings.ToLower(strings.TrimSpace(msg.Body))
+	case pendingTarget:
 		if answer == "no" || answer == "cancel" {
 			return r.recordSend(ctx, msg, "Cancelled.")
 		}
-		spec, manifest, exists := r.registry.Command(p.feature, p.command)
+		spec, manifest, exists := r.registry.Command(flow.feature, flow.command)
 		if !exists {
 			return r.recordSend(ctx, msg, "That command is no longer available.")
 		}
-		if problem := r.chatInvocationError(manifest, spec, o); problem != "" {
-			return r.recordSend(ctx, msg, problem)
-		}
-		target, err := r.resolveTargetReply(ctx, o, strings.TrimSpace(msg.Body), p.candidates)
+		target, err := r.resolveTargetReply(ctx, o, strings.TrimSpace(msg.Body), flow.candidates)
 		if err != nil {
-			p.expires = r.now().Add(pendingTTL)
-			r.setChatTarget(key, p)
+			flow.expires = r.now().Add(pendingTTL)
+			r.setPending(key, flow)
 			return r.recordSend(ctx, msg, "I could not resolve that target: "+err.Error()+". Please reply with a listed number, Space/room ID, #alias:server, or cancel.")
 		}
-		args, err := spec.ValidateArguments(p.arguments)
+		args, err := spec.ValidateArguments(flow.arguments)
 		if err != nil {
 			return r.recordSend(ctx, msg, "Invalid arguments: "+err.Error())
 		}
@@ -497,12 +466,14 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			r.record(msg, reply)
 		}
 		return true
+	default:
+		r.setPending(key, flow)
+		return false
 	}
-	return false
 }
 
 func (r *Router) recordSend(ctx context.Context, msg ChatMessage, text string) bool {
-	reply, sent := r.send(ctx, msg.Event, text, "assistant")
+	reply, sent := r.send(ctx, msg.Event, text, surfaceAssistant.origin())
 	if sent {
 		r.record(msg, reply)
 	}

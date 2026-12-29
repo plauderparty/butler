@@ -4,6 +4,7 @@ package command
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"unicode"
@@ -210,6 +211,71 @@ func currentChoice(o origin, choices []targetChoice) (targetChoice, bool) {
 	return targetChoice{}, false
 }
 
+// targetPlan is the single target-selection decision for typed commands and
+// AI tools. A plan either has a resolved target, needs an explicit framework
+// prompt, or carries a user-facing problem.
+type targetPlan struct {
+	target      framework.Target
+	hasTarget   bool
+	choices     []targetChoice
+	needsChoice bool
+	problem     string
+}
+
+func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, choices []targetChoice) targetPlan {
+	if !o.valid() {
+		return targetPlan{problem: "That command is not available."}
+	}
+	if len(choices) == 0 {
+		return targetPlan{problem: r.missingTargetProblem(o, manifest, spec, surface)}
+	}
+	if o.IsDM {
+		return targetPlan{choices: choices, needsChoice: true}
+	}
+	if selected, ok := currentChoice(o, choices); ok {
+		return targetPlan{target: r.targetByChoice(ctx, selected), hasTarget: true}
+	}
+	if r.currentKindAllowed(o, spec) {
+		// The current room/Space type is the default. Never fall through to
+		// a broader parent merely because the actor lacks local authority.
+		// For an AI tool call, an authorized enclosing target may still be
+		// offered explicitly rather than silently selected.
+		if surface.chat() && len(choices) > 0 {
+			return targetPlan{choices: choices, needsChoice: true}
+		}
+		info, _ := r.bot.RoomInfo(o.RoomID)
+		_, problem := r.authorizationError(o, manifest, spec, framework.Target{Kind: spaces.KindFor(info), ID: o.RoomID}, surface)
+		if problem == "" {
+			problem = "That command is not available here."
+		}
+		return targetPlan{problem: problem}
+	}
+	if len(choices) == 1 {
+		return targetPlan{target: r.targetByChoice(ctx, choices[0]), hasTarget: true}
+	}
+	return targetPlan{choices: choices, needsChoice: true}
+}
+
+func (r *Router) missingTargetProblem(o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface) string {
+	if o.IsDM {
+		return fmt.Sprintf("Permission denied: no authorized target is available for %s.", manifest.Name)
+	}
+	for _, loc := range r.locationTargets(o.RoomID) {
+		if !r.targetAllowed(spec, loc.Kind) {
+			continue
+		}
+		_, problem := r.authorizationError(o, manifest, spec, framework.Target{Kind: loc.Kind, ID: loc.ID}, surface)
+		if problem != "" {
+			return problem
+		}
+	}
+	need := "Space"
+	if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {
+		need = "room"
+	}
+	return fmt.Sprintf("This command requires a %s target, but this conversation is not inside one. Use a direct chat with Butler to choose an authorized target.", need)
+}
+
 // commandAvailability tells the model where a listed command may act without
 // exposing identifiers or transferring target selection to the model.
 func (r *Router) commandAvailability(o origin, spec framework.CommandSpec, choice []targetChoice) string {
@@ -226,30 +292,7 @@ func (r *Router) commandAvailability(o origin, spec framework.CommandSpec, choic
 		return "The current room or Space is not authorized for this command. Butler may ask the user to choose an authorized enclosing target; do not provide a target."
 	}
 	if len(choice) == 1 {
-		switch choice[0].Kind {
-		case spaces.KindSpace:
-			if info, ok := r.bot.RoomInfo(o.RoomID); ok && info.IsSpace() && info.RoomID == choice[0].ID {
-				return "Acts only on this Space. No target argument exists."
-			}
-			return "Acts only on the Space enclosing this room. No target argument exists."
-		default:
-			return "Acts only on this room. No target argument exists."
-		}
+		return "Acts only on the Space enclosing this room. No target argument exists."
 	}
-	hasRoom, hasSpace := false, false
-	for _, item := range choice {
-		if item.Kind == spaces.KindRoom {
-			hasRoom = true
-		} else {
-			hasSpace = true
-		}
-	}
-	switch {
-	case hasRoom && hasSpace:
-		return "Butler asks whether to act on this room or its enclosing Space; do not provide a target."
-	case hasSpace:
-		return "This conversation belongs to several eligible Spaces. Butler asks which Space to act on; do not provide a target."
-	default:
-		return "Butler asks the user to choose an authorized target; do not provide a target."
-	}
+	return "This conversation belongs to several eligible Spaces. Butler asks which Space to act on; do not provide a target."
 }

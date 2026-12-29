@@ -16,12 +16,23 @@ type pendingKey struct {
 	actor id.UserID
 }
 
-type pendingCommand struct {
-	feature    string
-	command    string
-	arguments  framework.Arguments
-	candidates []targetChoice
-	expires    time.Time
+// commandSurface identifies the trusted entry point of an invocation. It
+// selects chat-only policy checks and the outbox origin label together so the
+// two can never drift apart.
+type commandSurface uint8
+
+const (
+	surfaceCommand commandSurface = iota
+	surfaceAssistant
+)
+
+func (s commandSurface) chat() bool { return s == surfaceAssistant }
+
+func (s commandSurface) origin() string {
+	if s.chat() {
+		return "assistant"
+	}
+	return "command"
 }
 
 // ChatMessage is an eligible natural-language message admitted by the router.
@@ -62,7 +73,6 @@ type ChatHandler interface {
 // ChatCommand is one command exposed to the model for a specific message. It
 // contains no authority of its own; SubmitToolCall revalidates everything.
 type ChatCommand struct {
-	ID         string
 	Feature    string
 	Command    string
 	Summary    string
@@ -83,27 +93,25 @@ type ChatView struct {
 	Actor    id.UserID
 }
 
-type preparedCommand struct {
-	feature      string
-	command      string
-	arguments    framework.Arguments
-	targetKind   framework.Kind
-	targetID     id.RoomID
-	mode         framework.ChatMode
-	conversation string
-}
+type pendingKind uint8
 
-type pendingChatTarget struct {
+const (
+	pendingTarget pendingKind = iota + 1
+	pendingConfirm
+)
+
+// pendingFlow is the one server-owned state machine entry for a framework
+// target prompt or confirmation, shared by typed commands and assistant tools.
+type pendingFlow struct {
+	kind         pendingKind
+	surface      commandSurface
 	feature      string
 	command      string
 	arguments    framework.Arguments
 	candidates   []targetChoice
+	targetKind   framework.Kind
+	targetID     id.RoomID
 	mode         framework.ChatMode
 	conversation string
 	expires      time.Time
-}
-
-type pendingChatConfirm struct {
-	prepared preparedCommand
-	expires  time.Time
 }

@@ -29,7 +29,7 @@ func buildTools(view command.ChatView) (toolSet, error) {
 	for _, item := range view.Commands {
 		name := modelToolName(item.Feature, item.Command)
 		if names[name] {
-			return toolSet{}, fmt.Errorf("assistant tool name collision for %s", item.ID)
+			return toolSet{}, fmt.Errorf("assistant tool name collision for %s.%s", item.Feature, item.Command)
 		}
 		names[name] = true
 		properties := make(map[string]any, len(item.Parameters))

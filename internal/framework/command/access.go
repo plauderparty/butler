@@ -94,10 +94,16 @@ func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, co
 	return true, ""
 }
 
-// invocationError verifies the trusted location scope, channel policy and
-// Matrix role for a concrete target. It is shared by typed commands, AI tool
-// calls and confirmations so no caller can widen its own authority.
-func (r *Router) invocationError(o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target) (access.Role, string) {
+// authorizationError is the single boundary for hidden/chat policy, target
+// kind, location scope, channel policy and Matrix role. Typed commands, AI
+// tool calls and confirmations all use it, with chat=false only for the
+// operator command surface.
+func (r *Router) authorizationError(o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, surface commandSurface) (access.Role, string) {
+	if surface.chat() {
+		if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
+			return access.Member, "That command is not available to chat."
+		}
+	}
 	if !r.targetAllowed(spec, target.Kind) {
 		need := "a Space"
 		if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {

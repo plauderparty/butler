@@ -119,7 +119,7 @@ func (r *Router) resolveTargetReply(ctx context.Context, o origin, text string, 
 	return r.expand(ctx, spaces.Target{Kind: kind, ID: roomID}), nil
 }
 
-func (r *Router) targetPrompt(manifest framework.Manifest, spec framework.CommandSpec, candidates []targetChoice) string {
+func targetPrompt(manifest framework.Manifest, candidates []targetChoice) string {
 	var b strings.Builder
 	if len(candidates) <= 1 {
 		fmt.Fprintf(&b, "%s needs a target. Which Space or room should it apply to?\n", manifest.Name)
