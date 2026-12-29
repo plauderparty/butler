@@ -44,7 +44,7 @@ func (r *Router) chatActorBase(roomID id.RoomID, actor id.UserID, isDM bool) boo
 	return !isDM || r.actorInDM(actor)
 }
 
-func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) bool {
+func (r *Router) ChatActorAllowed(ctx context.Context, roomID id.RoomID, actor id.UserID, isDM bool) bool {
 	if !r.chatActorBase(roomID, actor, isDM) {
 		return false
 	}
@@ -52,7 +52,7 @@ func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) 
 		return true
 	}
 	for _, manifest := range r.registry.Features() {
-		if r.featureChatAvailable(manifest, roomID, actor, isDM) {
+		if r.featureChatAvailable(ctx, manifest, roomID, actor, isDM) {
 			return true
 		}
 	}
@@ -62,7 +62,7 @@ func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) 
 // ChatView builds the exact capability view the model may propose actions in.
 // A command is listed only when it is enabled for chat at this location and
 // the actor has at least one concrete, authorized target for it.
-func (r *Router) ChatView(msg ChatMessage) ChatView {
+func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 	var view ChatView
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
 	for _, manifest := range r.registry.Features() {
@@ -76,7 +76,7 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 			if spec.HiddenFromChat {
 				continue
 			}
-			if _, ok := r.chatChoices(manifest, spec, o); !ok {
+			if _, ok := r.chatChoices(ctx, manifest, spec, o, nil); !ok {
 				continue
 			}
 			var model framework.ModelHint
@@ -105,7 +105,7 @@ func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomI
 	return ok
 }
 
-func (r *Router) featureChatAvailable(manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
+func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
 	if !r.chatFeatureAllowed(manifest, roomID, isDM) {
 		return false
 	}
@@ -114,7 +114,7 @@ func (r *Router) featureChatAvailable(manifest framework.Manifest, roomID id.Roo
 		if spec.HiddenFromChat {
 			continue
 		}
-		if _, ok := r.chatChoices(manifest, spec, o); ok {
+		if _, ok := r.chatChoices(ctx, manifest, spec, o, nil); ok {
 			return true
 		}
 	}
@@ -125,7 +125,7 @@ func (r *Router) featureChatAvailable(manifest framework.Manifest, roomID id.Roo
 // command in this origin. It applies channel policy and the actor's Matrix
 // role at each target, but not source-room feature chat policy (checked by the
 // caller before building a view or handling an invocation).
-func (r *Router) chatChoices(manifest framework.Manifest, spec framework.CommandSpec, o origin) ([]targetChoice, bool) {
+func (r *Router) chatChoices(ctx context.Context, manifest framework.Manifest, spec framework.CommandSpec, o origin, args framework.Arguments) ([]targetChoice, bool) {
 	if !o.valid() {
 		return nil, false
 	}
@@ -142,17 +142,20 @@ func (r *Router) chatChoices(manifest framework.Manifest, spec framework.Command
 			return nil, false
 		}
 	}
-	choices := r.commandTargets(o, manifest, spec)
+	choices, err := r.commandTargets(ctx, o, manifest, spec, args)
+	if err != nil {
+		return nil, false
+	}
 	return choices, len(choices) > 0
 }
 
 // chatCommandChoices includes the chat-only feature and visibility checks in
 // addition to the shared target scope used by the filtered tool view.
-func (r *Router) chatCommandChoices(manifest framework.Manifest, spec framework.CommandSpec, o origin) ([]targetChoice, bool) {
+func (r *Router) chatCommandChoices(ctx context.Context, manifest framework.Manifest, spec framework.CommandSpec, o origin, args framework.Arguments) ([]targetChoice, bool) {
 	if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
 		return nil, false
 	}
-	return r.chatChoices(manifest, spec, o)
+	return r.chatChoices(ctx, manifest, spec, o, args)
 }
 
 // normalizeChatText strips outer whitespace, records the visible rune count
@@ -170,7 +173,7 @@ func normalizeChatText(text string) (string, int, bool) {
 	return text, length, true
 }
 
-func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
+func (r *Router) chatMessage(ctx context.Context, evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
 	if !r.chatActorBase(evt.RoomID, evt.Sender, isDM) {
 		return ChatMessage{}, false
 	}
@@ -179,7 +182,7 @@ func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (
 	if !isDM {
 		if mentionsUser(evt.Content.Raw, r.bot.UserID()) {
 			text = r.withoutMention(evt)
-		} else if remaining, feature, matched := r.matchChatTrigger(expandedBody, evt.RoomID, evt.Sender); matched {
+		} else if remaining, feature, matched := r.matchChatTrigger(ctx, expandedBody, evt.RoomID, evt.Sender); matched {
 			text = remaining
 			featureScope = feature
 		} else {
@@ -194,7 +197,7 @@ func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (
 		Event: evt, RoomID: evt.RoomID, Actor: evt.Sender, Body: text, Length: length,
 		IsDM: isDM, Received: r.now(), Feature: featureScope,
 	}
-	if len(r.ChatView(msg).Commands) == 0 {
+	if len(r.ChatView(ctx, msg).Commands) == 0 {
 		return ChatMessage{}, false
 	}
 	return msg, true
@@ -246,10 +249,10 @@ func (r *Router) withoutMention(evt *event.Event) string {
 	return strings.TrimSpace(strings.TrimLeft(text, ":,;-"))
 }
 
-func (r *Router) matchChatTrigger(text string, roomID id.RoomID, actor id.UserID) (string, string, bool) {
+func (r *Router) matchChatTrigger(ctx context.Context, text string, roomID id.RoomID, actor id.UserID) (string, string, bool) {
 	for _, trigger := range r.registry.ChatTriggers() {
 		manifest, ok := r.registry.Manifest(trigger.Feature)
-		if !ok || !r.featureChatAvailable(manifest, roomID, actor, false) {
+		if !ok || !r.featureChatAvailable(ctx, manifest, roomID, actor, false) {
 			continue
 		}
 		if remaining, matched := trigger.Match(text); matched {
@@ -323,11 +326,11 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	if err != nil {
 		return r.send(ctx, msg.Event, "Invalid arguments: "+err.Error(), surfaceAssistant.origin())
 	}
-	choices, ok := r.chatCommandChoices(manifest, spec, o)
+	choices, ok := r.chatCommandChoices(ctx, manifest, spec, o, args)
 	if !ok {
 		return r.send(ctx, msg.Event, "That command is not available to you here.", surfaceAssistant.origin())
 	}
-	plan := r.planTargetWithHint(o, manifest, spec, surfaceAssistant, choices, call.TargetHint)
+	plan := r.planTargetWithHint(ctx, o, manifest, spec, surfaceAssistant, choices, args, call.TargetHint)
 	if plan.problem != "" {
 		return r.send(ctx, msg.Event, plan.problem, surfaceAssistant.origin())
 	}
@@ -375,10 +378,15 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 	if spec.Effect == framework.EffectReadOnly {
 		return r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
 	}
-	// Preview state changes immediately so denied or stale proposals never
-	// become confirmations. The confirmed execution repeats every check.
-	if _, problem := r.authorizationError(o, manifest, spec, target, surfaceAssistant); problem != "" {
+	// Preview state changes only after authorization and a read-only preflight
+	// succeed, so denied or stale proposals never become confirmations. The
+	// confirmed execution repeats every check.
+	role, problem := r.authorizationError(ctx, o, manifest, spec, target, args, surfaceAssistant)
+	if problem != "" {
 		return r.send(ctx, msg.Event, problem, surfaceAssistant.origin())
+	}
+	if err := r.runPreflight(ctx, o, manifest, spec, target, args, role); err != nil {
+		return r.send(ctx, msg.Event, "Error: "+err.Error(), surfaceAssistant.origin())
 	}
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	if !r.setPending(key, pendingFlow{

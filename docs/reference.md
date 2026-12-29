@@ -39,7 +39,7 @@ Direct chats are limited to configured operators and verified target owners. Oth
 !butler voice-rooms create-in <private|public> <subspace> [users...] [--room <id|alias>]
 !butler voice-rooms invite <users...> [--room <id|alias>]
 !butler voice-rooms move <subspace> [--room <id|alias>]
-!butler voice-rooms close [room] [--room <id|alias>]
+!butler voice-rooms close [--room <id|alias>]
 !butler voice-rooms mine [--room <id|alias>]
 ```
 
@@ -71,7 +71,7 @@ All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavail
 
 ## Assistant
 
-Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered, grammar-constrained action proposal, a short reply or a clarifying question. Explicit `!butler` commands work without the model. Requests are stateless (no conversation history): the model receives a terse system prompt, a compact catalog of only the actions executable by that actor in that conversation, and the current message. A user-stated partial room or Space name may be supplied as an untrusted target hint, but Butler resolves it only against already-authorized targets and fails closed when nothing matches. Chat input is limited to 255 visible characters and visible replies to 512. A clarifying question stores one bounded, actor-and-room-scoped note (including compact localpart usernames only) that is consumed by the next accepted reply and expires after five minutes. Failures produce one short, generic reply without technical details; suppressed requests produce none. Framework rate limits, cooldowns, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
+Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered, grammar-constrained action proposal, a short reply or a clarifying question. Explicit `!butler` commands work without the model. Requests are stateless (no conversation history): the model receives a terse system prompt, a compact catalog of only the actions executable by that actor in that conversation, and the current message. A user-stated partial room or Space name may be supplied as an untrusted target hint, but Butler resolves it only against already-authorized targets and fails closed when nothing matches. Commands may resolve only feature-owned targets (for example managed temporary voice rooms), and the homeserver admin room is never selectable. Destructive confirmations are shown only after read-only preflight validation and repeat all checks when confirmed. Chat input is limited to 255 visible characters and visible replies to 512. A clarifying question stores one bounded, actor-and-room-scoped note (including compact localpart usernames only) that is consumed by the next accepted reply and expires after five minutes. Failures produce one short, generic reply without technical details; suppressed requests produce none. Framework rate limits, cooldowns, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
 
 ## Configuration and deployment
 

@@ -77,6 +77,34 @@ type Target struct {
 	Nodes []spaces.Node
 }
 
+// TargetQuery carries the trusted invocation context a feature may use to
+// enumerate targets it owns. Arguments are already validated command values;
+// they never grant authority.
+type TargetQuery struct {
+	Actor      id.UserID
+	SourceRoom id.RoomID
+	InDM       bool
+	Arguments  Arguments
+}
+
+// TargetCandidate is one feature-owned resource that a command may act on.
+// The framework still verifies that Butler is joined to it, that it is not the
+// homeserver admin room, and that the actor has the required Matrix role.
+type TargetCandidate struct {
+	Kind spaces.Kind
+	ID   id.RoomID
+}
+
+// TargetResolver restricts a command to resources owned by its feature instead
+// of the generic current-room/conversation scope. It must only enumerate
+// candidates; authorization and scope are still settled by the framework.
+type TargetResolver func(context.Context, TargetQuery) ([]TargetCandidate, error)
+
+// CommandPreflight performs the read-only checks that must succeed before a
+// state-changing command is offered for confirmation. It is called again
+// before execution so a stale proposal can never bypass validation.
+type CommandPreflight func(context.Context, *CommandContext) error
+
 type Response struct {
 	Text string
 }
@@ -166,8 +194,16 @@ type CommandSpec struct {
 	// state changes. {target} is replaced with the selected Space/room name.
 	// The framework adds "This will " before the phrase and the yes/no
 	// instructions after it. When empty, a generic summary is used.
-	Confirm    string
-	Targets    []spaces.Kind // empty means both Space and room
+	Confirm string
+	Targets []spaces.Kind // empty means both Space and room
+	// ResolveTargets replaces the generic current-room/conversation target set
+	// with resources owned by the feature. It is used for commands whose
+	// object is a feature-managed room rather than an arbitrary Matrix room.
+	ResolveTargets TargetResolver
+	// Preflight validates that the selected target and arguments describe an
+	// executable action before a confirmation is shown. The same checks run
+	// again at execution time; handlers still enforce their own invariants.
+	Preflight  CommandPreflight
 	Parameters []Parameter
 	Effect     Effect
 	// Default marks the feature's fallback command used when the first argument
@@ -337,6 +373,9 @@ func validateCommandSpec(spec CommandSpec) error {
 	case EffectReadOnly, EffectChange, EffectDestructive:
 	default:
 		return fmt.Errorf("command %s has invalid effect %q", spec.Name, spec.Effect)
+	}
+	if spec.Effect == EffectDestructive && spec.Preflight == nil {
+		return fmt.Errorf("destructive command %s requires a preflight", spec.Name)
 	}
 	for _, kind := range spec.Targets {
 		if kind != spaces.KindSpace && kind != spaces.KindRoom {

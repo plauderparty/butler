@@ -47,10 +47,10 @@ func (r *Router) originForEvent(evt *event.Event, isDM bool) (origin, bool) {
 // locationTargets is the complete, actor-independent target scope of a
 // non-direct conversation. A Space is only its own scope. A room is its own
 // scope plus its direct verified, joined parent Spaces. Other Spaces, sibling
-// rooms and descendants are deliberately absent.
+// rooms, descendants and the homeserver admin room are deliberately absent.
 func (r *Router) locationTargets(roomID id.RoomID) []targetChoice {
-	info, ok := r.bot.RoomInfo(roomID)
-	if !ok || info.Membership != event.MembershipJoin || info.IsDM() {
+	info, ok := r.selectableRoom(roomID)
+	if !ok {
 		return nil
 	}
 	out := []targetChoice{targetChoiceFromInfo(info)}
@@ -58,8 +58,8 @@ func (r *Router) locationTargets(roomID id.RoomID) []targetChoice {
 		return out
 	}
 	for _, parentID := range r.spaces.VerifiedParents(roomID) {
-		parent, ok := r.bot.RoomInfo(parentID)
-		if !ok || !parent.IsSpace() || parent.Membership != event.MembershipJoin {
+		parent, ok := r.selectableRoom(parentID)
+		if !ok || !parent.IsSpace() {
 			continue
 		}
 		out = append(out, targetChoiceFromInfo(parent))
@@ -100,28 +100,83 @@ func containsTarget(items []targetChoice, kind spaces.Kind, roomID id.RoomID) bo
 	return false
 }
 
+// selectableRoom is the one room-level eligibility check: Butler must be
+// joined, it must not be a DM, and the homeserver admin room is never a
+// manageable target. Membership there can grant server-admin rights.
+func (r *Router) selectableRoom(roomID id.RoomID) (framework.RoomInfo, bool) {
+	info, ok := r.bot.RoomInfo(roomID)
+	if !ok || info.Membership != event.MembershipJoin || info.IsDM() || r.spaces.IsHomeserverAdminRoom(roomID) {
+		return framework.RoomInfo{}, false
+	}
+	return info, true
+}
+
+func (r *Router) targetSelectable(kind spaces.Kind, roomID id.RoomID) bool {
+	info, ok := r.selectableRoom(roomID)
+	return ok && spaces.KindFor(info) == kind
+}
+
+// eligibleTarget applies command target-kind and Matrix-role checks to an
+// already selected room. Every target source (generic scope or a feature
+// resolver) passes through this one function.
+func (r *Router) eligibleTarget(o origin, manifest framework.Manifest, spec framework.CommandSpec, info framework.RoomInfo) (targetChoice, bool) {
+	kind := spaces.KindFor(info)
+	if !r.targetAllowed(spec, kind) || !r.roleAllowed(o.Actor, kind, info.RoomID, manifest, spec) {
+		return targetChoice{}, false
+	}
+	return targetChoiceFromInfo(info), true
+}
+
 // commandTargets returns the targets an actor may use for one command from
-// this origin. It is both the catalog filter and the invocation candidate set;
-// the actual permission is checked again immediately before execution.
-func (r *Router) commandTargets(o origin, manifest framework.Manifest, spec framework.CommandSpec) []targetChoice {
+// this origin. A feature may supply a resolver that enumerates only resources
+// it owns; otherwise the generic conversation scope applies. Every candidate
+// still passes selectableRoom and eligibleTarget before it becomes selectable
+// or model-visible.
+func (r *Router) commandTargets(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments) ([]targetChoice, error) {
 	if !o.valid() {
-		return nil
+		return nil, nil
 	}
-	if !o.IsDM {
-		var out []targetChoice
-		for _, item := range r.locationTargets(o.RoomID) {
-			if !r.targetAllowed(spec, item.Kind) {
-				continue
-			}
-			if !r.roleAllowed(o.Actor, item.Kind, item.ID, manifest, spec) {
-				continue
-			}
-			out = append(out, item)
+	var candidates []framework.TargetCandidate
+	if spec.ResolveTargets != nil {
+		resolved, err := spec.ResolveTargets(ctx, framework.TargetQuery{
+			Actor: o.Actor, SourceRoom: o.RoomID, InDM: o.IsDM, Arguments: args,
+		})
+		if err != nil {
+			return nil, err
 		}
-		sortTargetChoices(out)
-		return out
+		candidates = resolved
+	} else if !o.IsDM {
+		for _, item := range r.locationTargets(o.RoomID) {
+			candidates = append(candidates, framework.TargetCandidate{Kind: item.Kind, ID: item.ID})
+		}
+	} else {
+		for _, roomID := range r.bot.RoomIDs() {
+			info, ok := r.selectableRoom(roomID)
+			if !ok {
+				continue
+			}
+			candidates = append(candidates, framework.TargetCandidate{Kind: spaces.KindFor(info), ID: info.RoomID})
+		}
 	}
-	return r.allAuthorizedTargets(o.Actor, manifest, spec)
+	seen := make(map[id.RoomID]bool, len(candidates))
+	out := make([]targetChoice, 0, len(candidates))
+	for _, candidate := range candidates {
+		if seen[candidate.ID] {
+			continue
+		}
+		info, ok := r.selectableRoom(candidate.ID)
+		if !ok || spaces.KindFor(info) != candidate.Kind {
+			continue
+		}
+		choice, ok := r.eligibleTarget(o, manifest, spec, info)
+		if !ok {
+			continue
+		}
+		seen[candidate.ID] = true
+		out = append(out, choice)
+	}
+	sortTargetChoices(out)
+	return out, nil
 }
 
 // currentKindAllowed reports whether a command can act on the current
@@ -131,49 +186,19 @@ func (r *Router) currentKindAllowed(o origin, spec framework.CommandSpec) bool {
 	if o.IsDM {
 		return false
 	}
-	info, ok := r.bot.RoomInfo(o.RoomID)
-	if !ok || info.Membership != event.MembershipJoin {
-		return false
-	}
-	return r.targetAllowed(spec, spaces.KindFor(info))
-}
-
-func (r *Router) allAuthorizedTargets(actor id.UserID, manifest framework.Manifest, spec framework.CommandSpec) []targetChoice {
-	seen := make(map[id.RoomID]bool)
-	var out []targetChoice
-	for _, roomID := range r.bot.RoomIDs() {
-		if seen[roomID] {
-			continue
-		}
-		seen[roomID] = true
-		info, ok := r.bot.RoomInfo(roomID)
-		if !ok || info.Membership != event.MembershipJoin || info.IsDM() {
-			continue
-		}
-		kind := spaces.KindFor(info)
-		if !r.targetAllowed(spec, kind) {
-			continue
-		}
-		if !r.roleAllowed(actor, kind, info.RoomID, manifest, spec) {
-			continue
-		}
-		out = append(out, targetChoiceFromInfo(info))
-	}
-	sortTargetChoices(out)
-	return out
+	info, ok := r.selectableRoom(o.RoomID)
+	return ok && r.targetAllowed(spec, spaces.KindFor(info))
 }
 
 func (r *Router) targetInSourceScope(o origin, target framework.Target) bool {
 	if !containsTarget(r.locationTargets(o.RoomID), target.Kind, target.ID) {
 		return false
 	}
-	info, ok := r.bot.RoomInfo(target.ID)
-	return ok && info.Membership == event.MembershipJoin && spaces.KindFor(info) == target.Kind
+	return r.targetSelectable(target.Kind, target.ID)
 }
 
 func (r *Router) targetAvailableInDM(kind spaces.Kind, roomID id.RoomID) bool {
-	info, ok := r.bot.RoomInfo(roomID)
-	return ok && info.Membership == event.MembershipJoin && !info.IsDM() && spaces.KindFor(info) == kind
+	return r.targetSelectable(kind, roomID)
 }
 
 func (r *Router) expand(ctx context.Context, target spaces.Target) framework.Target {
@@ -217,15 +242,17 @@ type targetPlan struct {
 // through to the default target: no match fails closed and multiple matches
 // become a bounded framework choice prompt over matching authorized targets.
 func (r *Router) planTargetWithHint(
+	ctx context.Context,
 	o origin,
 	manifest framework.Manifest,
 	spec framework.CommandSpec,
 	surface commandSurface,
 	choices []targetChoice,
+	args framework.Arguments,
 	hint string,
 ) targetPlan {
 	if strings.TrimSpace(hint) == "" {
-		return r.planTarget(o, manifest, spec, surface, choices)
+		return r.planTarget(ctx, o, manifest, spec, surface, args, choices)
 	}
 	if !o.valid() {
 		return targetPlan{problem: "That command is not available."}
@@ -256,12 +283,12 @@ func normalizeTargetFragment(value string) string {
 	return strings.ToLower(strings.Join(strings.Fields(value), " "))
 }
 
-func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, choices []targetChoice) targetPlan {
+func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, args framework.Arguments, choices []targetChoice) targetPlan {
 	if !o.valid() {
 		return targetPlan{problem: "That command is not available."}
 	}
 	if len(choices) == 0 {
-		return targetPlan{problem: r.missingTargetProblem(o, manifest, spec, surface)}
+		return targetPlan{problem: r.missingTargetProblem(ctx, o, manifest, spec, surface, args)}
 	}
 	if o.IsDM {
 		return targetPlan{choices: choices, needsChoice: true}
@@ -269,7 +296,7 @@ func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framewor
 	if selected, ok := currentChoice(o, choices); ok {
 		return targetPlan{target: targetForChoice(selected), hasTarget: true}
 	}
-	if r.currentKindAllowed(o, spec) {
+	if spec.ResolveTargets == nil && r.currentKindAllowed(o, spec) {
 		// The current room/Space type is the default. Never fall through to
 		// a broader parent merely because the actor lacks local authority.
 		// For an AI tool call, an authorized enclosing target may still be
@@ -278,7 +305,7 @@ func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framewor
 			return targetPlan{choices: choices, needsChoice: true}
 		}
 		info, _ := r.bot.RoomInfo(o.RoomID)
-		_, problem := r.authorizationError(o, manifest, spec, framework.Target{Kind: spaces.KindFor(info), ID: o.RoomID}, surface)
+		_, problem := r.authorizationError(ctx, o, manifest, spec, framework.Target{Kind: spaces.KindFor(info), ID: o.RoomID}, args, surface)
 		if problem == "" {
 			problem = "That command is not available here."
 		}
@@ -290,7 +317,10 @@ func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framewor
 	return targetPlan{choices: choices, needsChoice: true}
 }
 
-func (r *Router) missingTargetProblem(o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface) string {
+func (r *Router) missingTargetProblem(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, args framework.Arguments) string {
+	if spec.ResolveTargets != nil {
+		return fmt.Sprintf("%s has no eligible target available here.", manifest.Name)
+	}
 	if o.IsDM {
 		return fmt.Sprintf("Permission denied: no authorized target is available for %s.", manifest.Name)
 	}
@@ -298,7 +328,7 @@ func (r *Router) missingTargetProblem(o origin, manifest framework.Manifest, spe
 		if !r.targetAllowed(spec, loc.Kind) {
 			continue
 		}
-		_, problem := r.authorizationError(o, manifest, spec, framework.Target{Kind: loc.Kind, ID: loc.ID}, surface)
+		_, problem := r.authorizationError(ctx, o, manifest, spec, framework.Target{Kind: loc.Kind, ID: loc.ID}, args, surface)
 		if problem != "" {
 			return problem
 		}

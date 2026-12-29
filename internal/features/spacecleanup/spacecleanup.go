@@ -70,7 +70,14 @@ func (f *Feature) Register(host *framework.Host) error {
 		Confirm: "remove stale room references from {target}",
 		Targets: []framework.Kind{framework.KindSpace},
 		Effect:  framework.EffectDestructive,
-		Model:   &framework.ModelHint{Name: "cleanup_prune", Description: "Remove stale room references"},
+		Preflight: func(ctx context.Context, c *framework.CommandContext) error {
+			if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
+				return errors.New("usage: !butler space-cleanup prune confirm")
+			}
+			_, err := f.scan(ctx, c.Target.ID, c.Actor)
+			return err
+		},
+		Model: &framework.ModelHint{Name: "cleanup_prune", Description: "Remove stale room references"},
 		Parameters: []framework.Parameter{{
 			Name: "confirm", Summary: "Must be the literal confirmation token", Type: framework.ParameterEnum,
 			Required: true, Values: []string{"confirm"},

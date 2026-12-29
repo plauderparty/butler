@@ -109,12 +109,13 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdMove,
 		},
 		{
-			Name: "close", Summary: "Delete your temporary voice room now (Space owners may close a managed room by name or alias)",
+			Name: "close", Summary: "Delete a managed temporary voice room that you own or administer",
 			Confirm: "delete the temporary voice room {target}",
 			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectDestructive, Access: memberAccess,
-			Model:      &framework.ModelHint{Name: "voice_close", Description: "Delete your voice room", Priority: framework.ModelPriorityCommon},
-			Parameters: []framework.Parameter{{Name: "room", Summary: "Optional managed room name or alias; omit for your own room", Type: framework.ParameterWord}},
-			Handler:    f.cmdClose,
+			ResolveTargets: f.closeTargets,
+			Preflight:      f.preflightClose,
+			Model:          &framework.ModelHint{Name: "voice_close", Description: "Delete a managed voice room", Priority: framework.ModelPriorityCommon},
+			Handler:        f.cmdClose,
 		},
 		{
 			Name: "mine", Summary: "Show your voice room",
@@ -443,103 +444,6 @@ func (f *Feature) cmdMove(ctx context.Context, c *framework.CommandContext) (fra
 	}
 	f.Wake()
 	return framework.Response{Text: fmt.Sprintf("Moved temporary voice room %s to %s.", f.recordLabel(rec), destName)}, nil
-}
-
-func (f *Feature) cmdClose(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	if !f.allowReply(c.Actor) {
-		return framework.Response{}, nil
-	}
-	var rec RoomRecord
-	roomArg := strings.TrimSpace(c.Arguments.String("room"))
-	if roomArg != "" {
-		found, err := f.findRecordByRoomRef(ctx, roomArg)
-		if err != nil {
-			return framework.Response{}, err
-		}
-		rec = found
-	} else {
-		recs, err := f.listRecords(ctx)
-		if err != nil {
-			return framework.Response{}, err
-		}
-		if found, ok := recordByRoom(recs, c.SourceRoom); ok {
-			rec = found
-		} else if found, ok, err := f.getRecord(ctx, c.Actor); err != nil {
-			return framework.Response{}, err
-		} else if ok {
-			rec = found
-		} else {
-			return framework.Response{}, errors.New("you do not own an active temporary voice room")
-		}
-	}
-	isOwner := rec.Owner == string(c.Actor)
-	isSpaceOwner := f.host.Authorize(c.Actor, framework.KindSpace, id.RoomID(rec.SpaceID), framework.Owner)
-	if !isOwner && !isSpaceOwner {
-		return framework.Response{}, errors.New("only the room owner or a Space owner can close this temporary voice room")
-	}
-	if !isOwner && roomArg == "" {
-		return framework.Response{}, errors.New("Space owners must specify the managed room name or alias to close somebody else's room")
-	}
-	if err := f.requireCloseContext(ctx, c.SourceRoom, rec); err != nil {
-		return framework.Response{}, err
-	}
-	if rec.Closing {
-		return framework.Response{Text: fmt.Sprintf("Temporary voice room %s is already closing; Butler will finish cleanup shortly.", f.recordLabel(rec))}, nil
-	}
-	if err := f.requestClose(ctx, rec, "closed by "+string(c.Actor)); err != nil {
-		return framework.Response{}, err
-	}
-	text := fmt.Sprintf("Temporary voice room %s was deleted.", f.recordLabel(rec))
-	if current, ok, err := f.getRecord(ctx, id.UserID(rec.Owner)); err == nil && ok && current.Closing {
-		text = fmt.Sprintf("Closing temporary voice room %s; Butler will finish removing access and the Space link shortly.", f.recordLabel(rec))
-	}
-	f.Wake()
-	return framework.Response{Text: text}, nil
-}
-
-func (f *Feature) requireCloseContext(ctx context.Context, source id.RoomID, rec RoomRecord) error {
-	if source == id.RoomID(rec.RoomID) {
-		return nil
-	}
-	setting, _, err := f.loadSpaceConfig(ctx, id.RoomID(rec.SpaceID))
-	if err != nil {
-		return err
-	}
-	if _, mapped := setting.Config.channelForRoom(string(source)); mapped {
-		return nil
-	}
-	return errors.New("closing a temporary voice room is only allowed from its request channel or the room itself")
-}
-
-func (f *Feature) findRecordByRoomRef(ctx context.Context, raw string) (RoomRecord, error) {
-	recs, err := f.listRecords(ctx)
-	if err != nil {
-		return RoomRecord{}, err
-	}
-	roomID, ok, err := f.parseRoomRef(ctx, raw)
-	if err != nil {
-		return RoomRecord{}, err
-	}
-	if ok {
-		if rec, found := recordByRoom(recs, roomID); found {
-			return rec, nil
-		}
-		return RoomRecord{}, fmt.Errorf("%s is not an active managed temporary voice room", f.roomLabel(roomID))
-	}
-	var matches []RoomRecord
-	for _, rec := range recs {
-		info, exists := f.host.Rooms().Info(id.RoomID(rec.RoomID))
-		if exists && roomMatchesRef(info, raw) {
-			matches = append(matches, rec)
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	if len(matches) > 1 {
-		return RoomRecord{}, fmt.Errorf("ambiguous room name %q; please use its alias", strings.TrimSpace(raw))
-	}
-	return RoomRecord{}, fmt.Errorf("no managed temporary voice room named %q", strings.TrimSpace(raw))
 }
 
 func (f *Feature) cmdMine(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {

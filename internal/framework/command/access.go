@@ -97,7 +97,7 @@ func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, co
 // kind, location scope, channel policy and Matrix role. Typed commands, AI
 // tool calls and confirmations all use it, with chat=false only for the
 // operator command surface.
-func (r *Router) authorizationError(o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, surface commandSurface) (access.Role, string) {
+func (r *Router) authorizationError(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, surface commandSurface) (access.Role, string) {
 	if surface.chat() {
 		if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
 			return access.Member, "That command is not available to chat."
@@ -110,7 +110,20 @@ func (r *Router) authorizationError(o origin, manifest framework.Manifest, spec 
 		}
 		return access.Member, fmt.Sprintf("This command requires %s target.", need)
 	}
-	if o.IsDM {
+	if r.spaces.IsHomeserverAdminRoom(target.ID) {
+		return access.Member, "Target error: the homeserver admin room cannot be managed."
+	}
+	if spec.ResolveTargets != nil {
+		choices, err := r.commandTargets(ctx, o, manifest, spec, args)
+		if err != nil || !containsTarget(choices, target.Kind, target.ID) {
+			return access.Member, fmt.Sprintf("Target error: %s is not an eligible target for this command.", r.targetLabel(target.Kind, target.ID))
+		}
+		if !o.IsDM {
+			if ok, reason := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
+				return access.Member, "Permission denied: " + reason + "."
+			}
+		}
+	} else if o.IsDM {
 		if !r.targetAvailableInDM(target.Kind, target.ID) {
 			return access.Member, fmt.Sprintf("Target error: %s is not an available target.", r.targetLabel(target.Kind, target.ID))
 		}

@@ -88,7 +88,7 @@ func (r *Router) resolveTargetReply(ctx context.Context, o origin, text string, 
 	if len(matches) > 1 {
 		return framework.Target{}, errAmbiguousTargetName
 	}
-	target, err := r.resolveScopedTarget(ctx, o, nil, text)
+	target, err := r.resolveRawTarget(ctx, o, nil, text)
 	if err != nil {
 		return framework.Target{}, errUnknownTarget
 	}
@@ -109,9 +109,10 @@ func targetFollowUpError(err error) string {
 	return "I'm afraid I couldn't find that Space or room. Please reply with a listed number or name, or say cancel."
 }
 
-// resolveScopedTarget is the one raw-reference resolver for typed flags and
-// follow-up replies. Kind and location scope are checked before any handler.
-func (r *Router) resolveScopedTarget(ctx context.Context, o origin, expected *spaces.Kind, raw string) (framework.Target, error) {
+// resolveRawTarget resolves a raw room reference for typed flags and
+// follow-up replies. It checks existence, join state and kind; command scope,
+// admin-room exclusion and authorization are settled by execute.
+func (r *Router) resolveRawTarget(ctx context.Context, o origin, expected *spaces.Kind, raw string) (framework.Target, error) {
 	roomID, err := r.bot.ResolveRoom(ctx, raw)
 	if err != nil {
 		return framework.Target{}, err
@@ -131,15 +132,7 @@ func (r *Router) resolveScopedTarget(ctx context.Context, o origin, expected *sp
 		}
 		return framework.Target{}, fmt.Errorf("%s is a Space, not a room", label)
 	}
-	target := framework.Target{Kind: actual, ID: roomID}
-	if o.IsDM {
-		if !r.targetAvailableInDM(actual, roomID) {
-			return framework.Target{}, fmt.Errorf("%s isn't available here", label)
-		}
-	} else if !r.targetInSourceScope(o, target) {
-		return framework.Target{}, fmt.Errorf("%s is outside this conversation; use a direct chat to manage another Space", label)
-	}
-	return target, nil
+	return framework.Target{Kind: actual, ID: roomID}, nil
 }
 
 func targetPrompt(manifest framework.Manifest, candidates []targetChoice) string {

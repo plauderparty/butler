@@ -270,6 +270,13 @@ func (f *Feature) channelClaimedElsewhere(channelID, exceptSpace string) (string
 }
 
 func (f *Feature) findRequestConfig(roomID id.RoomID) (spaceSetting, RequestChannelConfig, bool, error) {
+	return f.findMappedRequestConfig(roomID, true)
+}
+
+// findMappedRequestConfig locates the Space that maps roomID as a request
+// channel. Creation only uses enabled configurations; closing also accepts a
+// disabled Space so existing rooms remain removable.
+func (f *Feature) findMappedRequestConfig(roomID id.RoomID, enabledOnly bool) (spaceSetting, RequestChannelConfig, bool, error) {
 	settings, err := f.allSpaceSettings()
 	if err != nil {
 		return spaceSetting{}, RequestChannelConfig{}, false, err
@@ -278,7 +285,7 @@ func (f *Feature) findRequestConfig(roomID id.RoomID) (spaceSetting, RequestChan
 	var foundChannel RequestChannelConfig
 	matches := 0
 	for _, setting := range settings {
-		if !setting.Enabled {
+		if enabledOnly && !setting.Enabled {
 			continue
 		}
 		ch, ok := setting.Config.channelForRoom(string(roomID))

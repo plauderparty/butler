@@ -28,10 +28,14 @@ import (
 )
 
 type probeFeature struct {
-	calls        []*feature.CommandContext
-	defaultCalls []*feature.CommandContext
-	spaceCalls   []*feature.CommandContext
-	spaceChanges []*feature.CommandContext
+	calls           []*feature.CommandContext
+	defaultCalls    []*feature.CommandContext
+	spaceCalls      []*feature.CommandContext
+	spaceChanges    []*feature.CommandContext
+	managedTargets  []feature.TargetCandidate
+	managedCalls    []*feature.CommandContext
+	preflightCalls  int
+	preflightReject error
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
@@ -109,6 +113,25 @@ func (p *probeFeature) Register(h *feature.Host) error {
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.spaceChanges = append(p.spaceChanges, c)
 			return feature.Response{Text: "space change ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "managedchange", Summary: "change one managed room", Confirm: "change managed room {target}",
+		Effect:  feature.EffectChange,
+		Model:   &feature.ModelHint{Name: "probe_managedchange", Description: "change managed room"},
+		Targets: []feature.Kind{feature.KindRoom},
+		ResolveTargets: func(_ context.Context, _ feature.TargetQuery) ([]feature.TargetCandidate, error) {
+			return append([]feature.TargetCandidate(nil), p.managedTargets...), nil
+		},
+		Preflight: func(_ context.Context, _ *feature.CommandContext) error {
+			p.preflightCalls++
+			return p.preflightReject
+		},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.managedCalls = append(p.managedCalls, c)
+			return feature.Response{Text: "managed ok"}, nil
 		},
 	}); err != nil {
 		return err
@@ -676,7 +699,7 @@ func TestChatDirectAdmissionUsesOwnerOrOperator(t *testing.T) {
 	opDM := id.RoomID("!dm-op:test")
 	testsupport.Room(t, h.fx.Bot, opDM, "DM", "room", event.JoinRuleInvite, operator, map[id.UserID]int{operator: 100})
 	h.fx.Bot.UpdateRoomMeta(opDM, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
-	if !h.cmd.ChatActorAllowed(opDM, operator, true) {
+	if !h.cmd.ChatActorAllowed(context.Background(), opDM, operator, true) {
 		t.Fatal("global operator was not admitted to direct chat")
 	}
 	// With no concrete authorized target the operator gets no misleading
@@ -904,7 +927,7 @@ func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
 	if len(h.chat.offers) != 1 {
 		t.Fatalf("chat policy allow did not offer message: %d", len(h.chat.offers))
 	}
-	view := h.cmd.ChatView(h.chat.offers[0])
+	view := h.cmd.ChatView(context.Background(), h.chat.offers[0])
 	if len(view.Commands) != 1 || view.Commands[0].Command != "show" {
 		t.Fatalf("filtered chat view leaked commands: %+v", view.Commands)
 	}
@@ -952,7 +975,7 @@ func TestChatViewOnlyListsCommandsTheActorCanRunInThisRoomType(t *testing.T) {
 	h.enableChat()
 	root, channel, owner, member := setupSpace(t, h)
 
-	spaceView := h.cmd.ChatView(commands.ChatMessage{RoomID: root, Actor: owner, IsDM: false})
+	spaceView := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: root, Actor: owner, IsDM: false})
 	if _, ok := chatViewCommand(spaceView, "probe", "spaceshow"); !ok {
 		t.Fatalf("Space owner lacks Space tool in Space chat: %+v", spaceView.Commands)
 	}
@@ -960,16 +983,16 @@ func TestChatViewOnlyListsCommandsTheActorCanRunInThisRoomType(t *testing.T) {
 		t.Fatalf("room-only tool leaked into Space chat: %+v", spaceView.Commands)
 	}
 	// A regular member who cannot run any probe command gets an empty tool view.
-	if view := h.cmd.ChatView(commands.ChatMessage{RoomID: root, Actor: member, IsDM: false}); len(view.Commands) != 0 {
+	if view := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: root, Actor: member, IsDM: false}); len(view.Commands) != 0 {
 		t.Fatalf("unauthorized actor received tools: %+v", view.Commands)
 	}
-	if view := h.cmd.ChatView(commands.ChatMessage{RoomID: channel, Actor: member, IsDM: false}); len(view.Commands) != 0 {
+	if view := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: channel, Actor: member, IsDM: false}); len(view.Commands) != 0 {
 		t.Fatalf("regular member received owner tools: %+v", view.Commands)
 	}
 
 	// In a room, both room-target and authorized enclosing-Space commands are
 	// runnable and therefore listed; unrelated Space tools remain absent.
-	roomView := h.cmd.ChatView(commands.ChatMessage{RoomID: channel, Actor: owner, IsDM: false})
+	roomView := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: channel, Actor: owner, IsDM: false})
 	if _, ok := chatViewCommand(roomView, "probe", "roomshow"); !ok {
 		t.Fatalf("room tool missing in room chat: %+v", roomView.Commands)
 	}
@@ -979,7 +1002,7 @@ func TestChatViewOnlyListsCommandsTheActorCanRunInThisRoomType(t *testing.T) {
 	// Direct chat lists targets across authorized room types.
 	dm := id.RoomID("!dm-runnable:test")
 	addDM(t, h, dm, owner)
-	dmView := h.cmd.ChatView(commands.ChatMessage{RoomID: dm, Actor: owner, IsDM: true})
+	dmView := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: dm, Actor: owner, IsDM: true})
 	if _, ok := chatViewCommand(dmView, "probe", "roomshow"); !ok {
 		t.Fatalf("room tool missing in owner DM: %+v", dmView.Commands)
 	}

@@ -125,7 +125,7 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		}
 		return
 	}
-	msg, ok := r.chatMessage(evt, body, isDM)
+	msg, ok := r.chatMessage(ctx, evt, body, isDM)
 	if !ok {
 		return
 	}
@@ -234,7 +234,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		return
 	}
 	if explicit != nil {
-		target, err := r.resolveScopedTarget(ctx, o, &explicit.kind, explicit.raw)
+		target, err := r.resolveRawTarget(ctx, o, &explicit.kind, explicit.raw)
 		if err != nil {
 			r.reply(ctx, evt, "Target error: "+err.Error())
 			return
@@ -242,7 +242,12 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.execute(ctx, evt, o, manifest, spec, target, arguments, surfaceCommand)
 		return
 	}
-	plan := r.planTarget(o, manifest, spec, surfaceCommand, r.commandTargets(o, manifest, spec))
+	choices, err := r.commandTargets(ctx, o, manifest, spec, arguments)
+	if err != nil {
+		r.reply(ctx, evt, "Error: "+err.Error())
+		return
+	}
+	plan := r.planTarget(ctx, o, manifest, spec, surfaceCommand, arguments, choices)
 	if plan.problem != "" {
 		r.reply(ctx, evt, plan.problem)
 		return
@@ -252,7 +257,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		return
 	}
 	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
-	choices := capChoices(plan.choices)
+	choices = capChoices(plan.choices)
 	if r.setPending(key, pendingFlow{
 		kind: pendingTarget, surface: surfaceCommand,
 		feature: manifest.Key, command: spec.Name, arguments: arguments,
@@ -295,7 +300,7 @@ func (r *Router) resolvePendingReply(ctx context.Context, evt *event.Event, isDM
 // only after resolving a target, and it revalidates scope, policy, role and
 // chat visibility before the per-actor command gate and feature callback.
 func (r *Router) execute(ctx context.Context, evt *event.Event, o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, surface commandSurface) (string, bool) {
-	role, problem := r.authorizationError(o, manifest, spec, target, surface)
+	role, problem := r.authorizationError(ctx, o, manifest, spec, target, args, surface)
 	if problem != "" {
 		return r.send(ctx, evt, problem, surface.origin())
 	}
@@ -303,13 +308,12 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, o origin, manife
 		return r.send(ctx, evt, "Please wait a second before running another command.", surface.origin())
 	}
 	defer r.commandGate.Finish(string(o.Actor))
-	target = r.expand(ctx, spaces.Target{Kind: target.Kind, ID: target.ID})
-	cctx := &framework.CommandContext{
-		Feature: manifest.Key, Actor: o.Actor, Role: role,
-		SourceRoom: o.RoomID, InDM: o.IsDM, Target: target, Arguments: args,
-	}
+	cctx := r.commandContext(ctx, o, manifest, spec, target, args, role)
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
+	if err := invokePreflight(runCtx, spec, cctx); err != nil {
+		return r.send(ctx, evt, "Error: "+err.Error(), surface.origin())
+	}
 	resp, err := spec.Handler(runCtx, cctx)
 	if err != nil {
 		return r.send(ctx, evt, "Error: "+err.Error(), surface.origin())

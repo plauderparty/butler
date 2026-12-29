@@ -135,6 +135,13 @@ func adminCtx(actor id.UserID, spaceID id.RoomID, args map[string]string) *frame
 	}
 }
 
+func closeCtx(actor id.UserID, source, target id.RoomID) *framework.CommandContext {
+	return &framework.CommandContext{
+		Feature: Key, Actor: actor, Role: framework.Member, SourceRoom: source,
+		Target: framework.Target{Kind: framework.KindRoom, ID: target}, Arguments: framework.Arguments{},
+	}
+}
+
 func userCtx(actor id.UserID, roomID id.RoomID, args map[string]string) *framework.CommandContext {
 	if args == nil {
 		args = map[string]string{}
@@ -486,10 +493,10 @@ func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	roomID := fx.hs.CreatedRooms()[0]
-	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.bob, fx.global, map[string]string{"room": string(roomID)})); err == nil {
+	if _, err := fx.f.cmdClose(context.Background(), closeCtx(fx.bob, fx.global, roomID)); err == nil {
 		t.Fatal("non-owner closed another user's room")
 	}
-	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.alice, fx.global, nil)); err != nil {
+	if _, err := fx.f.cmdClose(context.Background(), closeCtx(fx.alice, fx.global, roomID)); err != nil {
 		t.Fatalf("creator close: %v", err)
 	}
 	if _, ok, _ := fx.f.getRecord(context.Background(), fx.alice); ok {
@@ -506,7 +513,7 @@ func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 		t.Fatalf("bob create: %v", err)
 	}
 	bobRoom := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
-	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.owner, fx.global, map[string]string{"room": string(bobRoom)})); err != nil {
+	if _, err := fx.f.cmdClose(context.Background(), closeCtx(fx.owner, fx.global, bobRoom)); err != nil {
 		t.Fatalf("Space owner close: %v", err)
 	}
 	if _, ok, _ := fx.f.getRecord(context.Background(), fx.bob); ok {
@@ -686,4 +693,84 @@ func TestMarkerRoundTrip(t *testing.T) {
 	if _, ok := parseMarker("!room:test", map[string]any{"version": 2}); ok {
 		t.Fatal("unsupported marker version accepted")
 	}
+}
+
+func TestCloseTargetsOnlyIncludeManagedVoiceRooms(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	ctx := context.Background()
+	if _, err := fx.f.cmdCreateIn(ctx, userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("alice create: %v", err)
+	}
+	aliceRoom := fx.hs.CreatedRooms()[0]
+	if _, err := fx.f.cmdCreateIn(ctx, userCtx(fx.bob, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("bob create: %v", err)
+	}
+	bobRoom := fx.hs.CreatedRooms()[1]
+
+	targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("alice candidates: %v", err)
+	}
+	if len(targets) != 1 || targets[0].ID != aliceRoom {
+		t.Fatalf("alice candidates = %+v, want only %s", targets, aliceRoom)
+	}
+	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("owner candidates: %v", err)
+	}
+	if len(targets) != 2 {
+		t.Fatalf("owner candidates = %+v, want both managed rooms", targets)
+	}
+	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: aliceRoom})
+	if err != nil || len(targets) != 1 || targets[0].ID != aliceRoom {
+		t.Fatalf("managed-room candidates = %+v err=%v", targets, err)
+	}
+	if _, err := fx.f.cmdDisable(ctx, adminCtx(fx.owner, fx.root, nil)); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global}); err != nil || len(targets) != 1 || targets[0].ID != aliceRoom {
+		t.Fatalf("disabled request-channel candidates = %+v err=%v, want existing room", targets, err)
+	}
+	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global, InDM: true}); err != nil || len(targets) != 0 {
+		t.Fatalf("DM close candidates = %+v err=%v, want none", targets, err)
+	}
+	if targets, err := fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.sub1}); err != nil || len(targets) != 0 {
+		t.Fatalf("unrelated-room close candidates = %+v err=%v, want none", targets, err)
+	}
+
+	// The homeserver admin room and an ordinary unmanaged room are rejected
+	// even if corrupt or stale input tried to point the command at them.
+	admin := id.RoomID("!admin:test")
+	ordinary := id.RoomID("!ordinary:test")
+	users := map[id.UserID]int{fx.owner: 100, fx.fx.Bot.UserID(): 100}
+	testsupport.Room(t, fx.fx.Bot, admin, "plauder.party Admin Room", "room", event.JoinRuleInvite, fx.owner, users)
+	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Room(t, fx.fx.Bot, ordinary, "Ordinary Room", "room", event.JoinRuleInvite, fx.owner, users)
+	for _, roomID := range []id.RoomID{admin, ordinary} {
+		if _, err := fx.f.resolveCloseRecord(ctx, closeCtx(fx.owner, fx.global, roomID)); err == nil {
+			t.Fatalf("unmanaged room %s passed close preflight", roomID)
+		}
+	}
+	// A corrupted record that names the admin room is never offered as a
+	// candidate, even to a Space owner.
+	if err := fx.f.putRecord(ctx, RoomRecord{
+		RoomID: string(admin), Owner: string(fx.carol), SpaceID: string(fx.root),
+	}); err != nil {
+		t.Fatalf("seed corrupt record: %v", err)
+	}
+	targets, err = fx.f.closeTargets(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("candidates with corrupt admin record: %v", err)
+	}
+	for _, candidate := range targets {
+		if candidate.ID == admin {
+			t.Fatal("admin room was offered as a close candidate")
+		}
+	}
+	_ = bobRoom
 }

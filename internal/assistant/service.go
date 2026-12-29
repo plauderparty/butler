@@ -127,7 +127,7 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 	if msg.Clarification == nil && s.router.HandleChatFollowUp(ctx, msg) {
 		return
 	}
-	if !s.router.ChatActorAllowed(msg.RoomID, msg.Actor, msg.IsDM) {
+	if !s.router.ChatActorAllowed(ctx, msg.RoomID, msg.Actor, msg.IsDM) {
 		return
 	}
 	if !s.client.Ready(ctx) {
@@ -135,7 +135,7 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		s.fail(ctx, msg)
 		return
 	}
-	view := s.router.ChatView(msg)
+	view := s.router.ChatView(ctx, msg)
 	if len(view.Commands) == 0 {
 		return
 	}

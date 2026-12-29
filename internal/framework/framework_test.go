@@ -95,3 +95,17 @@ func TestModelCatalogRequiresHintsAndUniqueNames(t *testing.T) {
 		t.Fatal("duplicate model tool name accepted")
 	}
 }
+
+func TestDestructiveCommandRequiresPreflight(t *testing.T) {
+	spec := CommandSpec{
+		Name: "wipe", Summary: "wipe", Effect: EffectDestructive,
+		Handler: func(context.Context, *CommandContext) (Response, error) { return Response{}, nil },
+	}
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("destructive command without preflight was accepted")
+	}
+	spec.Preflight = func(context.Context, *CommandContext) error { return nil }
+	if err := validateCommandSpec(spec); err != nil {
+		t.Fatalf("destructive command with preflight rejected: %v", err)
+	}
+}
