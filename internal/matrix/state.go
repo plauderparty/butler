@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -81,9 +82,7 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 			}
 			dirty = true
 		case event.StateJoinRules:
-			content := evt.Content.AsJoinRules()
-			info.JoinRule = content.JoinRule
-			info.JoinRuleAllows = joinRuleAllows(content)
+			info.JoinRules = joinRulesFromContent(evt.Content.AsJoinRules())
 			dirty = true
 		case event.StatePowerLevels:
 			info.PowerLevels = evt.Content.AsPowerLevels()
@@ -190,12 +189,16 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 	}
 }
 
-func joinRuleAllows(content *event.JoinRulesEventContent) []id.RoomID {
-	if content == nil || len(content.Allow) == 0 {
-		return nil
+func joinRulesFromContent(content *event.JoinRulesEventContent) JoinRules {
+	if content == nil {
+		return JoinRules{}
+	}
+	rules := JoinRules{Rule: content.JoinRule}
+	if len(content.Allow) == 0 {
+		return rules
 	}
 	seen := make(map[id.RoomID]struct{}, len(content.Allow))
-	out := make([]id.RoomID, 0, len(content.Allow))
+	rules.Allows = make([]id.RoomID, 0, len(content.Allow))
 	for _, allow := range content.Allow {
 		if allow.Type != event.JoinRuleAllowRoomMembership || allow.RoomID == "" {
 			continue
@@ -204,12 +207,12 @@ func joinRuleAllows(content *event.JoinRulesEventContent) []id.RoomID {
 			continue
 		}
 		seen[allow.RoomID] = struct{}{}
-		out = append(out, allow.RoomID)
+		rules.Allows = append(rules.Allows, allow.RoomID)
 	}
-	if len(out) == 0 {
-		return nil
+	if len(rules.Allows) == 0 {
+		rules.Allows = nil
 	}
-	return out
+	return rules
 }
 
 func parseCallMember(raw map[string]any) (CallMember, bool) {
@@ -272,7 +275,7 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 	}
 	out := *info
 	out.AdditionalCreators = append([]id.UserID(nil), info.AdditionalCreators...)
-	out.JoinRuleAllows = append([]id.RoomID(nil), info.JoinRuleAllows...)
+	out.JoinRules = info.JoinRules.Clone()
 	out.SpaceChildren = make(map[id.RoomID]SpaceChild, len(info.SpaceChildren))
 	for k, v := range info.SpaceChildren {
 		v.Via = append([]string(nil), v.Via...)
@@ -413,16 +416,11 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	rec.Set(pb.FieldRoomType, info.Kind())
 	rec.Set(pb.FieldIsDirect, info.IsDirect)
 	rec.Set(pb.FieldEncrypted, info.Encrypted)
-	rec.Set(pb.FieldJoinRule, string(info.JoinRule))
 	rec.Set(pb.FieldMembership, string(info.Membership))
 	rec.Set(pb.FieldBotPowerLevel, info.ActorPowerLevel(b.UserID()))
 	rec.Set(pb.FieldCreator, string(info.Creator))
-	joinRuleAllows := info.JoinRuleAllows
-	if joinRuleAllows == nil {
-		joinRuleAllows = []id.RoomID{}
-	}
 	setJSONFields(b, rec, map[string]any{
-		pb.FieldJoinRuleAllows:     joinRuleAllows,
+		pb.FieldJoinRules:          info.JoinRules.Clone(),
 		pb.FieldPowerLevels:        info.PowerLevels,
 		pb.FieldAdditionalCreators: info.AdditionalCreators,
 		pb.FieldSpaceChildren:      info.SpaceChildren,
@@ -525,7 +523,6 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			Type:          rec.GetString(pb.FieldRoomType),
 			IsDirect:      rec.GetBool(pb.FieldIsDirect),
 			Encrypted:     rec.GetBool(pb.FieldEncrypted),
-			JoinRule:      event.JoinRule(rec.GetString(pb.FieldJoinRule)),
 			Membership:    event.Membership(rec.GetString(pb.FieldMembership)),
 			Creator:       id.UserID(rec.GetString(pb.FieldCreator)),
 			MemberCount:   rec.GetInt(pb.FieldMemberCount),
@@ -539,7 +536,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
 			CallMembers:   make(map[id.UserID]CallMember),
 		}
-		recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &info.JoinRuleAllows)
+		recordutil.DecodeJSON(rec, pb.FieldJoinRules, &info.JoinRules)
 		recordutil.DecodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)
 		recordutil.DecodeJSON(rec, pb.FieldAdditionalCreators, &info.AdditionalCreators)
 		recordutil.DecodeJSON(rec, pb.FieldSpaceChildren, &info.SpaceChildren)
@@ -592,8 +589,10 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 		b.log.Warn().Err(err).Msg("failed to reconcile joined rooms")
 		return
 	}
-	joined := make(map[id.RoomID]struct{}, len(resp.JoinedRooms))
-	for _, roomID := range resp.JoinedRooms {
+	joinedIDs := append([]id.RoomID(nil), resp.JoinedRooms...)
+	sort.Slice(joinedIDs, func(i, j int) bool { return joinedIDs[i] < joinedIDs[j] })
+	joined := make(map[id.RoomID]struct{}, len(joinedIDs))
+	for _, roomID := range joinedIDs {
 		joined[roomID] = struct{}{}
 		snap := b.mutateRoom(roomID, func(info *RoomInfo) {
 			if info.Membership != event.MembershipJoin {
@@ -624,6 +623,18 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 			i.BlockedReason = BlockedReasonNotJoinedStartup
 		})
 		b.persistRoom(snap)
+		b.markRoomMetadataFresh(info.RoomID)
+	}
+	// The homeserver's joined room list is authoritative. Rehydrate metadata
+	// for every joined room so a fresh or reset database recovers Spaces,
+	// subspaces, channels, join rules and hierarchy links automatically.
+	for _, roomID := range joinedIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := b.RefreshRoomMetadata(ctx, roomID); err != nil {
+			b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to recover room metadata from homeserver")
+		}
 	}
 }
 

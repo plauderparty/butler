@@ -396,7 +396,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 		w.logSkip(child, key, "room was upgraded")
 		return false
 	}
-	if spaces.JoinableRule(info.JoinRule) {
+	if spaces.JoinableRule(info.JoinRules.Rule) {
 		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
 		w.queueJoin(child)
 		return false
@@ -502,7 +502,7 @@ func (w *spaceWalker) logSkip(child spaces.Child, key retryKey, reason string) {
 		Bool("reciprocal", child.Reciprocal).
 		Strs("via", child.Via).
 		Str("membership", string(info.Membership)).
-		Str("join_rule", string(info.JoinRule)).
+		Str("join_rule", string(info.JoinRules.Rule)).
 		Bool("is_space", info.IsSpace()).
 		Bool("owner_kicked", info.OwnerKicked).
 		Str("upgraded_to", string(info.UpgradedTo)).

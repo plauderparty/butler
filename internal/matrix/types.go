@@ -51,19 +51,30 @@ const (
 	unsupportedEncryptionPrefix   = "unsupported encryption algorithm"
 )
 
+// JoinRules is the persisted and in-memory source of truth for a room's
+// m.room.join_rules state, including restricted membership allow references.
+type JoinRules struct {
+	Rule   event.JoinRule `json:"rule,omitempty"`
+	Allows []id.RoomID    `json:"allows,omitempty"`
+}
+
+func (r JoinRules) Clone() JoinRules {
+	r.Allows = append([]id.RoomID(nil), r.Allows...)
+	return r
+}
+
 // RoomInfo is the in-memory mirror of room state.
 type RoomInfo struct {
-	RoomID         id.RoomID
-	Alias          id.RoomAlias
-	Name           string
-	Topic          string
-	Type           string // room | space | dm | call
-	IsDirect       bool
-	Encrypted      bool
-	JoinRule       event.JoinRule
-	JoinRuleAllows []id.RoomID
-	Membership     event.Membership
-	PowerLevels    *event.PowerLevelsEventContent
+	RoomID      id.RoomID
+	Alias       id.RoomAlias
+	Name        string
+	Topic       string
+	Type        string // room | space | dm | call
+	IsDirect    bool
+	Encrypted   bool
+	JoinRules   JoinRules
+	Membership  event.Membership
+	PowerLevels *event.PowerLevelsEventContent
 
 	Creator            id.UserID
 	AdditionalCreators []id.UserID

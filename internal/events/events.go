@@ -18,18 +18,19 @@ import (
 type Kind string
 
 const (
-	KindMessage     Kind = "message"
-	KindState       Kind = "room.state"
-	KindMember      Kind = "room.member"
-	KindInvite      Kind = "room.invite"
-	KindSpaceChild  Kind = "space.child"
-	KindRoomUpgrade Kind = "room.upgrade"
+	KindMessage      Kind = "message"
+	KindState        Kind = "room.state"
+	KindMember       Kind = "room.member"
+	KindInvite       Kind = "room.invite"
+	KindSpaceChild   Kind = "space.child"
+	KindRoomUpgrade  Kind = "room.upgrade"
+	KindRoomMetadata Kind = "room.metadata"
 )
 
 // RoomChangeKinds returns the event kinds that can change room, member or
 // Space structure and therefore require feature/directory reconciliation.
 func RoomChangeKinds() []Kind {
-	return []Kind{KindState, KindMember, KindSpaceChild, KindRoomUpgrade}
+	return []Kind{KindState, KindMember, KindSpaceChild, KindRoomUpgrade, KindRoomMetadata}
 }
 
 type Event struct {

@@ -61,6 +61,7 @@ type Bot struct {
 	memberMirrorMu sync.Mutex
 	roomsMu        sync.RWMutex
 	rooms          map[id.RoomID]*RoomInfo
+	staleRooms     map[id.RoomID]struct{}
 	members        map[id.RoomID]map[id.UserID]MemberState
 	roomIDs        map[id.RoomID]string
 	accountDirect  map[id.RoomID]struct{}
@@ -89,6 +90,7 @@ type Bot struct {
 	startedAt   time.Time
 	lastSyncAt  atomic.Int64
 	cryptoReady atomic.Bool
+	cacheReady  atomic.Bool
 	connErr     atomic.Value
 	syncErr     atomic.Value
 
@@ -123,6 +125,7 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		log:            logger,
 		settings:       settings,
 		rooms:          make(map[id.RoomID]*RoomInfo),
+		staleRooms:     make(map[id.RoomID]struct{}),
 		members:        make(map[id.RoomID]map[id.UserID]MemberState),
 		roomIDs:        make(map[id.RoomID]string),
 		accountDirect:  make(map[id.RoomID]struct{}),
@@ -323,8 +326,10 @@ func (b *Bot) connectionLoop(ctx context.Context) {
 			return
 		}
 		b.connErr.Store("")
+		b.cacheReady.Store(false)
 		connectedAt := time.Now()
 		err := b.connect(ctx)
+		b.cacheReady.Store(false)
 		wasConnected := b.Connected()
 		b.transactionsReady.Store(false)
 		b.service.SetConnected(false)
@@ -393,6 +398,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.loadRoomCache(ctx)
 	b.reconcileJoinedRooms(ctx)
 	b.reconcileMemberCache(ctx)
+	b.cacheReady.Store(true)
 	b.runReadyHooks(ctx)
 
 	b.workers.Do(func() {
@@ -406,6 +412,7 @@ func (b *Bot) connect(ctx context.Context) error {
 		startWorker(b.outbox.Run)
 		startWorker(b.joins.Run)
 		startWorker(b.flushMembers)
+		startWorker(b.retryStaleRoomMetadata)
 	})
 	b.log.Info().
 		Str("user_id", string(cli.UserID)).

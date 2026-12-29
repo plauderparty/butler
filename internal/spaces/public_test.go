@@ -8,6 +8,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -20,13 +21,16 @@ func TestPubliclyJoinableRules(t *testing.T) {
 	publicRoom := id.RoomID("!public-room:test")
 	channel := id.RoomID("!channel:test")
 
+	rule := func(rule event.JoinRule, allows ...id.RoomID) matrix.JoinRules {
+		return matrix.JoinRules{Rule: rule, Allows: allows}
+	}
 	states := map[id.RoomID]spaces.JoinRuleState{
-		publicSpace: {Rule: event.JoinRulePublic, IsSpace: true},
-		subSpace:    {Rule: event.JoinRuleRestricted, Allows: []id.RoomID{publicSpace}, IsSpace: true},
-		inviteSpace: {Rule: event.JoinRuleInvite, IsSpace: true},
-		cycleA:      {Rule: event.JoinRuleRestricted, Allows: []id.RoomID{cycleB}, IsSpace: true},
-		cycleB:      {Rule: event.JoinRuleRestricted, Allows: []id.RoomID{cycleA}, IsSpace: true},
-		publicRoom:  {Rule: event.JoinRulePublic, IsSpace: false},
+		publicSpace: {Join: rule(event.JoinRulePublic), IsSpace: true},
+		subSpace:    {Join: rule(event.JoinRuleRestricted, publicSpace), IsSpace: true},
+		inviteSpace: {Join: rule(event.JoinRuleInvite), IsSpace: true},
+		cycleA:      {Join: rule(event.JoinRuleRestricted, cycleB), IsSpace: true},
+		cycleB:      {Join: rule(event.JoinRuleRestricted, cycleA), IsSpace: true},
+		publicRoom:  {Join: rule(event.JoinRulePublic), IsSpace: false},
 	}
 	resolve := func(roomID id.RoomID) (spaces.JoinRuleState, bool) {
 		state, ok := states[roomID]
@@ -38,17 +42,17 @@ func TestPubliclyJoinableRules(t *testing.T) {
 		state spaces.JoinRuleState
 		want  bool
 	}{
-		{"public channel", spaces.JoinRuleState{Rule: event.JoinRulePublic}, true},
-		{"restricted to public space", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{publicSpace}}, true},
-		{"knock restricted to public space", spaces.JoinRuleState{Rule: event.JoinRuleKnockRestricted, Allows: []id.RoomID{publicSpace}}, true},
-		{"restricted through public subspace chain", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{subSpace}}, true},
-		{"restricted to invite space", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{inviteSpace}}, false},
-		{"restricted to public non-space", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{publicRoom}}, false},
-		{"restricted to unknown", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{"!missing:test"}}, false},
-		{"pure knock", spaces.JoinRuleState{Rule: event.JoinRuleKnock}, false},
-		{"invite", spaces.JoinRuleState{Rule: event.JoinRuleInvite}, false},
-		{"cycle without public seed", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{cycleA}}, false},
-		{"cycle with public path", spaces.JoinRuleState{Rule: event.JoinRuleRestricted, Allows: []id.RoomID{cycleA, publicSpace}}, true},
+		{"public channel", spaces.JoinRuleState{Join: rule(event.JoinRulePublic)}, true},
+		{"restricted to public space", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, publicSpace)}, true},
+		{"knock restricted to public space", spaces.JoinRuleState{Join: rule(event.JoinRuleKnockRestricted, publicSpace)}, true},
+		{"restricted through public subspace chain", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, subSpace)}, true},
+		{"restricted to invite space", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, inviteSpace)}, false},
+		{"restricted to public non-space", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, publicRoom)}, false},
+		{"restricted to unknown", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, "!missing:test")}, false},
+		{"pure knock", spaces.JoinRuleState{Join: rule(event.JoinRuleKnock)}, false},
+		{"invite", spaces.JoinRuleState{Join: rule(event.JoinRuleInvite)}, false},
+		{"cycle without public seed", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, cycleA)}, false},
+		{"cycle with public path", spaces.JoinRuleState{Join: rule(event.JoinRuleRestricted, cycleA, publicSpace)}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/plauderparty/butler/internal/access"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/feature"
+	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 	"github.com/plauderparty/butler/internal/recordutil"
@@ -63,7 +64,7 @@ func newFixture(t *testing.T, global bool) *fixture {
 	if err := f.host.SetEnabled(spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
 		t.Fatal(err)
 	}
-	ff.f.ready.Store(true)
+	fx.Bot.SetReadyForTest(true)
 	return ff
 }
 
@@ -368,7 +369,7 @@ func TestHierarchyChildrenUseEffectiveJoinRules(t *testing.T) {
 	}
 }
 
-func TestReconcileRefreshesPersistedRulesAndHidesFailures(t *testing.T) {
+func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 	fx := newFixture(t, true)
 	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
 	channel := id.RoomID("!channel:test")
@@ -381,13 +382,10 @@ func TestReconcileRefreshesPersistedRulesAndHidesFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.GetString(pb.FieldJoinRule); got != string(event.JoinRuleRestricted) {
-		t.Fatalf("persisted join rule = %q", got)
-	}
-	var allows []id.RoomID
-	recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &allows)
-	if len(allows) != 1 || allows[0] != fx.root {
-		t.Fatalf("persisted join rule allows = %+v", allows)
+	var rules matrix.JoinRules
+	recordutil.DecodeJSON(rec, pb.FieldJoinRules, &rules)
+	if rules.Rule != event.JoinRuleRestricted || len(rules.Allows) != 1 || rules.Allows[0] != fx.root {
+		t.Fatalf("persisted join rules = %+v", rules)
 	}
 
 	failing := id.RoomID("!failing:test")
@@ -402,15 +400,18 @@ func TestReconcileRefreshesPersistedRulesAndHidesFailures(t *testing.T) {
 	hs.SetStateStatus(failing, 500)
 	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
 
-	fx.f.ready.Store(false)
-	fx.f.reconcile(context.Background())
-	fx.f.ready.Store(true)
+	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), channel); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), failing); err == nil {
+		t.Fatal("metadata refresh succeeded for unavailable room")
+	}
 	snap := buildSnapshot(t, fx.f)
 	if entry := child(snap, channel); entry != nil {
-		t.Fatalf("channel stayed listed after reconcile changed rule to invite: %+v", entry)
+		t.Fatalf("channel stayed listed after rule changed to invite: %+v", entry)
 	}
 	if entry := child(snap, failing); entry != nil {
-		t.Fatalf("channel with failed startup refresh was trusted: %+v", entry)
+		t.Fatalf("channel with failed metadata refresh was trusted: %+v", entry)
 	}
 
 	rec, err = fx.fx.App.FindFirstRecordByFilter(pb.CollectionRooms,
@@ -418,25 +419,22 @@ func TestReconcileRefreshesPersistedRulesAndHidesFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.GetString(pb.FieldJoinRule); got != string(event.JoinRuleInvite) {
-		t.Fatalf("refreshed join rule = %q", got)
-	}
-	allows = nil
-	recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &allows)
-	if len(allows) != 0 {
-		t.Fatalf("stale join rule allows survived refresh: %+v", allows)
+	rules = matrix.JoinRules{}
+	recordutil.DecodeJSON(rec, pb.FieldJoinRules, &rules)
+	if rules.Rule != event.JoinRuleInvite || len(rules.Allows) != 0 {
+		t.Fatalf("refreshed join rules = %+v", rules)
 	}
 
-	// A later retry clears the fail-closed state once the homeserver recovers.
+	// A later successful metadata refresh clears the fail-closed state.
 	hs.SetStateStatus(failing, 0)
 	hs.SetRoomState(failing, testsupport.FakeStateEvent{
 		Type: event.StateJoinRules.Type, StateKey: "", Sender: fx.owner,
 		Content: map[string]any{"join_rule": string(event.JoinRulePublic)},
 	})
-	if !fx.f.retryStale(context.Background()) {
-		t.Fatal("retryStale did not recover the previously failed room")
+	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), failing); err != nil {
+		t.Fatal(err)
 	}
 	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil || !entry.Listed {
-		t.Fatalf("recovered room not listed after retry: %+v", entry)
+		t.Fatalf("recovered room not listed after metadata refresh: %+v", entry)
 	}
 }

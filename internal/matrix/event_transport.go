@@ -240,6 +240,7 @@ func (b *Bot) hydrateRoomStateMatching(ctx context.Context, roomID id.RoomID, in
 	var events []*event.Event
 	urlPath := cli.BuildClientURL("v3", "rooms", roomID, "state")
 	if _, err := cli.MakeRequest(stateCtx, http.MethodGet, urlPath, nil, &events); err != nil {
+		b.markRoomMetadataStale(roomID)
 		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate room state")
 		return err
 	}
@@ -262,6 +263,7 @@ func (b *Bot) hydrateRoomStateMatching(ctx context.Context, roomID id.RoomID, in
 			info.BlockedReason = ""
 		}
 	})
+	b.markRoomMetadataFresh(roomID)
 	return nil
 }
 

@@ -18,3 +18,7 @@ func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) { b.handleEvent
 
 // RunJoinQueueForTest starts the rate-limited join worker used by features.
 func (b *Bot) RunJoinQueueForTest(ctx context.Context) { go b.joins.Run(ctx) }
+
+// SetReadyForTest marks the connection caches ready without running a
+// connection loop.
+func (b *Bot) SetReadyForTest(ready bool) { b.cacheReady.Store(ready) }

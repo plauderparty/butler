@@ -177,21 +177,31 @@ func (b *Bot) InviteUser(ctx context.Context, roomID id.RoomID, userID id.UserID
 // names and call state) without replaying the full member list. Member state is
 // reconciled separately and must not be replaced by a metadata refresh.
 func (b *Bot) RefreshRoomMetadata(ctx context.Context, roomID id.RoomID) error {
-	return b.hydrateRoomStateMatching(ctx, roomID, func(evt *event.Event) bool {
-		if evt == nil {
-			return false
-		}
-		switch evt.Type {
-		case event.StateCreate, event.StateJoinRules, event.StateRoomName, event.StateTopic,
-			event.StateCanonicalAlias, event.StatePowerLevels, event.StateEncryption,
-			event.StateTombstone, event.StateSpaceChild, event.StateSpaceParent, stateCallMember:
-			return true
-		case event.StateMember:
-			return evt.StateKey != nil && *evt.StateKey == string(b.UserID())
-		default:
-			return false
+	if err := b.hydrateRoomStateMatching(ctx, roomID, b.isRoomMetadataEvent); err != nil {
+		return err
+	}
+	b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
+		if IsHydrationBlocked(*info) {
+			info.BlockedReason = ""
 		}
 	})
+	return nil
+}
+
+func (b *Bot) isRoomMetadataEvent(evt *event.Event) bool {
+	if evt == nil {
+		return false
+	}
+	switch evt.Type {
+	case event.StateCreate, event.StateJoinRules, event.StateRoomName, event.StateTopic,
+		event.StateCanonicalAlias, event.StatePowerLevels, event.StateEncryption,
+		event.StateTombstone, event.StateSpaceChild, event.StateSpaceParent, stateCallMember:
+		return true
+	case event.StateMember:
+		return evt.StateKey != nil && *evt.StateKey == string(b.UserID())
+	default:
+		return false
+	}
 }
 
 // RefreshRoomState fetches and folds the room state without issuing a join.

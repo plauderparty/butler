@@ -138,7 +138,7 @@ func JoinableRule(rule event.JoinRule) bool {
 // m.space.parent link. Sub-Spaces and public/restricted channels are declared
 // by the followed parent; private channels need the stronger verification.
 func RequiresReciprocal(info matrix.RoomInfo) bool {
-	return !info.IsSpace() && !JoinableRule(info.JoinRule)
+	return !info.IsSpace() && !JoinableRule(info.JoinRules.Rule)
 }
 
 // reciprocal checks mutual parent/child declarations. Routing metadata such

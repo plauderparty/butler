@@ -13,18 +13,13 @@ import (
 // publicly joinable. Allows lists the rooms (normally Spaces) accepted by
 // restricted and knock_restricted join rules.
 type JoinRuleState struct {
-	Rule    event.JoinRule
-	Allows  []id.RoomID
+	Join    matrix.JoinRules
 	IsSpace bool
 }
 
 // JoinRuleStateFromRoomInfo converts a cached room mirror entry.
 func JoinRuleStateFromRoomInfo(info matrix.RoomInfo) JoinRuleState {
-	return JoinRuleState{
-		Rule:    info.JoinRule,
-		Allows:  append([]id.RoomID(nil), info.JoinRuleAllows...),
-		IsSpace: info.IsSpace(),
-	}
+	return JoinRuleState{Join: info.JoinRules.Clone(), IsSpace: info.IsSpace()}
 }
 
 // JoinRuleResolver looks up join-rule metadata for a room. Implementations
@@ -62,11 +57,11 @@ func PubliclyJoinable(roomID id.RoomID, resolve JoinRuleResolver) bool {
 			// unknown reference must not make a restricted room public.
 			continue
 		}
-		switch state.Rule {
+		switch state.Join.Rule {
 		case event.JoinRulePublic:
 			return true
 		case event.JoinRuleRestricted, event.JoinRuleKnockRestricted:
-			for _, allowed := range state.Allows {
+			for _, allowed := range state.Join.Allows {
 				if allowed == "" || allowed == cur.id {
 					continue
 				}
