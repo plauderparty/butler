@@ -35,6 +35,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 			return fmt.Errorf("E2EE is required but disabled")
 		}
 		b.log.Warn().Msg("E2EE disabled by configuration")
+		b.removeLegacyCryptoDevice(ctx, cli, "")
 		b.setCrypto(nil)
 		_ = b.saveCryptoStatus(ctx, nil, "")
 		return nil
@@ -48,6 +49,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if err != nil {
 		return b.cryptoFailure(ctx, cli, err)
 	}
+	b.removeLegacyCryptoDevice(ctx, cli, deviceID)
 	cli.DeviceID = deviceID
 	cli.SetAppServiceDeviceID = true
 	var resetAt time.Time

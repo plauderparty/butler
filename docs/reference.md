@@ -83,7 +83,7 @@ Optional, default off; see [`.env.example`](../.env.example) and [`docker-compos
 - Public directory: set `PUBLIC_DIRECTORY_ENABLED=true`; a Space owner additionally lists or unlists Spaces and rooms with `!butler directory`.
 - Back up `data/` and `appservice/registration.yaml` while Butler is stopped. Keep one replica per data volume; run the PocketBase dashboard loopback-only or behind TLS and authentication.
 - Health: `GET /healthz`; `butler healthcheck`. Log components: `matrix`, `guard`, `feature.*`, `publicsite`, `avatar`, `assistant`.
-- E2EE errors such as `Didn't find olm session to encrypt group session` are expected during first key sharing; verify with the affected device before treating them as failures. Never change `MATRIX_CRYPTO_PICKLE_KEY` or reuse a device ID to resolve key sharing; use the E2EE reset row flow instead.
+- E2EE errors such as `Didn't find olm session to encrypt group session` are expected during first key sharing; verify with the affected device before treating them as failures. Never change `MATRIX_CRYPTO_PICKLE_KEY` or reuse a device ID to resolve key sharing; use the E2EE reset row flow instead. Startup also removes the obsolete fixed `BUTLER` device from the homeserver when it is not the active device; this does not change Butler's random active identity.
 
 ## Release
 
