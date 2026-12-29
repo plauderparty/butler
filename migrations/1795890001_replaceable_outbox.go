@@ -3,16 +3,27 @@
 package migrations
 
 import (
-	"slices"
-
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	m "ganigeorgiev.com/pocketbase/pocketbase/migrations"
 
 	"github.com/plauderparty/butler/internal/pb"
 )
 
+const replaceableOutboxParentIndex = "idx_outbox_message_parent"
+
 func init() {
 	m.Register(upReplaceableOutbox, downReplaceableOutbox, "1795890001_replaceable_outbox.go")
+}
+
+func replaceableOutboxFields() []core.Field {
+	return []core.Field{
+		selectOne(pb.FieldMessageOperation, pb.MessageSend, pb.MessageReplaceable, pb.MessageEdit, pb.MessageRedact),
+		selectOne(pb.FieldMessageState, pb.MessageOpen, pb.MessageSent, pb.MessageDirect, pb.MessageFinalizing, pb.MessageSettled),
+		text(pb.FieldMessageParent, false),
+		selectOne(pb.FieldMessageFinalAction, pb.MessageActionReplace, pb.MessageActionRemove),
+		jsonField(pb.FieldMessageFinal),
+		text(pb.FieldMessageTarget, false),
+	}
 }
 
 // upReplaceableOutbox extends the durable outbox with replaceable-message
@@ -23,22 +34,12 @@ func upReplaceableOutbox(app core.App) error {
 	if err != nil {
 		return err
 	}
-	for _, field := range []core.Field{
-		selectOne(pb.FieldMessageOperation, pb.MessageSend, pb.MessageReplaceable, pb.MessageEdit, pb.MessageRedact),
-		selectOne(pb.FieldMessageState, pb.MessageOpen, pb.MessageSent, pb.MessageDirect, pb.MessageFinalizing, pb.MessageSettled),
-		text(pb.FieldMessageParent, false),
-		selectOne(pb.FieldMessageFinalAction, pb.MessageActionReplace, pb.MessageActionRemove),
-		jsonField(pb.FieldMessageFinal),
-		text(pb.FieldMessageTarget, false),
-	} {
+	for _, field := range replaceableOutboxFields() {
 		if outbox.Fields.GetByName(field.GetName()) == nil {
 			outbox.Fields.Add(field)
 		}
 	}
-	index := "CREATE INDEX `idx_outbox_message_parent` ON `" + pb.CollectionOutbox + "` (`" + pb.FieldMessageParent + "`)"
-	if !slices.Contains(outbox.Indexes, index) {
-		outbox.Indexes = append(outbox.Indexes, index)
-	}
+	outbox.AddIndex(replaceableOutboxParentIndex, false, pb.FieldMessageParent, "")
 	return app.Save(outbox)
 }
 
@@ -47,21 +48,9 @@ func downReplaceableOutbox(app core.App) error {
 	if err != nil {
 		return nil
 	}
-	index := "CREATE INDEX `idx_outbox_message_parent` ON `" + pb.CollectionOutbox + "` (`" + pb.FieldMessageParent + "`)"
-	for i := len(outbox.Indexes) - 1; i >= 0; i-- {
-		if outbox.Indexes[i] == index {
-			outbox.Indexes = append(outbox.Indexes[:i], outbox.Indexes[i+1:]...)
-		}
-	}
-	for _, field := range []string{
-		pb.FieldMessageOperation,
-		pb.FieldMessageState,
-		pb.FieldMessageParent,
-		pb.FieldMessageFinalAction,
-		pb.FieldMessageFinal,
-		pb.FieldMessageTarget,
-	} {
-		outbox.Fields.RemoveByName(field)
+	outbox.RemoveIndex(replaceableOutboxParentIndex)
+	for _, field := range replaceableOutboxFields() {
+		outbox.Fields.RemoveByName(field.GetName())
 	}
 	return app.Save(outbox)
 }
