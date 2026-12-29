@@ -191,7 +191,14 @@ func (s *Service) LocalRole(roomID id.RoomID, actor id.UserID) access.Role {
 		return access.Member
 	}
 	info, ok := s.bot.RoomInfo(roomID)
-	if !ok || !s.joined(roomID, actor) {
+	if !ok {
+		return access.Member
+	}
+	return s.localRoomRole(roomID, info, actor)
+}
+
+func (s *Service) localRoomRole(roomID id.RoomID, info matrix.RoomInfo, actor id.UserID) access.Role {
+	if !s.joined(roomID, actor) {
 		return access.Member
 	}
 	return access.RoomRole(info, actor)
@@ -221,10 +228,7 @@ func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserI
 		// therefore fail closed.
 		return s.parentRole(roomID, actor, depth)
 	}
-	best := access.Member
-	if s.joined(roomID, actor) {
-		best = access.RoomRole(info, actor)
-	}
+	best := s.localRoomRole(roomID, info, actor)
 	if info.IsSpace() {
 		if r := s.parentRole(roomID, actor, depth); r > best {
 			best = r

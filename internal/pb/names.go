@@ -201,7 +201,6 @@ const (
 
 const (
 	JobPending = "pending"
-	JobRunning = "running"
 	JobDone    = "done"
 	JobSkipped = "skipped"
 	JobFailed  = "failed"

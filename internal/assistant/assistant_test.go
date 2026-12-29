@@ -179,10 +179,7 @@ func newAssistantFixtureMode(t *testing.T, mode feature.ChatMode, responses ...s
 	cfg.Enabled = true
 	cfg.BaseURL = server.URL
 	cfg.Timeout = 5 * time.Second
-	svc, err := New(cfg, router, log)
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc := New(cfg, router, log)
 	router.SetChat(svc)
 	room := id.RoomID("!room:test")
 	roomB := id.RoomID("!other:test")

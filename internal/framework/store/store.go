@@ -16,5 +16,3 @@ type Store struct {
 func New(app core.App) *Store {
 	return &Store{app: app}
 }
-
-func (s *Store) App() core.App { return s.app }

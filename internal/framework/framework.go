@@ -237,7 +237,7 @@ type CommandContext struct {
 	Arguments  Arguments
 }
 
-func (h *Host) command(spec CommandSpec) error {
+func (h *Host) Command(spec CommandSpec) error {
 	if err := validateCommandSpec(spec); err != nil {
 		return fmt.Errorf("feature %s: %w", h.key, err)
 	}
@@ -259,8 +259,6 @@ func (h *Host) command(spec CommandSpec) error {
 	h.commands[spec.Name] = spec
 	return nil
 }
-
-func (h *Host) Command(spec CommandSpec) error { return h.command(spec) }
 
 func validIdentifier(value string) bool {
 	if value == "" || value[0] < 'a' || value[0] > 'z' {
@@ -350,14 +348,19 @@ const (
 // Event aliases keep features independent from bus internals.
 type Event = events.Event
 type Subscription = events.Subscription
-type EventKind = events.Kind
 
 func RoomChangeKinds() []events.Kind   { return events.RoomChangeKinds() }
 func PresentationKinds() []events.Kind { return events.PresentationKinds() }
 
-// Shared join sources used by framework actions and membership tracking.
+// JoinSourceBotFollow identifies joins managed by the bot-follow feature.
+const JoinSourceBotFollow = "feature:bot-follow"
+
+// Channel policy chat override values shared by persistence, commands and
+// feature management.
 const (
-	JoinSourceFeatureBotFollow = matrix.JoinSourceFeatureBotFollow
+	PolicyChatInherit = pb.PolicyChatInherit
+	PolicyChatAllow   = pb.PolicyChatAllow
+	PolicyChatDeny    = pb.PolicyChatDeny
 )
 
 // Store aliases used by feature packages.
@@ -369,7 +372,6 @@ type JobQueue = store.JobQueue
 
 const (
 	JobPending = pb.JobPending
-	JobRunning = pb.JobRunning
 	JobDone    = pb.JobDone
 	JobSkipped = pb.JobSkipped
 	JobFailed  = pb.JobFailed

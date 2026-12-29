@@ -140,12 +140,6 @@ func messageBody(evt *event.Event) string {
 	return richtext.Text(body, format, formatted)
 }
 
-// ChatActorAllowed applies the admission gate for natural-language chat.
-// Direct chats require an operator or a verified owner of a known target.
-// Group chats require the sender to be allowed to use at least one chat-enabled
-// feature in the current room scope; individual command permissions and
-// channel policies are still enforced per feature.
-
 func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool, text string) {
 	args := strings.Fields(text)
 	if len(args) == 0 || strings.EqualFold(args[0], "help") {
@@ -258,36 +252,36 @@ func (r *Router) resolveDMReply(ctx context.Context, evt *event.Event, pending p
 	r.execute(ctx, evt, manifest, spec, target, pending.arguments, "command")
 }
 
-func (r *Router) invocationError(spec framework.CommandSpec, manifest framework.Manifest, target framework.Target, actor id.UserID, sourceRoom id.RoomID, isDM bool) string {
-	if len(spec.Targets) > 0 && !targetAllowed(spec.Targets, target.Kind) {
+func (r *Router) invocationError(spec framework.CommandSpec, manifest framework.Manifest, target framework.Target, actor id.UserID, sourceRoom id.RoomID, isDM bool) (access.Role, string) {
+	if !r.targetAllowed(spec, target.Kind) {
 		need := "a Space"
 		if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {
 			need = "a room"
 		}
-		return fmt.Sprintf("This command requires %s target. Use --space <id-or-alias> or --room <id-or-alias>.", need)
+		return access.Member, fmt.Sprintf("This command requires %s target. Use --space <id-or-alias> or --room <id-or-alias>.", need)
 	}
 	if !isDM {
 		if ok, reason := r.channelPolicy(manifest, sourceRoom, spec.Name, false); !ok {
-			return "Permission denied: " + reason + "."
+			return access.Member, "Permission denied: " + reason + "."
 		}
 	}
 	required := spec.MinimumRole(manifest)
 	role := r.roleFor(actor, target.Kind, target.ID, spec)
 	if !role.AtLeast(required) {
-		return fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
+		return role, fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
 	}
-	return ""
+	return role, ""
 }
 
 func (r *Router) execute(ctx context.Context, evt *event.Event, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, origin string) (string, bool) {
 	info, _ := r.bot.RoomInfo(evt.RoomID)
 	isDM := info.IsDM()
-	if msg := r.invocationError(spec, manifest, target, evt.Sender, evt.RoomID, isDM); msg != "" {
-		return r.send(ctx, evt, msg, origin)
+	role, problem := r.invocationError(spec, manifest, target, evt.Sender, evt.RoomID, isDM)
+	if problem != "" {
+		return r.send(ctx, evt, problem, origin)
 	}
 	cctx := &framework.CommandContext{
-		Feature: manifest.Key, Actor: evt.Sender,
-		Role:       r.roleFor(evt.Sender, target.Kind, target.ID, spec),
+		Feature: manifest.Key, Actor: evt.Sender, Role: role,
 		SourceRoom: evt.RoomID, InDM: isDM, Target: target, Arguments: args,
 	}
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -300,13 +294,6 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, manifest framewo
 		return "", false
 	}
 	return r.send(ctx, evt, resp.Text, origin)
-}
-
-func (r *Router) roleFor(actor id.UserID, kind spaces.Kind, roomID id.RoomID, spec framework.CommandSpec) access.Role {
-	if kind == spaces.KindRoom && spec.UsesLocalRoomAuthority() {
-		return r.spaces.LocalRole(roomID, actor)
-	}
-	return r.spaces.Role(spaces.Target{Kind: kind, ID: roomID}, actor)
 }
 
 func (r *Router) reply(ctx context.Context, evt *event.Event, text string) {

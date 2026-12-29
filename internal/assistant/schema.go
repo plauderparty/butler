@@ -12,15 +12,14 @@ import (
 )
 
 type commandDef struct {
-	id       string
-	manifest framework.Manifest
-	spec     framework.CommandSpec
+	id   string
+	spec framework.CommandSpec
 }
 
 func catalogFor(view command.ChatView) []commandDef {
 	out := make([]commandDef, 0, len(view.Commands))
 	for _, item := range view.Commands {
-		out = append(out, commandDef{id: item.ID, manifest: item.Manifest, spec: item.Spec})
+		out = append(out, commandDef{id: item.ID, spec: item.Spec})
 	}
 	return out
 }

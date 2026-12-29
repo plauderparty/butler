@@ -299,7 +299,7 @@ type directoryBuild struct {
 	nextExpiry time.Time
 }
 
-func (f *Feature) maxSpaceDepth() int { return f.host.MaxSpaceDepth() }
+func (f *Feature) maxSpaceDepth() int { return f.host.Spaces().MaxDepth() }
 
 func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.Entry, seen map[id.RoomID]bool, depth int) error {
 	if depth > d.f.maxSpaceDepth() {
@@ -438,7 +438,7 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 func hierarchyJoinRuleState(chunk framework.HierarchyRoom) framework.JoinRuleState {
 	return framework.JoinRuleState{
 		Join:    framework.JoinRules{Rule: chunk.JoinRule, Allows: uniqueRoomIDs(chunk.AllowedRoomIDs)},
-		IsSpace: chunk.RoomType == string(event.RoomTypeSpace),
+		IsSpace: chunk.RoomType == framework.RoomTypeSpace,
 	}
 }
 

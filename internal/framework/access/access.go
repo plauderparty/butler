@@ -82,29 +82,6 @@ func CanSendEvent(info matrix.RoomInfo, actor id.UserID, typ event.Type) bool {
 	return info.ActorPowerLevel(actor) >= info.PowerLevels.GetEventLevel(typ)
 }
 
-// CanInvite reports whether the actor may invite users into the room.
-func CanInvite(info matrix.RoomInfo, actor id.UserID) bool {
-	if actor == "" || info.PowerLevels == nil {
-		return false
-	}
-	if info.Creator == actor || containsUser(info.AdditionalCreators, actor) {
-		return true
-	}
-	return info.ActorPowerLevel(actor) >= info.PowerLevels.Invite()
-}
-
-// CanKick reports whether the actor may kick or ban users from the room.
-func CanKick(info matrix.RoomInfo, actor id.UserID) bool {
-	if actor == "" || info.PowerLevels == nil {
-		return false
-	}
-	if info.Creator == actor || containsUser(info.AdditionalCreators, actor) {
-		return true
-	}
-	level := info.ActorPowerLevel(actor)
-	return level >= info.PowerLevels.Kick() && level >= info.PowerLevels.Ban()
-}
-
 func containsUser(list []id.UserID, actor id.UserID) bool {
 	for _, u := range list {
 		if u == actor {

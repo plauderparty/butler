@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"maunium.net/go/mautrix/id"
+
 	"github.com/plauderparty/butler/internal/framework"
 )
 
@@ -62,7 +64,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Targets: []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
 			Parameters: []framework.Parameter{
 				{Name: "feature", Summary: "Feature key", Type: framework.ParameterWord, Required: true},
-				{Name: "mode", Summary: "Chat policy override", Type: framework.ParameterEnum, Required: true, Values: []string{"inherit", "allow", "deny"}},
+				{Name: "mode", Summary: "Chat policy override", Type: framework.ParameterEnum, Required: true, Values: []string{framework.PolicyChatInherit, framework.PolicyChatAllow, framework.PolicyChatDeny}},
 			},
 			Handler: f.cmdChat,
 		},
@@ -96,6 +98,20 @@ func (f *Feature) validateFeature(key string, command string) error {
 	return fmt.Errorf("feature %s has no command %q", key, command)
 }
 
+func (f *Feature) policyBase(ctx context.Context, feature string, roomID id.RoomID, actor id.UserID) (framework.Policy, error) {
+	existing, ok, err := f.host.GetChannelPolicy(ctx, feature, roomID)
+	if err != nil {
+		return framework.Policy{}, err
+	}
+	if !ok {
+		existing = framework.Policy{
+			Feature: feature, RoomID: roomID, Allowed: true, Chat: framework.PolicyChatInherit,
+		}
+	}
+	existing.ChangedBy = actor
+	return existing, nil
+}
+
 func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	feature := strings.TrimSpace(c.Arguments.String("feature"))
 	if feature != "" {
@@ -113,7 +129,7 @@ func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (fra
 			c.Target.ID, feature, policy.Allowed, formatCommands(policy.Commands), policy.Chat)}, nil
 	}
 	var lines []string
-	for _, manifest := range f.knownFeatures() {
+	for _, manifest := range f.host.FeatureKeys() {
 		policy, exists, err := f.host.GetChannelPolicy(ctx, manifest, c.Target.ID)
 		if err != nil {
 			return framework.Response{}, err
@@ -128,13 +144,6 @@ func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (fra
 	}
 	sort.Strings(lines)
 	return framework.Response{Text: fmt.Sprintf("Channel %s policies:\n%s", c.Target.ID, strings.Join(lines, "\n"))}, nil
-}
-
-func (f *Feature) knownFeatures() []string {
-	// Probe the compiled feature keys through the registry-backed host by
-	// validating common entries lazily is not possible; keep discovery via
-	// policy rows and the built-in list returned by FeatureKeys.
-	return f.host.FeatureKeys()
 }
 
 func formatCommands(commands []string) string {
@@ -169,14 +178,12 @@ func (f *Feature) cmdAllow(ctx context.Context, c *framework.CommandContext) (fr
 			return framework.Response{}, fmt.Errorf("commands must contain at least one command name")
 		}
 	}
-	existing, exists, err := f.host.GetChannelPolicy(ctx, feature, c.Target.ID)
+	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	policy := framework.Policy{Feature: feature, RoomID: c.Target.ID, Allowed: true, Commands: commands, Chat: "inherit", ChangedBy: c.Actor}
-	if exists {
-		policy.Chat = existing.Chat
-	}
+	policy.Allowed = true
+	policy.Commands = commands
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}
@@ -188,15 +195,11 @@ func (f *Feature) cmdDeny(ctx context.Context, c *framework.CommandContext) (fra
 	if err := f.validateFeature(feature, ""); err != nil {
 		return framework.Response{}, err
 	}
-	existing, exists, err := f.host.GetChannelPolicy(ctx, feature, c.Target.ID)
+	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	policy := framework.Policy{Feature: feature, RoomID: c.Target.ID, Allowed: false, Chat: "inherit", ChangedBy: c.Actor}
-	if exists {
-		policy.Commands = existing.Commands
-		policy.Chat = existing.Chat
-	}
+	policy.Allowed = false
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}
@@ -209,15 +212,11 @@ func (f *Feature) cmdChat(ctx context.Context, c *framework.CommandContext) (fra
 		return framework.Response{}, err
 	}
 	mode := c.Arguments.String("mode")
-	existing, exists, err := f.host.GetChannelPolicy(ctx, feature, c.Target.ID)
+	policy, err := f.policyBase(ctx, feature, c.Target.ID, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	policy := framework.Policy{Feature: feature, RoomID: c.Target.ID, Allowed: true, Chat: mode, ChangedBy: c.Actor}
-	if exists {
-		policy.Allowed = existing.Allowed
-		policy.Commands = existing.Commands
-	}
+	policy.Chat = mode
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}

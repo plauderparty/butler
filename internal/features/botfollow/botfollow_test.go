@@ -295,7 +295,7 @@ func TestHomeserverAdminRoomIsNeverFollowedOrManaged(t *testing.T) {
 	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
 	testsupport.Child(t, fx.fx.Bot, root, admin, true)
-	fx.fx.Bot.UpdateRoomMeta(admin, func(info *matrix.RoomInfo) { info.JoinSource = matrix.JoinSourceFeatureBotFollow })
+	fx.fx.Bot.UpdateRoomMeta(admin, func(info *matrix.RoomInfo) { info.JoinSource = feature.JoinSourceBotFollow })
 	fx.f.upsertRecord(root, admin, true)
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
 		t.Fatal(err)

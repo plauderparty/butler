@@ -21,8 +21,7 @@ import (
 // RoomsAPI exposes read-only room state and bounded refresh operations.
 // Features never receive the Matrix client or transport bot.
 type RoomsAPI struct {
-	bot    *matrix.Bot
-	spaces *spaces.Service
+	bot *matrix.Bot
 }
 
 func (r *RoomsAPI) IDs() []id.RoomID { return r.bot.RoomIDs() }
@@ -96,6 +95,10 @@ func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int
 			for _, allowedRoom := range chunk.AllowedRoomIDs {
 				allowed = append(allowed, id.RoomID(allowedRoom))
 			}
+			roomType := RoomTypeRoom
+			if chunk.RoomType == event.RoomTypeSpace {
+				roomType = RoomTypeSpace
+			}
 			out = append(out, HierarchyRoom{
 				RoomID:           id.RoomID(chunk.RoomID),
 				Name:             chunk.Name,
@@ -103,7 +106,7 @@ func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int
 				CanonicalAlias:   id.RoomAlias(chunk.CanonicalAlias),
 				JoinRule:         chunk.JoinRule,
 				AllowedRoomIDs:   allowed,
-				RoomType:         string(chunk.RoomType),
+				RoomType:         roomType,
 				NumJoinedMembers: chunk.NumJoinedMembers,
 			})
 		}
@@ -184,9 +187,7 @@ func (a *ActionsAPI) RemoveSpaceChild(ctx context.Context, parentID, childID id.
 // operations are expected to be called from bounded feature workers or command
 // handlers, never from unbounded event callbacks.
 type MembersAPI struct {
-	bot     *matrix.Bot
-	forced  *forcedjoin.Service
-	actions *ActionsAPI
+	forced *forcedjoin.Service
 }
 
 func (m *MembersAPI) ForcedJoinAvailable(ctx context.Context) (bool, error) {
@@ -209,7 +210,7 @@ func (m *MembersAPI) RoomExists(ctx context.Context, roomID id.RoomID) (bool, er
 
 func (m *MembersAPI) IsCapabilityError(err error) bool { return forcedjoin.IsCapabilityError(err) }
 
-func IsNotServerAdmin(err error) bool {
+func (m *MembersAPI) IsNotServerAdmin(err error) bool {
 	return errors.Is(err, forcedjoin.ErrNotServerAdmin)
 }
 

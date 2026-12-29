@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/id"
@@ -29,7 +28,6 @@ type Host struct {
 	log       zerolog.Logger
 	bot       *matrix.Bot
 	spacesSvc *spaces.Service
-	forced    *forcedjoin.Service
 	store     *store.Store
 	registry  *Registry
 	bus       *events.Bus
@@ -45,14 +43,14 @@ type Host struct {
 
 func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Service, bus *events.Bus, st *store.Store, registry *Registry) *Host {
 	h := &Host{
-		key: key, bot: bot, spacesSvc: sp, forced: fj, store: st, registry: registry, bus: bus,
+		key: key, bot: bot, spacesSvc: sp, store: st, registry: registry, bus: bus,
 		log:      bot.Log().With().Str("component", "feature."+strings.ReplaceAll(key, "-", "_")).Logger(),
 		commands: make(map[string]CommandSpec),
 	}
-	h.rooms = &RoomsAPI{bot: bot, spaces: sp}
+	h.rooms = &RoomsAPI{bot: bot}
 	h.spaceAPI = &SpaceAPI{service: sp}
 	h.actions = &ActionsAPI{bot: bot}
-	h.members = &MembersAPI{bot: bot, forced: fj, actions: h.actions}
+	h.members = &MembersAPI{forced: fj}
 	return h
 }
 
@@ -67,34 +65,15 @@ func (h *Host) Ready() bool          { return h.bot.Ready() }
 
 func (h *Host) DirectoryEnabled() bool { return h.bot.Settings().DirectoryEnabled }
 
-func (h *Host) MaxSpaceDepth() int {
-	depth := h.bot.Settings().SpaceMaxDepth
-	if depth <= 0 {
-		depth = h.bot.Config().Matrix.SpaceMaxDepth
-	}
-	if depth <= 0 {
-		depth = 12
-	}
-	return depth
-}
-
 func (h *Host) OnReady(fn func(context.Context) error) {
 	if fn != nil {
 		h.bot.OnReady(fn)
 	}
 }
 
-// Role resolves the actor's Matrix-derived role for a target scope.
-func (h *Host) Role(actor id.UserID, kind Kind, roomID id.RoomID) access.Role {
-	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor)
-}
-
-func (h *Host) LocalRole(actor id.UserID, roomID id.RoomID) access.Role {
-	return h.spacesSvc.LocalRole(roomID, actor)
-}
-
+// Authorize checks the actor's Matrix-derived role for a target scope.
 func (h *Host) Authorize(actor id.UserID, kind Kind, roomID id.RoomID, required access.Role) bool {
-	return h.Role(actor, kind, roomID).AtLeast(required)
+	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor).AtLeast(required)
 }
 
 // Subscribe registers a normalised event handler.
@@ -199,10 +178,6 @@ func (h *Host) DeleteChannelPolicy(ctx context.Context, feature string, roomID i
 	return h.store.DeletePolicy(ctx, feature, roomID)
 }
 
-func (h *Host) ListChannelPolicies(ctx context.Context, feature string) ([]Policy, error) {
-	return h.store.ListPolicies(ctx, feature)
-}
-
 // FeatureManifest and FeatureCommands let a management feature validate
 // policy targets without exposing the whole registry.
 func (h *Host) FeatureManifest(key string) (Manifest, bool) {
@@ -253,16 +228,9 @@ func (h *Host) OnStart(fn func(context.Context)) {
 	h.mu.Unlock()
 }
 
-// RunCommand invokes a command handler with a bounded context.
-// Work helpers re-exported for feature workers.
+// WatcherOptions and RunWatcher are the shared bounded worker loop.
 type WatcherOptions = work.WatcherOptions
 
 func RunWatcher(ctx context.Context, wake <-chan struct{}, opts work.WatcherOptions, fn func(context.Context)) {
 	work.RunWatcher(ctx, wake, opts, fn)
-}
-
-func (h *Host) RunCommand(ctx context.Context, spec CommandSpec, cctx *CommandContext) (Response, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	return spec.Handler(runCtx, cctx)
 }

@@ -62,13 +62,13 @@ type Service struct {
 	now     func() time.Time
 }
 
-func New(cfg config.Assistant, router *command.Router, log zerolog.Logger) (*Service, error) {
+func New(cfg config.Assistant, router *command.Router, log zerolog.Logger) *Service {
 	return &Service{
 		router: router, client: newModelClient(cfg),
 		history: newConversationHistory(),
 		queue:   work.NewFairQueue[command.ChatMessage](queueCapacity, queuePerScope),
 		log:     log.With().Str("component", "assistant").Logger(), now: time.Now,
-	}, nil
+	}
 }
 
 // Start runs the single worker matching llama.cpp's single inference slot.

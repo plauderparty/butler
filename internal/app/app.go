@@ -182,13 +182,8 @@ func (a *App) start(pbApp core.App) error {
 
 	a.commands = command.New(bot, a.spaces, a.registry, a.log)
 	if a.cfg.Assistant.Enabled {
-		chat, err := assistant.New(a.cfg.Assistant, a.commands, a.log)
-		if err != nil {
-			a.shutdown()
-			return fmt.Errorf("create assistant: %w", err)
-		}
-		a.chat = chat
-		a.commands.SetChat(chat)
+		a.chat = assistant.New(a.cfg.Assistant, a.commands, a.log)
+		a.commands.SetChat(a.chat)
 	}
 	bot.SetSink(a.commands)
 	a.guard = guard.New(bot, a.spaces, a.bus, a.log)

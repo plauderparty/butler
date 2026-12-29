@@ -43,11 +43,10 @@ type CallMember struct {
 // JoinSource records why Butler is joined to a room. It is persisted with the
 // room mirror and used to distinguish feature-managed memberships from invites.
 const (
-	JoinSourceOwnerInvite      = "invite:owner"
-	JoinSourceDMInvite         = "invite:dm"
-	JoinSourceVerification     = "verify"
-	JoinSourceRejoin           = "rejoin"
-	JoinSourceFeatureBotFollow = "feature:bot-follow"
+	JoinSourceOwnerInvite  = "invite:owner"
+	JoinSourceDMInvite     = "invite:dm"
+	JoinSourceVerification = "verify"
+	JoinSourceRejoin       = "rejoin"
 )
 
 // Durable room block reasons shared by state, guard and join handling.

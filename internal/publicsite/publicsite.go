@@ -384,7 +384,8 @@ func (s *Service) Status() Status {
 	if s.snap != nil {
 		st.Available = s.snap.Available
 		st.Communities = len(s.snap.Communities)
-		st.Rooms = s.snap.Total
+		st.Rooms = len(s.snap.Rooms)
+		st.Entries = s.snap.Total
 	}
 	return st
 }
@@ -393,6 +394,7 @@ type Status struct {
 	Available   bool
 	Communities int
 	Rooms       int
+	Entries     int
 	Refreshing  bool
 	LastError   string
 	LastAttempt time.Time

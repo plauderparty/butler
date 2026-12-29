@@ -208,7 +208,7 @@ func upInitial(app core.App) error {
 		text(pb.FieldJobKey, true),
 		jsonField(pb.FieldJobPayload),
 		jsonField(pb.FieldJobResult),
-		selectOne(pb.FieldStatus, pb.JobPending, pb.JobRunning, pb.JobFailed, pb.JobDone, pb.JobSkipped),
+		selectOne(pb.FieldStatus, pb.JobPending, pb.JobFailed, pb.JobDone, pb.JobSkipped),
 		integer(pb.FieldAttempts),
 		date(pb.FieldNextAttemptAt),
 		text(pb.FieldLastError, false),

@@ -238,7 +238,7 @@ func (f *Feature) joinEnabledParents(ctx context.Context, enabled map[id.RoomID]
 					}
 					continue
 				}
-				if framework.IsNotServerAdmin(err) {
+				if f.host.Members().IsNotServerAdmin(err) {
 					forcedAvailable = false
 					f.host.Members().InvalidateForcedJoin()
 				}
@@ -249,7 +249,7 @@ func (f *Feature) joinEnabledParents(ctx context.Context, enabled map[id.RoomID]
 				RoomID: parent.RoomID,
 				Via:    parent.Via,
 				Reason: "bot space parent follow",
-				Source: framework.JoinSourceFeatureBotFollow,
+				Source: framework.JoinSourceBotFollow,
 			}) {
 				f.log.Debug().Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Strs("via", parent.Via).Msg("queued join for parent Space")
 			}
@@ -408,7 +408,7 @@ func (w *spaceWalker) followJoined(parentID id.RoomID, child framework.Child) bo
 		// are traversed from the followed parent's m.space.child declaration.
 		key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
 		w.logSkip(parentID, child, key, "private room lacks reciprocal Space link")
-		if rec.claimed || info.JoinSource == framework.JoinSourceFeatureBotFollow {
+		if rec.claimed || info.JoinSource == framework.JoinSourceBotFollow {
 			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room is not verified by the Space")
 		} else {
 			w.f.deleteRecord(rec)
@@ -416,7 +416,7 @@ func (w *spaceWalker) followJoined(parentID id.RoomID, child framework.Child) bo
 		}
 		return false
 	}
-	claimed := rec.claimed || info.JoinSource == framework.JoinSourceFeatureBotFollow
+	claimed := rec.claimed || info.JoinSource == framework.JoinSourceBotFollow
 	if claimed && !rec.claimed {
 		w.f.log.Info().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Str("join_source", info.JoinSource).Msg("bot is following room")
 	}
@@ -506,7 +506,7 @@ func (w *spaceWalker) queueJoin(parentID id.RoomID, child framework.Child) {
 		RoomID: child.RoomID,
 		Via:    child.Via,
 		Reason: "bot space follow",
-		Source: framework.JoinSourceFeatureBotFollow,
+		Source: framework.JoinSourceBotFollow,
 	}
 	req.OnFailure = func(err error) {
 		if framework.IsRoomUnresolvableError(err) {
@@ -522,7 +522,7 @@ func (w *spaceWalker) forcedJoinChild(parentID id.RoomID, child framework.Child,
 	roomID := child.RoomID
 	w.f.reasons.Clear(key)
 	if err := w.f.forcedJoinBot(w.ctx, roomID, child.Via); err != nil {
-		if framework.IsNotServerAdmin(err) {
+		if w.f.host.Members().IsNotServerAdmin(err) {
 			w.forcedAvailable = false
 			w.f.host.Members().InvalidateForcedJoin()
 		}
@@ -584,7 +584,7 @@ func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID, via []str
 	if err := f.host.Members().JoinLocalUser(ctx, roomID, botID, via...); err != nil {
 		return err
 	}
-	if err := f.host.Rooms().RefreshState(ctx, roomID, framework.JoinSourceFeatureBotFollow); err != nil {
+	if err := f.host.Rooms().RefreshState(ctx, roomID, framework.JoinSourceBotFollow); err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to refresh state after forced bot join")
 		return err
 	}
@@ -593,7 +593,7 @@ func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID, via []str
 
 func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID, reason string) {
 	info, ok := f.host.Rooms().Info(roomID)
-	if ok && info.Membership == event.MembershipJoin && !info.OwnerKicked && info.JoinSource == framework.JoinSourceFeatureBotFollow {
+	if ok && info.Membership == event.MembershipJoin && !info.OwnerKicked && info.JoinSource == framework.JoinSourceBotFollow {
 		if !f.referencedByAnotherSpace(spaceID, roomID) {
 			if err := f.host.Actions().Leave(ctx, roomID, reason); err != nil {
 				f.log.Warn().Err(err).Str("space_id", string(spaceID)).Str("room_id", string(roomID)).Msg("failed to leave managed room")

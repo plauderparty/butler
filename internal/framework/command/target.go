@@ -14,7 +14,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	"github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/spaces"
 )
@@ -146,7 +145,7 @@ func (r *Router) resolveRoomID(ctx context.Context, raw string) (id.RoomID, erro
 }
 
 func (r *Router) targetPrompt(actor id.UserID, manifest framework.Manifest, spec framework.CommandSpec) string {
-	candidates := r.candidates(actor, spec.Targets, spec.MinimumRole(manifest), spec)
+	candidates := r.candidates(actor, manifest, spec)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s needs a target. Which Space or room should it apply to?\n", manifest.Name)
 	if len(candidates) == 0 {
@@ -165,7 +164,7 @@ type candidate struct {
 	kind spaces.Kind
 }
 
-func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind, required access.Role, spec framework.CommandSpec) []candidate {
+func (r *Router) candidates(actor id.UserID, manifest framework.Manifest, spec framework.CommandSpec) []candidate {
 	seen := map[id.RoomID]bool{}
 	out := make([]candidate, 0)
 	for _, roomID := range r.bot.RoomIDs() {
@@ -174,10 +173,7 @@ func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind, required acc
 			continue
 		}
 		kind := spaces.KindFor(info)
-		if len(allowed) > 0 && !targetAllowed(allowed, kind) {
-			continue
-		}
-		if !r.roleFor(actor, kind, info.RoomID, spec).AtLeast(required) {
+		if !r.roleAllowed(actor, kind, info.RoomID, manifest, spec) {
 			continue
 		}
 		if seen[info.RoomID] {
@@ -199,7 +195,7 @@ func (r *Router) candidates(actor id.UserID, allowed []spaces.Kind, required acc
 }
 
 func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, manifest framework.Manifest, spec framework.CommandSpec, text string) (framework.Target, error) {
-	candidates := r.candidates(actor, spec.Targets, spec.MinimumRole(manifest), spec)
+	candidates := r.candidates(actor, manifest, spec)
 	if n, err := strconv.Atoi(text); err == nil && n >= 1 && n <= len(candidates) {
 		c := candidates[n-1]
 		return r.expand(ctx, spaces.Target{Kind: c.kind, ID: c.info.RoomID}), nil
@@ -216,13 +212,4 @@ func (r *Router) targetFromDMReply(ctx context.Context, actor id.UserID, manifes
 		return framework.Target{}, fmt.Errorf("butler is not joined to %s", roomID)
 	}
 	return r.expand(ctx, spaces.Target{Kind: spaces.KindFor(info), ID: roomID}), nil
-}
-
-func targetAllowed(allowed []spaces.Kind, kind spaces.Kind) bool {
-	for _, k := range allowed {
-		if k == kind {
-			return true
-		}
-	}
-	return len(allowed) == 0
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"maunium.net/go/mautrix/event"
@@ -18,6 +17,12 @@ import (
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
+// ChatActorAllowed applies the admission gate for natural-language chat.
+// Direct chats require an operator or a verified owner of a known target.
+// Group chats require the sender to be allowed to use at least one chat-enabled
+// feature in the current room scope; individual command permissions and
+// channel policies are still enforced per feature.
+
 func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) bool {
 	if actor == "" || actor == r.bot.UserID() {
 		return false
@@ -27,12 +32,7 @@ func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) 
 		return false
 	}
 	if isDM {
-		for _, owner := range r.bot.Config().Bot.OwnerMXIDs {
-			if id.UserID(owner) == actor {
-				return true
-			}
-		}
-		return r.spaces.OwnsAnyKnownTarget(actor)
+		return r.actorInDM(actor)
 	}
 	for _, manifest := range r.registry.Features() {
 		if r.featureChatAvailable(manifest, roomID, actor, isDM) {
@@ -51,7 +51,7 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 		if msg.Feature != "" && manifest.Key != msg.Feature {
 			continue
 		}
-		if !r.featureChatAvailable(manifest, msg.RoomID, msg.Actor, msg.IsDM) {
+		if !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
 			continue
 		}
 		added := false
@@ -93,52 +93,31 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 	return view
 }
 
-func (r *Router) featureChatAvailable(manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
+func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomID, isDM bool) bool {
 	if !manifest.Chat.Enabled() {
 		return false
 	}
-	if !isDM {
-		ok, _ := r.channelPolicy(manifest, roomID, "", true)
-		if !ok {
-			return false
-		}
+	if isDM {
+		return true
 	}
-	// A feature with no chat-visible commands cannot offer anything yet.
+	ok, _ := r.channelPolicy(manifest, roomID, "", true)
+	return ok
+}
+
+func (r *Router) featureChatAvailable(manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
+	if !r.chatFeatureAllowed(manifest, roomID, isDM) {
+		return false
+	}
+	msg := ChatMessage{RoomID: roomID, Actor: actor, IsDM: isDM}
 	for _, spec := range r.registry.Commands(manifest.Key) {
-		if !spec.HiddenFromChat && r.actorEligibleForCommand(manifest, spec, actor, roomID, isDM) {
+		if !spec.HiddenFromChat && r.commandUsableInChat(manifest, spec, msg) {
 			return true
 		}
 	}
 	return false
 }
 
-func (r *Router) actorEligibleForCommand(manifest framework.Manifest, spec framework.CommandSpec, actor id.UserID, roomID id.RoomID, isDM bool) bool {
-	required := spec.MinimumRole(manifest)
-	if isDM {
-		return r.actorInDM(actor)
-	}
-	info, ok := r.bot.RoomInfo(roomID)
-	if !ok || info.Membership != event.MembershipJoin {
-		return false
-	}
-	kind := spaces.KindFor(info)
-	if !targetAllowed(spec.Targets, kind) {
-		return false
-	}
-	return r.roleFor(actor, kind, roomID, spec).AtLeast(required)
-}
-
-func (r *Router) actorInDM(actor id.UserID) bool {
-	for _, owner := range r.bot.Config().Bot.OwnerMXIDs {
-		if id.UserID(owner) == actor {
-			return true
-		}
-	}
-	return r.spaces.OwnsAnyKnownTarget(actor)
-}
-
 func (r *Router) commandUsableInChat(manifest framework.Manifest, spec framework.CommandSpec, msg ChatMessage) bool {
-	required := spec.MinimumRole(manifest)
 	if msg.IsDM {
 		return r.actorInDM(msg.Actor)
 	}
@@ -147,54 +126,11 @@ func (r *Router) commandUsableInChat(manifest framework.Manifest, spec framework
 		return false
 	}
 	kind := spaces.KindFor(info)
-	if !targetAllowed(spec.Targets, kind) {
-		return false
-	}
-	if !r.roleFor(msg.Actor, kind, msg.RoomID, spec).AtLeast(required) {
+	if !r.roleAllowed(msg.Actor, kind, msg.RoomID, manifest, spec) {
 		return false
 	}
 	ok, _ = r.channelPolicy(manifest, msg.RoomID, spec.Name, false)
 	return ok
-}
-
-// channelPolicy evaluates an owner-configured channel policy. It only narrows
-// permissions: Matrix role checks remain mandatory.
-func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, command string, chat bool) (bool, string) {
-	st := r.registry.Store()
-	if st == nil {
-		return manifest.ChannelAccess != framework.ChannelAllowlist, "channel policies unavailable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	policy, exists, err := st.GetPolicy(ctx, manifest.Key, roomID)
-	if err != nil {
-		return false, "policy lookup failed"
-	}
-	if !exists {
-		if manifest.ChannelAccess == framework.ChannelAllowlist {
-			return false, "feature is not enabled in this channel"
-		}
-		return true, ""
-	}
-	if !policy.Allowed {
-		return false, "feature is disabled in this channel"
-	}
-	if command != "" && len(policy.Commands) > 0 {
-		allowed := false
-		for _, name := range policy.Commands {
-			if name == command {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false, "command is not enabled in this channel"
-		}
-	}
-	if chat && policy.Chat == "deny" {
-		return false, "chat is disabled for this feature in this channel"
-	}
-	return true, ""
 }
 
 func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
@@ -358,7 +294,7 @@ func (r *Router) SubmitChatAction(ctx context.Context, msg ChatMessage, action C
 }
 
 func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, target framework.Target) (string, bool) {
-	if problem := r.invocationError(spec, manifest, target, msg.Actor, msg.RoomID, msg.IsDM); problem != "" {
+	if _, problem := r.invocationError(spec, manifest, target, msg.Actor, msg.RoomID, msg.IsDM); problem != "" {
 		return r.send(ctx, msg.Event, problem, "assistant")
 	}
 	if spec.Effect == framework.EffectReadOnly {
