@@ -224,6 +224,10 @@ func IsHydrationBlocked(info RoomInfo) bool {
 // transaction mode (no /sync join state) and immediately after a direct join
 // so policy checks never depend on the next sync batch arriving first.
 func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
+	return b.hydrateRoomStateMatching(ctx, roomID, nil)
+}
+
+func (b *Bot) hydrateRoomStateMatching(ctx context.Context, roomID id.RoomID, include func(*event.Event) bool) error {
 	if roomID == "" {
 		return errors.New("empty room id")
 	}
@@ -246,6 +250,9 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 		}
 		if evt.RoomID == "" {
 			evt.RoomID = roomID
+		}
+		if include != nil && !include(evt) {
+			continue
 		}
 		prepareTransactionEvent(evt, false)
 		b.processor.Dispatch(stateCtx, evt)

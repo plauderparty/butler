@@ -60,6 +60,7 @@ func upInitial(app core.App) error {
 		boolean(pb.FieldIsDirect),
 		boolean(pb.FieldEncrypted),
 		text(pb.FieldJoinRule, false),
+		jsonField(pb.FieldJoinRuleAllows),
 		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
 		integer(pb.FieldBotPowerLevel),
 		jsonField(pb.FieldPowerLevels),

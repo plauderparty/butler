@@ -173,6 +173,27 @@ func (b *Bot) InviteUser(ctx context.Context, roomID id.RoomID, userID id.UserID
 	return err
 }
 
+// RefreshRoomMetadata refreshes room metadata (join rules, hierarchy links,
+// names and call state) without replaying the full member list. Member state is
+// reconciled separately and must not be replaced by a metadata refresh.
+func (b *Bot) RefreshRoomMetadata(ctx context.Context, roomID id.RoomID) error {
+	return b.hydrateRoomStateMatching(ctx, roomID, func(evt *event.Event) bool {
+		if evt == nil {
+			return false
+		}
+		switch evt.Type {
+		case event.StateCreate, event.StateJoinRules, event.StateRoomName, event.StateTopic,
+			event.StateCanonicalAlias, event.StatePowerLevels, event.StateEncryption,
+			event.StateTombstone, event.StateSpaceChild, event.StateSpaceParent, stateCallMember:
+			return true
+		case event.StateMember:
+			return evt.StateKey != nil && *evt.StateKey == string(b.UserID())
+		default:
+			return false
+		}
+	})
+}
+
 // RefreshRoomState fetches and folds the room state without issuing a join.
 // It is used after a homeserver-specific forced join for the bot itself.
 func (b *Bot) RefreshRoomState(ctx context.Context, roomID id.RoomID, source string) error {

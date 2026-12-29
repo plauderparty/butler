@@ -83,6 +83,8 @@ type Bot struct {
 
 	onConnectedMu sync.RWMutex
 	onConnected   []func(context.Context) error
+	onReadyMu     sync.RWMutex
+	onReady       []func(context.Context) error
 
 	startedAt   time.Time
 	lastSyncAt  atomic.Int64
@@ -161,6 +163,29 @@ func (b *Bot) runConnectedHooks(ctx context.Context) {
 	for _, fn := range hooks {
 		if err := fn(ctx); err != nil {
 			b.log.Warn().Err(err).Msg("connected service hook failed")
+		}
+	}
+}
+
+// OnReady registers a hook invoked after the room and member caches have been
+// loaded and reconciled for a connection. It runs before sync/transactions are
+// served and again after every reconnect.
+func (b *Bot) OnReady(fn func(context.Context) error) {
+	if fn == nil {
+		return
+	}
+	b.onReadyMu.Lock()
+	b.onReady = append(b.onReady, fn)
+	b.onReadyMu.Unlock()
+}
+
+func (b *Bot) runReadyHooks(ctx context.Context) {
+	b.onReadyMu.RLock()
+	hooks := append([]func(context.Context) error(nil), b.onReady...)
+	b.onReadyMu.RUnlock()
+	for _, fn := range hooks {
+		if err := fn(ctx); err != nil {
+			b.log.Warn().Err(err).Msg("ready service hook failed")
 		}
 	}
 }
@@ -368,6 +393,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.loadRoomCache(ctx)
 	b.reconcileJoinedRooms(ctx)
 	b.reconcileMemberCache(ctx)
+	b.runReadyHooks(ctx)
 
 	b.workers.Do(func() {
 		startWorker := func(run func(context.Context)) {

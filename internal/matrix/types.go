@@ -53,16 +53,17 @@ const (
 
 // RoomInfo is the in-memory mirror of room state.
 type RoomInfo struct {
-	RoomID      id.RoomID
-	Alias       id.RoomAlias
-	Name        string
-	Topic       string
-	Type        string // room | space | dm | call
-	IsDirect    bool
-	Encrypted   bool
-	JoinRule    event.JoinRule
-	Membership  event.Membership
-	PowerLevels *event.PowerLevelsEventContent
+	RoomID         id.RoomID
+	Alias          id.RoomAlias
+	Name           string
+	Topic          string
+	Type           string // room | space | dm | call
+	IsDirect       bool
+	Encrypted      bool
+	JoinRule       event.JoinRule
+	JoinRuleAllows []id.RoomID
+	Membership     event.Membership
+	PowerLevels    *event.PowerLevelsEventContent
 
 	Creator            id.UserID
 	AdditionalCreators []id.UserID

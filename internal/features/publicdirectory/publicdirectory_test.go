@@ -15,6 +15,7 @@ import (
 	"github.com/plauderparty/butler/internal/feature"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
+	"github.com/plauderparty/butler/internal/recordutil"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
 	"github.com/plauderparty/butler/internal/testsupport"
@@ -62,6 +63,7 @@ func newFixture(t *testing.T, global bool) *fixture {
 	if err := f.host.SetEnabled(spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
 		t.Fatal(err)
 	}
+	ff.f.ready.Store(true)
 	return ff
 }
 
@@ -163,5 +165,278 @@ func TestEnableCommandRequiresGlobalSwitch(t *testing.T) {
 	}
 	if _, err := fx.f.Build(context.Background()); err == nil {
 		t.Fatal("build succeeded while server-wide directory switch was off")
+	}
+}
+
+func buildSnapshot(t *testing.T, f *Feature) *publicsite.Snapshot {
+	t.Helper()
+	snap, err := f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicsite.SortAndIndex(snap)
+	return snap
+}
+
+func TestRestrictedAndKnockRestrictedChannelsInPublicSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+
+	restricted := id.RoomID("!restricted:test")
+	knockRestricted := id.RoomID("!knockrestricted:test")
+	knock := id.RoomID("!knock:test")
+	invite := id.RoomID("!inviteonly:test")
+	for _, room := range []id.RoomID{restricted, knockRestricted, knock, invite} {
+		testsupport.Room(t, fx.fx.Bot, room, string(room), "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+		testsupport.Child(t, fx.fx.Bot, fx.root, room, true)
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, restricted, event.JoinRuleRestricted, fx.root)
+	testsupport.JoinRule(t, fx.fx.Bot, knockRestricted, event.JoinRuleKnockRestricted, fx.root)
+	testsupport.JoinRule(t, fx.fx.Bot, knock, event.JoinRuleKnock)
+	testsupport.JoinRule(t, fx.fx.Bot, invite, event.JoinRuleInvite)
+
+	snap := buildSnapshot(t, fx.f)
+	for _, room := range []id.RoomID{restricted, knockRestricted} {
+		entry := child(snap, room)
+		if entry == nil || !entry.Listed || !entry.Public || entry.Manual {
+			t.Fatalf("publicly joinable restricted channel %s = %+v", room, entry)
+		}
+	}
+	for _, room := range []id.RoomID{knock, invite} {
+		if entry := child(snap, room); entry != nil {
+			t.Fatalf("non-public channel %s listed by default: %+v", room, entry)
+		}
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, knock, true, map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	snap = buildSnapshot(t, fx.f)
+	entry := child(snap, knock)
+	if entry == nil || !entry.Listed || entry.Public || !entry.Manual {
+		t.Fatalf("manually listed knock channel = %+v", entry)
+	}
+}
+
+func TestRestrictedChannelNeedsPubliclyJoinableSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	// Root Space remains invite-only.
+	restricted := id.RoomID("!restricted-private-space:test")
+	testsupport.Room(t, fx.fx.Bot, restricted, "Restricted", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, restricted, event.JoinRuleRestricted, fx.root)
+	testsupport.Child(t, fx.fx.Bot, fx.root, restricted, true)
+
+	if entry := child(buildSnapshot(t, fx.f), restricted); entry != nil {
+		t.Fatalf("restricted channel in invite-only Space was listed: %+v", entry)
+	}
+}
+
+func TestPublicSpaceRecursionAndUnsafeAllowReferences(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+
+	sub := id.RoomID("!sub:test")
+	deep := id.RoomID("!deep:test")
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, sub, event.JoinRuleRestricted, fx.root)
+	testsupport.Child(t, fx.fx.Bot, fx.root, sub, true)
+	testsupport.Room(t, fx.fx.Bot, deep, "Deep", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, deep, event.JoinRuleRestricted, sub)
+	testsupport.Child(t, fx.fx.Bot, sub, deep, true)
+
+	inviteSpace := id.RoomID("!invitespace:test")
+	unknown := id.RoomID("!unknownref:test")
+	nonSpace := id.RoomID("!nonspace:test")
+	outside := id.RoomID("!outside:test")
+	cycleA := id.RoomID("!cyclea:test")
+	cycleB := id.RoomID("!cycleb:test")
+	for _, space := range []id.RoomID{inviteSpace, cycleA, cycleB} {
+		testsupport.Room(t, fx.fx.Bot, space, string(space), "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, cycleA, event.JoinRuleRestricted, cycleB)
+	testsupport.JoinRule(t, fx.fx.Bot, cycleB, event.JoinRuleRestricted, cycleA)
+	testsupport.Child(t, fx.fx.Bot, fx.root, cycleA, true)
+
+	testsupport.Room(t, fx.fx.Bot, nonSpace, "Public room", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, nonSpace, true)
+	testsupport.Room(t, fx.fx.Bot, outside, "Outside", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, outside, event.JoinRuleRestricted, inviteSpace)
+	testsupport.Child(t, fx.fx.Bot, fx.root, outside, true)
+
+	for name, allowed := range map[string]id.RoomID{
+		"!unknown:test":          unknown,
+		"!nonspace-ref:test":     nonSpace,
+		"!invite-space-ref:test": inviteSpace,
+	} {
+		room := id.RoomID(name)
+		testsupport.Room(t, fx.fx.Bot, room, string(room), "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+		testsupport.JoinRule(t, fx.fx.Bot, room, event.JoinRuleRestricted, allowed)
+		testsupport.Child(t, fx.fx.Bot, fx.root, room, true)
+	}
+
+	snap := buildSnapshot(t, fx.f)
+	for _, room := range []id.RoomID{sub, deep} {
+		entry := child(snap, room)
+		if entry == nil || !entry.Listed || !entry.Public {
+			t.Fatalf("recursive publicly joinable room %s = %+v", room, entry)
+		}
+	}
+	for _, room := range []id.RoomID{
+		outside, cycleA,
+		id.RoomID("!unknown:test"), id.RoomID("!nonspace-ref:test"), id.RoomID("!invite-space-ref:test"),
+	} {
+		if entry := child(snap, room); entry != nil {
+			t.Fatalf("unsafe or non-public restricted room %s listed: %+v", room, entry)
+		}
+	}
+}
+
+func TestJoinRuleEventsUpdateListing(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	channel := id.RoomID("!channel:test")
+	testsupport.Room(t, fx.fx.Bot, channel, "Channel", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleRestricted, fx.root)
+	testsupport.Child(t, fx.fx.Bot, fx.root, channel, true)
+
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed {
+		t.Fatalf("restricted channel not listed initially: %+v", entry)
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleInvite)
+	if entry := child(buildSnapshot(t, fx.f), channel); entry != nil {
+		t.Fatalf("invite-only channel still listed: %+v", entry)
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleKnockRestricted, fx.root)
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed || !entry.Public {
+		t.Fatalf("knock_restricted channel not listed after update: %+v", entry)
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRuleInvite)
+	if entry := child(buildSnapshot(t, fx.f), channel); entry != nil {
+		t.Fatalf("channel remained listed after parent Space became invite-only: %+v", entry)
+	}
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed {
+		t.Fatalf("channel not relisted after parent Space became public: %+v", entry)
+	}
+}
+
+func TestHierarchyChildrenUseEffectiveJoinRules(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	hs := testsupport.NewFakeHomeserver(t)
+
+	restricted := id.RoomID("!hrestricted:test")
+	hiddenKnock := id.RoomID("!hhiddenknock:test")
+	hiddenUnknown := id.RoomID("!hhiddenunknown:test")
+	subSpace := id.RoomID("!hsubspace:test")
+	hiddenSpace := id.RoomID("!hhiddenspace:test")
+	grand := id.RoomID("!hgrand:test")
+	hiddenGrand := id.RoomID("!hhiddengrand:test")
+	siblingSpace := id.RoomID("!hsibling:test")
+	siblingRestricted := id.RoomID("!hsiblingrestricted:test")
+
+	hs.SetHierarchy(fx.root,
+		// A restricted room may reference a public Space returned later in the
+		// same hierarchy response.
+		testsupport.FakeHierarchyRoom{RoomID: siblingRestricted, Name: "Sibling restricted", JoinRule: event.JoinRuleRestricted, AllowedRoomIDs: []id.RoomID{siblingSpace}},
+		testsupport.FakeHierarchyRoom{RoomID: siblingSpace, Name: "Sibling Space", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+		testsupport.FakeHierarchyRoom{RoomID: restricted, Name: "Restricted", JoinRule: event.JoinRuleRestricted, AllowedRoomIDs: []id.RoomID{fx.root}, NumJoinedMembers: 3},
+		testsupport.FakeHierarchyRoom{RoomID: hiddenKnock, Name: "Knock", JoinRule: event.JoinRuleKnock},
+		testsupport.FakeHierarchyRoom{RoomID: hiddenUnknown, Name: "Unknown ref", JoinRule: event.JoinRuleRestricted, AllowedRoomIDs: []id.RoomID{"!missing:test"}},
+		testsupport.FakeHierarchyRoom{RoomID: subSpace, Name: "Public sub-Space", JoinRule: event.JoinRulePublic, RoomType: "m.space"},
+		testsupport.FakeHierarchyRoom{RoomID: hiddenSpace, Name: "Invite sub-Space", JoinRule: event.JoinRuleInvite, RoomType: "m.space"},
+	)
+	hs.SetHierarchy(subSpace,
+		testsupport.FakeHierarchyRoom{RoomID: grand, Name: "Grandchild", JoinRule: event.JoinRuleKnockRestricted, AllowedRoomIDs: []id.RoomID{subSpace}},
+		testsupport.FakeHierarchyRoom{RoomID: hiddenGrand, Name: "Hidden grandchild", JoinRule: event.JoinRuleKnock},
+	)
+	hs.SetHierarchy(hiddenSpace,
+		testsupport.FakeHierarchyRoom{RoomID: id.RoomID("!hleaked:test"), Name: "Must not leak", JoinRule: event.JoinRulePublic},
+	)
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+
+	snap := buildSnapshot(t, fx.f)
+	for _, room := range []id.RoomID{restricted, siblingRestricted, siblingSpace, subSpace, grand} {
+		entry := child(snap, room)
+		if entry == nil || !entry.Listed || !entry.Public {
+			t.Fatalf("hierarchy room %s = %+v", room, entry)
+		}
+	}
+	for _, room := range []id.RoomID{hiddenKnock, hiddenUnknown, hiddenSpace, hiddenGrand, id.RoomID("!hleaked:test")} {
+		if entry := child(snap, room); entry != nil {
+			t.Fatalf("hidden hierarchy room %s listed: %+v", room, entry)
+		}
+	}
+}
+
+func TestReconcileRefreshesPersistedRulesAndHidesFailures(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	channel := id.RoomID("!channel:test")
+	testsupport.Room(t, fx.fx.Bot, channel, "Channel", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleRestricted, fx.root)
+	testsupport.Child(t, fx.fx.Bot, fx.root, channel, true)
+
+	rec, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionRooms,
+		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(channel)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.GetString(pb.FieldJoinRule); got != string(event.JoinRuleRestricted) {
+		t.Fatalf("persisted join rule = %q", got)
+	}
+	var allows []id.RoomID
+	recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &allows)
+	if len(allows) != 1 || allows[0] != fx.root {
+		t.Fatalf("persisted join rule allows = %+v", allows)
+	}
+
+	failing := id.RoomID("!failing:test")
+	testsupport.Room(t, fx.fx.Bot, failing, "Failing", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, failing, true)
+
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.SetRoomState(channel, testsupport.FakeStateEvent{
+		Type: event.StateJoinRules.Type, StateKey: "", Sender: fx.owner,
+		Content: map[string]any{"join_rule": string(event.JoinRuleInvite)},
+	})
+	hs.SetStateStatus(failing, 500)
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+
+	fx.f.ready.Store(false)
+	fx.f.reconcile(context.Background())
+	fx.f.ready.Store(true)
+	snap := buildSnapshot(t, fx.f)
+	if entry := child(snap, channel); entry != nil {
+		t.Fatalf("channel stayed listed after reconcile changed rule to invite: %+v", entry)
+	}
+	if entry := child(snap, failing); entry != nil {
+		t.Fatalf("channel with failed startup refresh was trusted: %+v", entry)
+	}
+
+	rec, err = fx.fx.App.FindFirstRecordByFilter(pb.CollectionRooms,
+		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(channel)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.GetString(pb.FieldJoinRule); got != string(event.JoinRuleInvite) {
+		t.Fatalf("refreshed join rule = %q", got)
+	}
+	allows = nil
+	recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &allows)
+	if len(allows) != 0 {
+		t.Fatalf("stale join rule allows survived refresh: %+v", allows)
+	}
+
+	// A later retry clears the fail-closed state once the homeserver recovers.
+	hs.SetStateStatus(failing, 0)
+	hs.SetRoomState(failing, testsupport.FakeStateEvent{
+		Type: event.StateJoinRules.Type, StateKey: "", Sender: fx.owner,
+		Content: map[string]any{"join_rule": string(event.JoinRulePublic)},
+	})
+	if !fx.f.retryStale(context.Background()) {
+		t.Fatal("retryStale did not recover the previously failed room")
+	}
+	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil || !entry.Listed {
+		t.Fatalf("recovered room not listed after retry: %+v", entry)
 	}
 }

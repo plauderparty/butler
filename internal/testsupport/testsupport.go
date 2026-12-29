@@ -125,6 +125,21 @@ func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind str
 	}
 }
 
+// JoinRule replaces a room's m.room.join_rules state, including optional
+// m.room.membership allow entries.
+func JoinRule(t *testing.T, bot *matrix.Bot, roomID id.RoomID, rule event.JoinRule, allowed ...id.RoomID) {
+	t.Helper()
+	content := map[string]any{"join_rule": string(rule)}
+	if len(allowed) > 0 {
+		entries := make([]map[string]any, 0, len(allowed))
+		for _, room := range allowed {
+			entries = append(entries, map[string]any{"type": string(event.JoinRuleAllowRoomMembership), "room_id": string(room)})
+		}
+		content["allow"] = entries
+	}
+	State(t, bot, roomID, event.StateJoinRules, "", content)
+}
+
 func Member(t *testing.T, bot *matrix.Bot, roomID id.RoomID, userID id.UserID, membership string) {
 	t.Helper()
 	State(t, bot, roomID, event.StateMember, string(userID), map[string]any{"membership": membership})
@@ -156,6 +171,18 @@ type FakeStateEvent struct {
 	Content  map[string]any
 }
 
+// FakeHierarchyRoom describes one child room returned by /hierarchy.
+type FakeHierarchyRoom struct {
+	RoomID           id.RoomID
+	Name             string
+	Topic            string
+	CanonicalAlias   id.RoomAlias
+	JoinRule         event.JoinRule
+	AllowedRoomIDs   []id.RoomID
+	RoomType         string
+	NumJoinedMembers int
+}
+
 // AdminJoinCall records one forced-join admin API request.
 type AdminJoinCall struct {
 	RoomID     id.RoomID
@@ -181,6 +208,8 @@ type FakeHomeserver struct {
 	invites                    map[id.RoomID]int
 	aliases                    map[id.RoomAlias]id.RoomID
 	state                      map[id.RoomID][]FakeStateEvent
+	stateStatus                map[id.RoomID]int
+	hierarchy                  map[id.RoomID][]FakeHierarchyRoom
 	members                    map[id.RoomID]map[id.UserID]event.Membership
 	probeStatus                int
 	adminJoinResults           map[id.RoomID]adminJoinResult
@@ -193,6 +222,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
+		stateStatus: map[id.RoomID]int{}, hierarchy: map[id.RoomID][]FakeHierarchyRoom{},
 		members:                    map[id.RoomID]map[id.UserID]event.Membership{},
 		adminJoinResults:           map[id.RoomID]adminJoinResult{},
 		adminJoinAffectsMembership: true,
@@ -310,11 +340,45 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"chunk": chunk})
+		case strings.HasSuffix(path, "/hierarchy"):
+			room := roomBetween(path, "/rooms/", "/hierarchy")
+			f.mu.Lock()
+			rooms := append([]FakeHierarchyRoom(nil), f.hierarchy[room]...)
+			f.mu.Unlock()
+			out := make([]map[string]any, 0, len(rooms))
+			for _, room := range rooms {
+				item := map[string]any{
+					"room_id":            string(room.RoomID),
+					"name":               room.Name,
+					"topic":              room.Topic,
+					"canonical_alias":    string(room.CanonicalAlias),
+					"join_rule":          string(room.JoinRule),
+					"num_joined_members": room.NumJoinedMembers,
+				}
+				if room.RoomType != "" {
+					item["room_type"] = room.RoomType
+				}
+				if len(room.AllowedRoomIDs) > 0 {
+					allowed := make([]string, 0, len(room.AllowedRoomIDs))
+					for _, allowedRoom := range room.AllowedRoomIDs {
+						allowed = append(allowed, string(allowedRoom))
+					}
+					item["allowed_room_ids"] = allowed
+				}
+				out = append(out, item)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rooms": out})
 		case strings.HasSuffix(path, "/state"):
 			room := roomBetween(path, "/rooms/", "/state")
 			f.mu.Lock()
+			status := f.stateStatus[room]
 			events := append([]FakeStateEvent(nil), f.state[room]...)
 			f.mu.Unlock()
+			if status != 0 {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": "M_UNKNOWN", "error": "state unavailable"})
+				return
+			}
 			out := make([]map[string]any, 0, len(events))
 			for i, evt := range events {
 				sender := evt.Sender
@@ -421,6 +485,20 @@ func (f *FakeHomeserver) SetAlias(alias id.RoomAlias, room id.RoomID) {
 func (f *FakeHomeserver) SetRoomState(room id.RoomID, events ...FakeStateEvent) {
 	f.mu.Lock()
 	f.state[room] = append([]FakeStateEvent(nil), events...)
+	f.mu.Unlock()
+}
+
+// SetStateStatus makes /rooms/{room}/state fail with the given HTTP status.
+func (f *FakeHomeserver) SetStateStatus(room id.RoomID, status int) {
+	f.mu.Lock()
+	f.stateStatus[room] = status
+	f.mu.Unlock()
+}
+
+// SetHierarchy configures the direct children returned by /rooms/{room}/hierarchy.
+func (f *FakeHomeserver) SetHierarchy(room id.RoomID, children ...FakeHierarchyRoom) {
+	f.mu.Lock()
+	f.hierarchy[room] = append([]FakeHierarchyRoom(nil), children...)
 	f.mu.Unlock()
 }
 

@@ -80,6 +80,7 @@ const (
 	FieldIsDirect           = "is_direct"
 	FieldEncrypted          = "encrypted"
 	FieldJoinRule           = "join_rule"
+	FieldJoinRuleAllows     = "join_rule_allows"
 	FieldBotPowerLevel      = "bot_power_level"
 	FieldPowerLevels        = "power_levels"
 	FieldCreator            = "creator"

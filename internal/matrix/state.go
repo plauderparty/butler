@@ -81,7 +81,9 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 			}
 			dirty = true
 		case event.StateJoinRules:
-			info.JoinRule = evt.Content.AsJoinRules().JoinRule
+			content := evt.Content.AsJoinRules()
+			info.JoinRule = content.JoinRule
+			info.JoinRuleAllows = joinRuleAllows(content)
 			dirty = true
 		case event.StatePowerLevels:
 			info.PowerLevels = evt.Content.AsPowerLevels()
@@ -188,6 +190,28 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 	}
 }
 
+func joinRuleAllows(content *event.JoinRulesEventContent) []id.RoomID {
+	if content == nil || len(content.Allow) == 0 {
+		return nil
+	}
+	seen := make(map[id.RoomID]struct{}, len(content.Allow))
+	out := make([]id.RoomID, 0, len(content.Allow))
+	for _, allow := range content.Allow {
+		if allow.Type != event.JoinRuleAllowRoomMembership || allow.RoomID == "" {
+			continue
+		}
+		if _, exists := seen[allow.RoomID]; exists {
+			continue
+		}
+		seen[allow.RoomID] = struct{}{}
+		out = append(out, allow.RoomID)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func parseCallMember(raw map[string]any) (CallMember, bool) {
 	var best CallMember
 	if raw == nil {
@@ -248,6 +272,7 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 	}
 	out := *info
 	out.AdditionalCreators = append([]id.UserID(nil), info.AdditionalCreators...)
+	out.JoinRuleAllows = append([]id.RoomID(nil), info.JoinRuleAllows...)
 	out.SpaceChildren = make(map[id.RoomID]SpaceChild, len(info.SpaceChildren))
 	for k, v := range info.SpaceChildren {
 		v.Via = append([]string(nil), v.Via...)
@@ -392,7 +417,12 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	rec.Set(pb.FieldMembership, string(info.Membership))
 	rec.Set(pb.FieldBotPowerLevel, info.ActorPowerLevel(b.UserID()))
 	rec.Set(pb.FieldCreator, string(info.Creator))
+	joinRuleAllows := info.JoinRuleAllows
+	if joinRuleAllows == nil {
+		joinRuleAllows = []id.RoomID{}
+	}
 	setJSONFields(b, rec, map[string]any{
+		pb.FieldJoinRuleAllows:     joinRuleAllows,
 		pb.FieldPowerLevels:        info.PowerLevels,
 		pb.FieldAdditionalCreators: info.AdditionalCreators,
 		pb.FieldSpaceChildren:      info.SpaceChildren,
@@ -509,6 +539,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			SpaceParents:  make(map[id.RoomID]SpaceParent),
 			CallMembers:   make(map[id.UserID]CallMember),
 		}
+		recordutil.DecodeJSON(rec, pb.FieldJoinRuleAllows, &info.JoinRuleAllows)
 		recordutil.DecodeJSON(rec, pb.FieldPowerLevels, &info.PowerLevels)
 		recordutil.DecodeJSON(rec, pb.FieldAdditionalCreators, &info.AdditionalCreators)
 		recordutil.DecodeJSON(rec, pb.FieldSpaceChildren, &info.SpaceChildren)
