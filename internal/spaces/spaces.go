@@ -111,22 +111,31 @@ func (s *Service) Child(parentID, childID id.RoomID) (Child, bool) {
 
 func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.RoomID) Child {
 	ref := parent.SpaceChildren[childID]
-	via := matrixid.UniqueServerNames(ref.Via)
-	if len(via) == 0 {
-		server := matrixid.ServerName(string(childID))
-		if server == "" {
-			server = s.bot.Config().Matrix.ServerName
-		}
-		if server != "" {
-			via = []string{server}
+	childInfo, known := s.bot.RoomInfo(childID)
+	via := append([]string(nil), ref.Via...)
+	if known {
+		if parentRef, ok := childInfo.SpaceParents[parentID]; ok {
+			via = append(via, parentRef.Via...)
 		}
 	}
-	childInfo, known := s.bot.RoomInfo(childID)
-	child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}
+	child := Child{RoomID: childID, Via: routeServers(via, childID), Info: childInfo, Known: known}
 	if known {
 		child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
 	}
 	return child
+}
+
+// routeServers normalizes declared via servers and falls back only to the
+// homeserver embedded in legacy room IDs. Serverless room IDs carry no routing
+// information, so Butler's own homeserver is never invented as a candidate.
+func routeServers(via []string, roomID id.RoomID) []string {
+	out := matrixid.UniqueServerNames(via)
+	if len(out) == 0 {
+		if server := matrixid.ServerName(string(roomID)); server != "" {
+			out = []string{server}
+		}
+	}
+	return out
 }
 
 // JoinableRule reports whether a room can be joined without an invite.
@@ -407,13 +416,7 @@ func (s *Service) Parents(roomID id.RoomID) []Parent {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	out := make([]Parent, 0, len(ids))
 	for _, parentID := range ids {
-		via := matrixid.UniqueServerNames(viaByParent[parentID])
-		if len(via) == 0 {
-			if server := matrixid.ServerName(string(parentID)); server != "" {
-				via = []string{server}
-			}
-		}
-		out = append(out, Parent{RoomID: parentID, Via: via})
+		out = append(out, Parent{RoomID: parentID, Via: routeServers(viaByParent[parentID], parentID)})
 	}
 	return out
 }

@@ -97,6 +97,49 @@ func TestChildViaIgnoresEmptyServersAndFallsBack(t *testing.T) {
 	}
 }
 
+func TestChildViaForServerlessRoomDoesNotInventLocalServer(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!serverless-room-id-without-server")
+	owner := id.UserID("@owner:test")
+
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.State(t, fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"order": "a"})
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	ref, ok := svc.Child(root, child)
+	if !ok {
+		t.Fatal("child reference missing")
+	}
+	if len(ref.Via) != 0 {
+		t.Fatalf("child via = %#v, want no invented local server", ref.Via)
+	}
+}
+
+func TestChildViaCombinesParentAndChildRouting(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!child:remote.test")
+	owner := id.UserID("@owner:test")
+
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, child, "Child", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.State(t, fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"via": []string{"primary.test"}})
+	testsupport.State(t, fx.Bot, child, event.StateSpaceParent, string(root), map[string]any{"via": []string{"secondary.test", "primary.test"}})
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	ref, ok := svc.Child(root, child)
+	if !ok {
+		t.Fatal("child reference missing")
+	}
+	if len(ref.Via) != 2 || ref.Via[0] != "primary.test" || ref.Via[1] != "secondary.test" {
+		t.Fatalf("child via = %#v, want [primary.test secondary.test]", ref.Via)
+	}
+	if !ref.Reciprocal {
+		t.Fatal("combined child link is not reciprocal")
+	}
+}
+
 func TestTreeTraversesDeclaredSubSpaceWithoutReverseParent(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	owner := id.UserID("@owner:test")

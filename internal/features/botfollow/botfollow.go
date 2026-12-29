@@ -28,7 +28,10 @@ import (
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
-const Key = "bot-follow"
+const (
+	Key         = "bot-follow"
+	reasonNoVia = "Space child has no via servers"
+)
 
 type Feature struct {
 	host    *feature.Host
@@ -225,13 +228,13 @@ func (f *Feature) joinEnabledParents(ctx context.Context, enabled map[id.RoomID]
 				f.log.Debug().Err(err).Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Msg("forced parent Space join failed")
 			}
 			f.retries.Defer(key)
-			if len(parent.Via) > 0 && f.host.Bot().EnqueueJoin(matrix.JoinRequest{
+			if f.host.Bot().EnqueueJoin(matrix.JoinRequest{
 				RoomID: parent.RoomID,
 				Via:    parent.Via,
 				Reason: "bot space parent follow",
 				Source: matrix.JoinSourceFeatureBotFollow,
 			}) {
-				f.log.Debug().Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Msg("queued join for parent Space")
+				f.log.Debug().Str("parent_space_id", string(parent.RoomID)).Str("space_id", string(roomID)).Strs("via", parent.Via).Msg("queued join for parent Space")
 			}
 		}
 	}
@@ -353,6 +356,9 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 		}
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+	if len(child.Via) == 0 {
+		w.logSkip(child, key, reasonNoVia)
+	}
 	w.queueJoin(child)
 	return false
 }
@@ -416,6 +422,8 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 	switch {
 	case !w.f.retries.Ready(key):
 		reason = "join backoff active"
+	case len(child.Via) == 0:
+		reason = reasonNoVia
 	case !canForce:
 		reason = "private room lacks reciprocal Space link"
 	case !w.forcedAvailable:
@@ -449,18 +457,15 @@ func (w *spaceWalker) queueJoin(child spaces.Child) {
 		return
 	}
 	w.f.reasons.Clear(key)
-	if len(child.Via) == 0 {
-		w.f.log.Warn().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("cannot queue join for Space child without via servers")
-		w.f.retries.Defer(key)
-		return
-	}
+	// Empty via is still a valid local join attempt: the homeserver may already
+	// know the room even though Butler is not a member yet.
 	if w.f.host.Bot().EnqueueJoin(matrix.JoinRequest{
 		RoomID: child.RoomID,
 		Via:    child.Via,
 		Reason: "bot space follow",
 		Source: matrix.JoinSourceFeatureBotFollow,
 	}) {
-		w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("queued join for Space child")
+		w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Strs("via", child.Via).Msg("queued join for Space child")
 	}
 	w.f.retries.Defer(key)
 }

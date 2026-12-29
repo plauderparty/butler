@@ -402,6 +402,83 @@ func TestUnknownPrivateChildWithoutCapabilityStaysUnclaimed(t *testing.T) {
 	}
 }
 
+func TestMetadataRefreshUpdatesStaleChildViaBeforeForcedJoin(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!remote-child-without-server")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child) // stale cached via ["test"]
+
+	rootState := fakeRoomState("Space", "space", event.JoinRuleInvite, fx.owner, nil, []id.RoomID{child})
+	for i := range rootState {
+		if rootState[i].Type == event.StateSpaceChild.Type {
+			rootState[i].Content = map[string]any{"via": []string{"remote.test", "backup.test"}}
+		}
+	}
+	fx.hs.SetRoomState(root, rootState...)
+	fx.hs.SetRoomState(child, fakeRoomState("Remote", "room", event.JoinRulePublic, fx.owner, []id.RoomID{root}, nil)...)
+
+	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := fx.fx.Bot.RoomInfo(root)
+	if got := info.SpaceChildren[child].Via; !slices.Equal(got, []string{"remote.test", "backup.test"}) {
+		t.Fatalf("refreshed child via = %#v", got)
+	}
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 1 || calls[0].RoomID != child {
+		t.Fatalf("admin join calls = %+v, want child %s", calls, child)
+	}
+	if want := []string{"remote.test", "backup.test"}; !slices.Equal(calls[0].ServerName, want) {
+		t.Fatalf("server_name = %#v, want %#v", calls[0].ServerName, want)
+	}
+}
+
+func TestServerlessChildWithoutViaDoesNotUseLocalServerFallback(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!serverless-child-without-server")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"order": "a"})
+	fx.hs.SetRoomState(child, fakeRoomState("Local", "room", event.JoinRulePublic, fx.owner, []id.RoomID{root}, nil)...)
+
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 1 {
+		t.Fatalf("admin join calls = %d, want 1", len(calls))
+	}
+	if len(calls[0].ServerName) != 0 {
+		t.Fatalf("server_name = %#v, want no invented local server", calls[0].ServerName)
+	}
+}
+
+func TestServerlessPublicChildWithoutViaQueuesLocalJoin(t *testing.T) {
+	fx := newFixture(t, false)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!serverless-public-without-server")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"order": "a"})
+	fx.hs.SetRoomState(child, fakeRoomState("Local", "room", event.JoinRulePublic, fx.owner, []id.RoomID{root}, nil)...)
+
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.fx.Bot.RunJoinQueueForTest(t.Context())
+	fx.f.reconcile(context.Background())
+	waitFor(t, func() bool { return fx.hs.Joins(child) == 1 })
+	waitFor(t, func() bool {
+		info, ok := fx.fx.Bot.RoomInfo(child)
+		return ok && info.Membership == event.MembershipJoin
+	})
+}
+
 func addChildRef(t *testing.T, bot *matrix.Bot, parent, child id.RoomID) {
 	t.Helper()
 	testsupport.State(t, bot, parent, event.StateSpaceChild, string(child), map[string]any{"via": []string{"test"}})
