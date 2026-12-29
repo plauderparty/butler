@@ -122,7 +122,6 @@ func (b *Bot) resetCryptoDevice(
 	if err := b.service.LoginDevice(ctx, cli, deviceID, b.cfg.Matrix.DeviceName); err != nil {
 		return fmt.Errorf("replace E2EE device %q: %v; appservice login fallback failed: %w", deviceID, deleteErr, err)
 	}
-	cli.SetAppServiceDeviceID = false
 	b.drainStaleOneTimeKeys(ctx, cli, deviceID)
 	return b.uploadReplacementCryptoKeys(ctx, cli, store)
 }
@@ -131,21 +130,24 @@ func deviceManagementUnavailable(err error) bool {
 	if errors.Is(err, mautrix.MUnrecognized) {
 		return true
 	}
+	switch responseStatus(err) {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
+		return true
+	default:
+		return false
+	}
+}
+
+func responseStatus(err error) int {
 	var httpErr mautrix.HTTPError
 	if errors.As(err, &httpErr) && httpErr.Response != nil {
-		switch httpErr.Response.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
-			return true
-		}
+		return httpErr.Response.StatusCode
 	}
 	var ptrErr *mautrix.HTTPError
 	if errors.As(err, &ptrErr) && ptrErr.Response != nil {
-		switch ptrErr.Response.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
-			return true
-		}
+		return ptrErr.Response.StatusCode
 	}
-	return false
+	return 0
 }
 
 // drainStaleOneTimeKeys consumes old one-time keys so peers cannot claim keys
