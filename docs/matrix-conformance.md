@@ -8,8 +8,8 @@ implementation and the deliberately supported subset.
 | Appservice ephemeral events | MSC2409 (merged) | `receive_ephemeral` | `internal/appservice/registration.go`, transaction handling |
 | Appservice to-device events | MSC4203 | `to_device`; unstable `de.sorunome.msc2409.to_device` | `internal/matrix/event_transport.go` |
 | Encrypted appservice bookkeeping | MSC3202 | `device_lists`, `device_one_time_keys_count`, `device_unused_fallback_key_types`; unstable `org.matrix.msc3202.*` | `internal/matrix/event_transport.go` |
-| Appservice device management | MSC4190 | `io.element.msc4190` registration flag, device create/delete | `internal/appservice/registration.go`, `internal/matrix/crypto_store.go` |
-| Appservice device masquerading | MSC4326 | `device_id` assertion on appservice client requests | `internal/matrix/crypto_store.go` |
+| Appservice device management | MSC4190 | `io.element.msc4190` registration flag, device create/delete | `internal/appservice/registration.go`, `internal/matrix/crypto_identity.go` |
+| Appservice device masquerading | MSC4326 | `device_id` assertion on appservice client requests | `internal/matrix/crypto_identity.go`, `internal/matrix/crypto.go` |
 | MatrixRTC membership and slots | MSC4143 (Matrix v1.19) | `m.rtc.slot`, `m.rtc.member` | `internal/matrix/callpresence.go` |
 | Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events` | `internal/mautrixcompat/`, `internal/matrix/callpresence.go` |
 | Call room type | MSC3417 (unstable) | `org.matrix.msc3417.call` | `internal/matrix/state.go`, temporary voice-room creation in `internal/matrix/roommanage.go` |

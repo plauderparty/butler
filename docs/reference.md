@@ -75,13 +75,14 @@ Optional, default off; see [`.env.example`](../.env.example) and [`docker-compos
 
 ## Configuration and deployment
 
-- Config: environment variables in `internal/config/config.go` and [`.env.example`](../.env.example); set `MATRIX_SERVER_NAME` and a stable `MATRIX_DEVICE_ID`/`MATRIX_CRYPTO_PICKLE_KEY` (never change them after first start).
-- Registration: `make registration`; share the generated YAML, keep its tokens private and preserve device identity on regeneration.
+- Config: environment variables in `internal/config/config.go` and [`.env.example`](../.env.example); set `MATRIX_SERVER_NAME` and a stable `MATRIX_CRYPTO_PICKLE_KEY` (never change it after first start). E2EE device IDs are random and stored in `bot_crypto_status`; an existing stored device ID is preserved until the reset row is deleted.
+- E2EE reset: stop Butler, delete the `bot_crypto_status/cryptostatus001` row, then start Butler. It deletes stale homeserver devices, clears local Olm/Megolm state, generates a new random device ID and uploads fresh keys. Old encrypted history cannot be recovered; restore a backup if it is needed. A full database reset triggers the same path automatically.
+- Registration: `make registration`; share the generated YAML, keep its tokens private and preserve tokens on regeneration.
 - Compose examples: [`examples/compose/http`](../examples/compose/http) and [`examples/compose/unix`](../examples/compose/unix). Ansible example: [`deploy/ansible`](../deploy/ansible). Reverse-proxy example: [`deploy/Caddyfile`](../deploy/Caddyfile).
 - Public directory: set `PUBLIC_DIRECTORY_ENABLED=true`; a Space owner additionally lists or unlists Spaces and rooms with `!butler directory`.
 - Back up `data/` and `appservice/registration.yaml` while Butler is stopped. Keep one replica per data volume; run the PocketBase dashboard loopback-only or behind TLS and authentication.
 - Health: `GET /healthz`; `butler healthcheck`. Log components: `matrix`, `guard`, `feature.*`, `publicsite`, `avatar`, `assistant`.
-- E2EE errors such as `Didn't find olm session to encrypt group session` are expected during first key sharing; verify with the affected device before treating them as failures. Never change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` to resolve key sharing.
+- E2EE errors such as `Didn't find olm session to encrypt group session` are expected during first key sharing; verify with the affected device before treating them as failures. Never change `MATRIX_CRYPTO_PICKLE_KEY` or reuse a device ID to resolve key sharing; use the E2EE reset row flow instead.
 
 ## Release
 

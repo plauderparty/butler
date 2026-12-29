@@ -4,7 +4,7 @@ Matrix bot on PocketBase. Behavior is defined by code and tests; docs are an ove
 
 ## Invariants
 
-- Never change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` after first start.
+- Never reuse an E2EE device ID with new keys or change `MATRIX_CRYPTO_PICKLE_KEY` after first start. Butler generates random device IDs, persists them in `bot_crypto_status`, and rotates them only through its E2EE reset path (delete the `cryptostatus001` row and restart).
 - Never send plaintext to encrypted rooms or call `/send` outside the outbox; never advance the sync token before a batch is processed.
 - Permissions come from Matrix room power levels for the target scope, resolved by the framework. No configurable grants or allowlists. Channel policies only narrow permissions. Unverified/private parent links fail closed.
 - Features receive only the `framework.Host`; they never import transport (`matrix`), PocketBase (`pb`/`core`) or services directly. Matrix writes, joins/invites, outbox replies, settings, jobs and documents go through framework APIs.

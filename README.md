@@ -105,7 +105,7 @@ Set at least `MATRIX_SERVER_NAME`, `MATRIX_HOMESERVER_URL`, `MATRIX_APPSERVICE_U
 
 ### Keep it healthy
 
-- Never change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` after first start.
+- Never change `MATRIX_CRYPTO_PICKLE_KEY` after first start, and never reuse an E2EE device ID with new keys. Butler generates a random device ID and stores it in `bot_crypto_status`. To recreate the E2EE device, stop Butler, delete the `bot_crypto_status/cryptostatus001` row, and start Butler again; old encrypted history stays unreadable.
 - Keep one Butler container per data volume. Never commit `.env` or `appservice/registration.yaml`; both contain secrets.
 - Keep ports bound to `127.0.0.1` and put public endpoints behind TLS. The appservice endpoint stays on a private network or Unix socket.
 - Health check: `GET /healthz` or `docker compose exec butler /app/butler healthcheck`.
@@ -171,7 +171,7 @@ The README header uses the 320 px web copy `docs/assets/logo.jpg`; update it tog
 - All PocketBase collections stay superuser-only. Replace the baseline migration during development instead of adding incremental migrations.
 - Public pages read only the cached `publicsite.Snapshot`, fail closed when stale and never expose tokens, private content, user IDs or device IDs. Run `make ui-css` after template or class changes.
 - The assistant is an untrusted proposal source: it may only choose from the filtered command view and can never bypass target resolution, permissions, policies or confirmations.
-- Never log or expose `as_token` or `hs_token`; preserve registration tokens on regeneration. Never change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` after first start.
+- Never log or expose `as_token` or `hs_token`; preserve registration tokens on regeneration. Never change `MATRIX_CRYPTO_PICKLE_KEY` after first start, and never reuse an E2EE device ID with new keys; E2EE identity resets go through the `bot_crypto_status` row.
 
 To add a feature, create `internal/features/<name>/` with a `framework.Feature` (`Manifest` and `Register`), declare commands with `host.Command(framework.CommandSpec{...})`, register it in `internal/app/app.go`, and test denied roles, channel policies, persistence failures and chat boundaries. See [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md).
 
