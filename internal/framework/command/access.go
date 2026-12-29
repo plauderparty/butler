@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
@@ -129,25 +128,4 @@ func (r *Router) authorizationError(o origin, manifest framework.Manifest, spec 
 		return role, fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
 	}
 	return role, ""
-}
-
-func (r *Router) chatTargetByID(o origin, kind spaces.Kind, roomID id.RoomID) (framework.Target, string) {
-	info, ok := r.bot.RoomInfo(roomID)
-	if !ok {
-		return framework.Target{}, fmt.Sprintf("Target error: %s is not known to Butler", roomID)
-	}
-	if info.Membership != event.MembershipJoin {
-		return framework.Target{}, fmt.Sprintf("Target error: butler is not joined to %s", roomID)
-	}
-	if spaces.KindFor(info) != kind {
-		return framework.Target{}, fmt.Sprintf("Target error: %s does not match the requested target type", roomID)
-	}
-	if o.IsDM {
-		if !r.targetAvailableInDM(kind, roomID) {
-			return framework.Target{}, fmt.Sprintf("Target error: %s is not an available target", roomID)
-		}
-	} else if !r.targetInSourceScope(o, framework.Target{Kind: kind, ID: roomID}) {
-		return framework.Target{}, fmt.Sprintf("Target error: %s is outside this conversation's scope", roomID)
-	}
-	return framework.Target{Kind: kind, ID: roomID}, ""
 }

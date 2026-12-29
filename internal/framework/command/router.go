@@ -240,7 +240,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		return
 	}
 	if explicit != nil {
-		target, err := r.resolveExplicitTarget(ctx, o, *explicit)
+		target, err := r.resolveScopedTarget(ctx, o, &explicit.kind, explicit.raw)
 		if err != nil {
 			r.reply(ctx, evt, "Target error: "+err.Error())
 			return
@@ -248,7 +248,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.execute(ctx, evt, o, manifest, spec, target, arguments, surfaceCommand)
 		return
 	}
-	plan := r.planTarget(ctx, o, manifest, spec, surfaceCommand, r.commandTargets(o, manifest, spec))
+	plan := r.planTarget(o, manifest, spec, surfaceCommand, r.commandTargets(o, manifest, spec))
 	if plan.problem != "" {
 		r.reply(ctx, evt, plan.problem)
 		return
@@ -309,6 +309,7 @@ func (r *Router) execute(ctx context.Context, evt *event.Event, o origin, manife
 		return r.send(ctx, evt, "Please wait a second before running another command.", surface.origin())
 	}
 	defer r.commandGate.Finish(string(o.Actor))
+	target = r.expand(ctx, spaces.Target{Kind: target.Kind, ID: target.ID})
 	cctx := &framework.CommandContext{
 		Feature: manifest.Key, Actor: o.Actor, Role: role,
 		SourceRoom: o.RoomID, InDM: o.IsDM, Target: target, Arguments: args,

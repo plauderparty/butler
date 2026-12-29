@@ -191,8 +191,8 @@ func (r *Router) expand(ctx context.Context, target spaces.Target) framework.Tar
 	return framework.Target{Kind: target.Kind, ID: target.ID, Nodes: nodes}
 }
 
-func (r *Router) targetByChoice(ctx context.Context, choice targetChoice) framework.Target {
-	return r.expand(ctx, spaces.Target{Kind: choice.Kind, ID: choice.ID})
+func targetForChoice(choice targetChoice) framework.Target {
+	return framework.Target{Kind: choice.Kind, ID: choice.ID}
 }
 
 // currentChoice returns the target matching the current room when it is one of
@@ -222,7 +222,7 @@ type targetPlan struct {
 	problem     string
 }
 
-func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, choices []targetChoice) targetPlan {
+func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, choices []targetChoice) targetPlan {
 	if !o.valid() {
 		return targetPlan{problem: "That command is not available."}
 	}
@@ -233,7 +233,7 @@ func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Ma
 		return targetPlan{choices: choices, needsChoice: true}
 	}
 	if selected, ok := currentChoice(o, choices); ok {
-		return targetPlan{target: r.targetByChoice(ctx, selected), hasTarget: true}
+		return targetPlan{target: targetForChoice(selected), hasTarget: true}
 	}
 	if r.currentKindAllowed(o, spec) {
 		// The current room/Space type is the default. Never fall through to
@@ -251,7 +251,7 @@ func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Ma
 		return targetPlan{problem: problem}
 	}
 	if len(choices) == 1 {
-		return targetPlan{target: r.targetByChoice(ctx, choices[0]), hasTarget: true}
+		return targetPlan{target: targetForChoice(choices[0]), hasTarget: true}
 	}
 	return targetPlan{choices: choices, needsChoice: true}
 }

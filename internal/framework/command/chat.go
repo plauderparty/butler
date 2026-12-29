@@ -14,7 +14,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/richtext"
-	"github.com/plauderparty/butler/internal/spaces"
 )
 
 // ChatActorAllowed applies the admission gate for natural-language chat.
@@ -335,7 +334,7 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	if !ok {
 		return r.send(ctx, msg.Event, "That command is not available to you here.", surfaceAssistant.origin())
 	}
-	plan := r.planTarget(ctx, o, manifest, spec, surfaceAssistant, choices)
+	plan := r.planTarget(o, manifest, spec, surfaceAssistant, choices)
 	if plan.problem != "" {
 		return r.send(ctx, msg.Event, plan.problem, surfaceAssistant.origin())
 	}
@@ -421,15 +420,12 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			if !exists {
 				return r.recordSend(ctx, msg, "That command is no longer available.")
 			}
-			target, problem := r.chatTargetByID(o, flow.targetKind, flow.targetID)
-			if problem != "" {
-				return r.recordSend(ctx, msg, problem)
-			}
 			args, err := spec.ValidateArguments(flow.arguments)
 			if err != nil {
 				return r.recordSend(ctx, msg, "Invalid arguments: "+err.Error())
 			}
-			reply, sent := r.execute(ctx, msg.Event, o, manifest, spec, r.expand(ctx, spaces.Target{Kind: target.Kind, ID: target.ID}), args, surfaceAssistant)
+			target := framework.Target{Kind: flow.targetKind, ID: flow.targetID}
+			reply, sent := r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
 			if sent {
 				r.record(msg, reply)
 			}

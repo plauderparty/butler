@@ -60,11 +60,17 @@ func parseTargetFlags(args []string) ([]string, *explicitTarget, error) {
 	return rest, target, nil
 }
 
-// resolveExplicitTarget resolves a user-typed target and confines it to the
-// authenticated origin. Model output never reaches this function with a raw
-// target reference.
-func (r *Router) resolveExplicitTarget(ctx context.Context, o origin, explicit explicitTarget) (framework.Target, error) {
-	roomID, err := r.resolveRoomID(ctx, explicit.raw)
+func (r *Router) resolveTargetReply(ctx context.Context, o origin, text string, candidates []targetChoice) (framework.Target, error) {
+	if n, err := strconv.Atoi(text); err == nil && n >= 1 && n <= len(candidates) {
+		return targetForChoice(candidates[n-1]), nil
+	}
+	return r.resolveScopedTarget(ctx, o, nil, text)
+}
+
+// resolveScopedTarget is the one raw-reference resolver for typed flags and
+// follow-up replies. Kind and location scope are checked before any handler.
+func (r *Router) resolveScopedTarget(ctx context.Context, o origin, expected *spaces.Kind, raw string) (framework.Target, error) {
+	roomID, err := r.resolveRoomID(ctx, raw)
 	if err != nil {
 		return framework.Target{}, err
 	}
@@ -76,10 +82,10 @@ func (r *Router) resolveExplicitTarget(ctx context.Context, o origin, explicit e
 		return framework.Target{}, fmt.Errorf("butler is not joined to %s", roomID)
 	}
 	actual := spaces.KindFor(info)
-	if explicit.kind == spaces.KindSpace && actual != spaces.KindSpace {
-		return framework.Target{}, fmt.Errorf("%s is a room, not a Space", roomID)
-	}
-	if explicit.kind == spaces.KindRoom && actual != spaces.KindRoom {
+	if expected != nil && *expected != actual {
+		if *expected == spaces.KindSpace {
+			return framework.Target{}, fmt.Errorf("%s is a room, not a Space", roomID)
+		}
 		return framework.Target{}, fmt.Errorf("%s is a Space, not a room", roomID)
 	}
 	target := framework.Target{Kind: actual, ID: roomID}
@@ -90,33 +96,7 @@ func (r *Router) resolveExplicitTarget(ctx context.Context, o origin, explicit e
 	} else if !r.targetInSourceScope(o, target) {
 		return framework.Target{}, fmt.Errorf("%s is outside this conversation's scope; use a direct chat to manage another Space", roomID)
 	}
-	return r.expand(ctx, spaces.Target{Kind: actual, ID: roomID}), nil
-}
-
-func (r *Router) resolveTargetReply(ctx context.Context, o origin, text string, candidates []targetChoice) (framework.Target, error) {
-	if n, err := strconv.Atoi(text); err == nil && n >= 1 && n <= len(candidates) {
-		return r.targetByChoice(ctx, candidates[n-1]), nil
-	}
-	roomID, err := r.resolveRoomID(ctx, text)
-	if err != nil {
-		return framework.Target{}, err
-	}
-	info, ok := r.bot.RoomInfo(roomID)
-	if !ok {
-		return framework.Target{}, fmt.Errorf("%s is not known to Butler", roomID)
-	}
-	if info.Membership != event.MembershipJoin {
-		return framework.Target{}, fmt.Errorf("butler is not joined to %s", roomID)
-	}
-	kind := spaces.KindFor(info)
-	if o.IsDM {
-		if !r.targetAvailableInDM(kind, roomID) {
-			return framework.Target{}, fmt.Errorf("%s is not an available target", roomID)
-		}
-	} else if !r.targetInSourceScope(o, framework.Target{Kind: kind, ID: roomID}) {
-		return framework.Target{}, fmt.Errorf("%s is outside this conversation's scope", roomID)
-	}
-	return r.expand(ctx, spaces.Target{Kind: kind, ID: roomID}), nil
+	return target, nil
 }
 
 func targetPrompt(manifest framework.Manifest, candidates []targetChoice) string {
