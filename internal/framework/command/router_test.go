@@ -1104,3 +1104,53 @@ func TestDynamicModelParametersConstrainAndRevalidateConfirmation(t *testing.T) 
 		t.Fatalf("dynamic confirmed args = %+v", h.probe.dynamicCalls)
 	}
 }
+
+func TestChatTurnReplacesOnlyTheFirstResponseAndRemovesUnansweredTurn(t *testing.T) {
+	h := newHarness(t)
+	roomID := id.RoomID("!chat:example.org")
+	evt := &event.Event{ID: "$question:example.org", RoomID: roomID, Sender: id.UserID("@alice:example.org")}
+	evt.Type.Class = event.MessageEventType
+
+	ctx, finish := h.cmd.BeginChatTurn(context.Background(), roomID, evt.ID, "waiting")
+	if _, ok := h.cmd.SendChatText(ctx, evt, "first"); !ok {
+		t.Fatal("first response was not accepted")
+	}
+	if _, ok := h.cmd.SendChatText(ctx, evt, "second"); !ok {
+		t.Fatal("second response was not accepted")
+	}
+	finish()
+
+	records, err := h.fx.App.FindAllRecords(pb.CollectionOutbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("outbox rows = %d, want waiting message plus second response", len(records))
+	}
+	bodies := map[string]bool{}
+	for _, rec := range records {
+		var content struct{ Body string }
+		data, _ := json.Marshal(rec.Get(pb.FieldContent))
+		_ = json.Unmarshal(data, &content)
+		bodies[content.Body] = true
+	}
+	if !bodies["first"] || !bodies["second"] {
+		t.Fatalf("responses = %#v", bodies)
+	}
+	if bodies["waiting"] {
+		t.Fatal("waiting placeholder survived the first response")
+	}
+
+	ctx, finish = h.cmd.BeginChatTurn(context.Background(), roomID, "$another:example.org", "waiting again")
+	if _, ok := h.cmd.SendChatText(ctx, evt, ""); ok {
+		t.Fatal("empty response must not count")
+	}
+	finish()
+	records, err = h.fx.App.FindAllRecords(pb.CollectionOutbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("unanswered turn left an outbox row: %d", len(records))
+	}
+}

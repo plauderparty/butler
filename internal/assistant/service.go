@@ -149,6 +149,9 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		s.fail(ctx, msg)
 		return
 	}
+	turnCtx, finishTurn := s.router.BeginChatTurn(ctx, msg.RoomID, msg.Event.ID, waitingText())
+	defer finishTurn()
+	ctx = turnCtx
 	turn, err := s.completeTurn(ctx, msg, catalog, catalog.prompt)
 	if err != nil {
 		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant inference failed; replying with failure")

@@ -273,6 +273,23 @@ func (f *assistantFixture) lastReply(t *testing.T, room id.RoomID) string {
 	return body
 }
 
+func (f *assistantFixture) waitForReply(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _ := f.fx.App.FindRecordsByFilter(pb.CollectionOutbox, "room_id = {:r}", "created", 10, 0, map[string]any{"r": string(f.room)})
+		if len(records) > 0 {
+			data, _ := json.Marshal(records[len(records)-1].Get(pb.FieldContent))
+			var content struct{ Body string }
+			if json.Unmarshal(data, &content) == nil && content.Body == want {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("reply did not become %q; last = %q", want, f.lastReply(t, f.room))
+}
+
 func (f *assistantFixture) process(t *testing.T, room id.RoomID, actor id.UserID, body string) {
 	t.Helper()
 	f.svc.process(context.Background(), f.message(t, room, actor, body))
@@ -393,25 +410,13 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	defer func() { cancel(); f.svc.Wait() }()
 
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "@butler:test plan a room", true))
-	deadline := time.Now().Add(2 * time.Second)
-	for f.outboxCount() < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := f.lastReply(t, f.room); got != "Which guests should I invite?" {
-		t.Fatalf("question = %q", got)
-	}
+	f.waitForReply(t, "Which guests should I invite?")
 
 	// A plain reply without a new mention is accepted for the same actor and
 	// carries the normalized one-shot note into the next request.
 	now = now.Add(10 * time.Second)
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "Alice and Bob are coming", false))
-	deadline = time.Now().Add(2 * time.Second)
-	for f.outboxCount() < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := f.lastReply(t, f.room); got != "Very good." {
-		t.Fatalf("follow-up reply = %q", got)
-	}
+	f.waitForReply(t, "Very good.")
 	requests := f.model.requestsSnapshot()
 	if len(requests) != 2 {
 		t.Fatalf("requests = %d", len(requests))
@@ -436,10 +441,7 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	f.model.responses = append(f.model.responses, reply("At your service."))
 	f.model.mu.Unlock()
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "@butler:test anything else", true))
-	deadline = time.Now().Add(2 * time.Second)
-	for f.outboxCount() < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	f.waitForReply(t, "At your service.")
 	requests = f.model.requestsSnapshot()
 	if len(requests) != 3 || len(requests[2]) != 2 || strings.Contains(requests[2][1].Content, "Untrusted earlier note") {
 		t.Fatalf("clarification was not one-shot: %+v", requests)
@@ -462,13 +464,7 @@ func TestPlainQuestionReplyCreatesPendingClarification(t *testing.T) {
 	defer func() { cancel(); f.svc.Wait() }()
 	now = now.Add(10 * time.Second)
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "the family one", false))
-	deadline := time.Now().Add(2 * time.Second)
-	for f.outboxCount() < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := f.lastReply(t, f.room); got != "Very good." {
-		t.Fatalf("follow-up reply = %q", got)
-	}
+	f.waitForReply(t, "Very good.")
 	requests := f.model.requestsSnapshot()
 	if len(requests) != 2 || !strings.Contains(requests[1][1].Content, "Which Space do you mean?") {
 		t.Fatalf("plain question note not attached: %+v", requests)
@@ -524,23 +520,10 @@ func TestStartWorkerConsumesOfferedMessages(t *testing.T) {
 	f := newAssistantFixture(t, reply("from worker"))
 	ctx, cancel := context.WithCancel(context.Background())
 	f.svc.Start(ctx)
+	defer func() { cancel(); f.svc.Wait() }()
 	msg := f.message(t, f.room, f.owner, "hello")
 	f.svc.Offer(msg)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		records, _ := f.fx.App.FindRecordsByFilter(pb.CollectionOutbox, "room_id = {:r}", "created", 10, 0, map[string]any{"r": string(f.room)})
-		if len(records) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			f.svc.Wait()
-			t.Fatal("worker did not process offered message")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	f.svc.Wait()
+	f.waitForReply(t, "from worker")
 	if got := f.lastReply(t, f.room); got != "from worker" {
 		t.Fatalf("reply = %q", got)
 	}

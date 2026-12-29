@@ -336,6 +336,16 @@ func (r *Router) send(ctx context.Context, evt *event.Event, text, origin string
 	if strings.TrimSpace(text) == "" {
 		return "", false
 	}
+	if origin == surfaceAssistant.origin() {
+		if turn := chatTurnFromContext(ctx); turn != nil {
+			if claimed, err := turn.respond(ctx, text); claimed {
+				if err == nil {
+					return text, true
+				}
+				r.log.Warn().Err(err).Str("room_id", string(evt.RoomID)).Msg("failed to replace temporary assistant message; sending normally")
+			}
+		}
+	}
 	if _, err := r.bot.Reply(ctx, evt, text, matrix.SendOptions{Origin: origin}); err != nil {
 		r.log.Warn().Err(err).Str("room_id", string(evt.RoomID)).Msg("failed to reply")
 		return "", false
