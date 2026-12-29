@@ -94,6 +94,8 @@ func TestFixedSystemPromptStaysTerse(t *testing.T) {
 	for _, want := range []string{
 		`Use "say" for ordinary questions and chat`,
 		`use "do" only for an explicit matching request`,
+		`Never disable, remove or delete unless explicitly requested`,
+		`Choose the most specific matching action`,
 		`omit them from actions`,
 	} {
 		if !strings.Contains(systemPrompt, want) {
