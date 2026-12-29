@@ -556,11 +556,29 @@ const (
 	// CallRoomType is the MSC3417 creation content room type for MatrixRTC
 	// voice/video rooms.
 	CallRoomType = matrix.CallRoomType
+	// RTCSlotEventType, RTCCallApplicationType and RTCCallSlotID describe the
+	// standard open m.call slot required for MatrixRTC call presence.
+	RTCSlotEventType       = matrix.RTCSlotEventType
+	RTCCallApplicationType = matrix.RTCCallApplicationType
+	RTCCallSlotID          = matrix.RTCCallSlotID
+	RTCCallSlotIDCompat    = matrix.RTCCallSlotIDClient
+	// TemporaryRoomMarkerType marks Butler-managed temporary rooms (currently
+	// temporary voice rooms) so other features can exclude them explicitly.
+	TemporaryRoomMarkerType = "de.plauderparty.butler.voice_room"
 
 	JoinRulePublic     = event.JoinRulePublic
 	JoinRuleInvite     = event.JoinRuleInvite
 	JoinRuleRestricted = event.JoinRuleRestricted
 )
+
+// RTCOpenCallSlotContent is the initial state content for an open unencrypted
+// m.call MatrixRTC slot.
+func RTCOpenCallSlotContent() map[string]any {
+	return map[string]any{
+		"status":      "open",
+		"application": map[string]any{"type": RTCCallApplicationType},
+	}
+}
 
 // RateLimiter is the framework-owned bounded token bucket primitive exposed
 // to features for operation-specific throttling.

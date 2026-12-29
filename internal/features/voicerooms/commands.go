@@ -21,7 +21,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Name: "setup", Summary: "Set up voice rooms in this Space, optionally naming a destination Space and request channel, then enable",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightSetup, ModelParameters: f.modelSetupParameters,
-			Model:      &framework.ModelHint{Name: "voice_setup", Description: "Set up voice rooms in a Space"},
+			Model:      &framework.ModelHint{Name: "voice_setup", Description: "Configure Space voice rooms (not creating your own room); ask for a text channel in direct chats"},
 			Parameters: []framework.Parameter{setupSubspaceParameter(), setupRoomParameter()},
 			Handler:    f.cmdSetup,
 		},
@@ -29,19 +29,19 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Name: "enable", Summary: "Enable voice rooms in this Space",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightEnable,
-			Model:     &framework.ModelHint{Name: "voice_enable", Description: "Enable voice rooms in this Space"},
+			Model:     &framework.ModelHint{Name: "voice_enable", Description: "Enable configured voice rooms in a Space"},
 			Handler:   f.cmdEnable,
 		},
 		{
 			Name: "disable", Summary: "Disable new temporary voice rooms (existing rooms still expire)",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model:   &framework.ModelHint{Name: "voice_disable", Description: "Disable new voice rooms"},
+			Model:   &framework.ModelHint{Name: "voice_disable", Description: "Disable new voice rooms in a Space"},
 			Handler: f.cmdDisable,
 		},
 		{
 			Name: "status", Summary: "Show temporary voice-room configuration for this Space",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
-			Model:   &framework.ModelHint{Name: "voice_status", Description: "Show voice room settings"},
+			Model:   &framework.ModelHint{Name: "voice_status", Description: "Show Space voice-room settings"},
 			Handler: f.cmdStatus,
 		},
 		{
@@ -86,7 +86,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Name: "create", Summary: "Create your temporary voice room (private by default)",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
-			Model:      &framework.ModelHint{Name: "voice_create", Description: "Create your voice room", Priority: framework.ModelPriorityCommon},
+			Model:      &framework.ModelHint{Name: "voice_create", Description: "Create your own temporary voice room", Priority: framework.ModelPriorityCommon},
 			Parameters: []framework.Parameter{visibilityParameter(), createDestinationParameter(), usersParameter()},
 			Handler:    f.cmdCreate,
 		},
@@ -345,7 +345,14 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		JoinRule:       joinRule,
 		AllowedRoomIDs: allowed,
 		Owner:          c.Actor,
-		InitialState:   []framework.RoomStateEvent{{Type: markerType, StateKey: "", Content: marker.content()}},
+		InitialState: []framework.RoomStateEvent{
+			{Type: markerType, StateKey: "", Content: marker.content()},
+			// Open the standard m.call slots at creation time so joining
+			// clients can publish MatrixRTC membership without needing
+			// room-admin state permission.
+			{Type: framework.RTCSlotEventType, StateKey: framework.RTCCallSlotID, Content: framework.RTCOpenCallSlotContent()},
+			{Type: framework.RTCSlotEventType, StateKey: framework.RTCCallSlotIDCompat, Content: framework.RTCOpenCallSlotContent()},
+		},
 	})
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("create temporary voice room: %w", err)

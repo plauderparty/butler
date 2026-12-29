@@ -14,6 +14,30 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 )
 
+// textChannelChoices lists usable request channels inside a Space for
+// framework-generated clarification messages. It uses the same verified tree
+// and validation rules as setup itself.
+func (f *Feature) textChannelChoices(ctx context.Context, spaceID id.RoomID) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, node := range f.host.Spaces().Tree(ctx, framework.KindSpace, spaceID) {
+		if node.RoomID == spaceID || node.Kind != framework.KindRoom || node.Info.Kind() == framework.RoomTypeCall {
+			continue
+		}
+		if err := f.validateSpaceNode(node, spaceID, false); err != nil {
+			continue
+		}
+		label := strings.TrimSpace(framework.RoomLabel(node.Info))
+		key := strings.ToLower(label)
+		if label == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, label)
+	}
+	return out
+}
+
 func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandContext) (framework.Node, framework.Node, error) {
 	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
 		return framework.Node{}, framework.Node{}, err
@@ -41,6 +65,10 @@ func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandC
 			return framework.Node{}, framework.Node{}, fmt.Errorf("resolve request channel: %w", err)
 		}
 	case c.InDM || c.SourceRoom == "":
+		channels := f.textChannelChoices(ctx, c.Target.ID)
+		if len(channels) > 0 {
+			return framework.Node{}, framework.Node{}, fmt.Errorf("which text channel should accept voice-room requests? Available in %s: %s", f.spaceLabel(c.Target.ID), strings.Join(channels, ", "))
+		}
 		return framework.Node{}, framework.Node{}, errors.New("name the request channel in direct chats, for example with its name, #alias:server or room ID")
 	default:
 		channelNode, err = f.findTreeNode(ctx, c.Target.ID, c.SourceRoom, false)

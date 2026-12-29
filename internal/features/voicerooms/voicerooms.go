@@ -21,7 +21,7 @@ import (
 const (
 	Key = "voice-rooms"
 
-	markerType       = "de.plauderparty.butler.voice_room"
+	markerType       = framework.TemporaryRoomMarkerType
 	markerVersion    = 1
 	recordsNamespace = "voice-rooms"
 	invitesQueue     = "invites"

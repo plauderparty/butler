@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/jsontime"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -235,6 +236,11 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 	if info.Kind() != framework.RoomTypeCall {
 		t.Fatalf("room kind = %q, want call", info.Kind())
+	}
+	for _, slotID := range []string{framework.RTCCallSlotID, framework.RTCCallSlotIDCompat} {
+		if slot, ok := info.CallSlots[slotID]; !ok || slot.ApplicationType != framework.RTCCallApplicationType {
+			t.Fatalf("created call room missing open MatrixRTC slot %q: %+v", slotID, info.CallSlots)
+		}
 	}
 	if info.JoinRules.Rule != event.JoinRuleInvite {
 		t.Fatalf("private join rule = %q, want invite", info.JoinRules.Rule)
@@ -865,7 +871,7 @@ func TestSetupAndEnableWorkFromDirectMessage(t *testing.T) {
 		t.Fatalf("enable preflight without destination = %v", err)
 	}
 	// A direct-chat setup without a request channel asks for it.
-	if err := fx.f.preflightSetup(ctx, dmCtx(nil)); err == nil || !strings.Contains(err.Error(), "name the request channel") {
+	if err := fx.f.preflightSetup(ctx, dmCtx(nil)); err == nil || !strings.Contains(err.Error(), "which text channel") || !strings.Contains(err.Error(), "Gaming Requests") {
 		t.Fatalf("DM setup without room = %v", err)
 	}
 	// Omitting the destination uses the selected Space itself; the request
@@ -892,5 +898,37 @@ func TestSetupAndEnableWorkFromDirectMessage(t *testing.T) {
 	}
 	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.subReq, map[string]string{"visibility": "private"})); err != nil {
 		t.Fatalf("create after DM setup: %v", err)
+	}
+}
+
+func TestCreatedRoomTracksStandardMatrixRTCMembershipWithoutManualSlot(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	ctx := context.Background()
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	testsupport.Member(t, fx.fx.Bot, roomID, fx.alice, "join")
+	now := fx.clock.Now()
+	evt := &event.Event{
+		ID: "$rtc-join", RoomID: roomID, Sender: fx.alice,
+		Type:      event.Type{Type: "m.rtc.member"},
+		Timestamp: now.UnixMilli(),
+		Sticky:    &event.Sticky{Duration: jsontime.MS(10 * time.Minute)},
+		Content: event.Content{Raw: map[string]any{
+			"slot_id":     framework.RTCCallSlotID,
+			"sticky_key":  "member-1",
+			"application": map[string]any{"type": framework.RTCCallApplicationType},
+			"member":      map[string]any{"id": "member-1", "membership": "join"},
+		}},
+	}
+	fx.fx.Bot.RecordEvent(ctx, evt)
+	fx.clock.Advance(2 * time.Minute)
+	fx.f.reconcile(ctx)
+	if _, ok, err := fx.f.getRecord(ctx, fx.alice); err != nil || !ok {
+		t.Fatalf("active MatrixRTC participant did not keep room alive: ok=%v err=%v", ok, err)
 	}
 }

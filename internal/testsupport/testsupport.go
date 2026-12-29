@@ -106,8 +106,11 @@ func StateFrom(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, 
 func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind string, joinRule event.JoinRule, creator id.UserID, users map[id.UserID]int) {
 	t.Helper()
 	ct := map[string]any{"room_version": "10"}
-	if kind == "space" {
+	switch kind {
+	case "space":
 		ct["type"] = "m.space"
+	case "call", "org.matrix.msc3417.call":
+		ct["type"] = "org.matrix.msc3417.call"
 	}
 	StateFrom(t, bot, roomID, event.StateCreate, "", creator, ct)
 	State(t, bot, roomID, event.StateRoomName, "", map[string]any{"name": name})

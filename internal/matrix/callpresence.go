@@ -11,15 +11,29 @@ import (
 )
 
 const (
-	// MatrixRTC (MSC4143) was standardised in Matrix v1.19.
-	eventTypeRTCSlot   = "m.rtc.slot"
+	// MatrixRTC (MSC4143) was standardised in Matrix v1.19. These identifiers
+	// are shared with room creation through the framework constants.
+	eventTypeRTCSlot   = RTCSlotEventType
 	eventTypeRTCMember = "m.rtc.member"
 	// The only MatrixRTC application exposed as call presence.
-	callApplicationType = "m.call"
+	callApplicationType = RTCCallApplicationType
 
 	maxSlotIDLength = 255
 
 	callCacheStickyPrefix = "sticky:"
+)
+
+const (
+	// RTCSlotEventType is the stable MatrixRTC slot state event type.
+	RTCSlotEventType = "m.rtc.slot"
+	// RTCCallApplicationType is the voice/video call MatrixRTC application type.
+	RTCCallApplicationType = "m.call"
+	// RTCCallSlotID is the standard single call slot in a room.
+	RTCCallSlotID = "m.call#room"
+	// RTCCallSlotIDClient is the uppercase suffix still used by older Element
+	// clients before the slot ID was stabilised. Creating both lets current
+	// and older clients find the same open call slot.
+	RTCCallSlotIDClient = "m.call#ROOM"
 )
 
 func isRTCSlotStateEventType(eventType string) bool {
