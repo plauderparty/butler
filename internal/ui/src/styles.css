@@ -4,8 +4,6 @@
 
 @source "../templates";
 
-@custom-variant short-landscape (@media (orientation: landscape) and (max-height: 500px));
-
 @layer base {
   html {
     color-scheme: only light;

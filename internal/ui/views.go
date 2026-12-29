@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
 
@@ -98,7 +97,6 @@ type cardView struct {
 	*publicsite.Entry
 	Href     string
 	External bool
-	IsSpace  bool
 }
 
 type communityNodeView struct {
@@ -220,9 +218,8 @@ func communityCards(loc locale, entries []*publicsite.Entry) []cardView {
 			continue
 		}
 		out = append(out, cardView{
-			Entry:   entry,
-			Href:    URL(loc, "/communities/"+entry.Slug),
-			IsSpace: true,
+			Entry: entry,
+			Href:  URL(loc, pathCommunities+"/"+entry.Slug),
 		})
 	}
 	return out
@@ -296,10 +293,10 @@ func buildCommunityNodes(entries []*publicsite.Entry) []*communityNodeView {
 			continue
 		}
 		node := &communityNodeView{Entry: entry}
-		if entry.Kind == pb.RoomTypeSpace {
+		if entry.IsSpace() {
 			node.Children = buildCommunityNodes(entry.Children)
 		}
-		if entry.Kind != pb.RoomTypeSpace && len(entry.Participants) > 0 {
+		if !entry.IsSpace() && len(entry.Participants) > 0 {
 			if len(entry.Participants) > participantPreviewLimit {
 				node.VisibleParticipants = append([]publicsite.Participant(nil), entry.Participants[:participantPreviewLimit]...)
 				node.MoreParticipants = append([]publicsite.Participant(nil), entry.Participants[participantPreviewLimit:]...)
@@ -320,7 +317,7 @@ func collectActiveChannels(entries []*publicsite.Entry, locz localizer) []activi
 			if entry == nil {
 				continue
 			}
-			if entry.Kind != pb.RoomTypeSpace && len(entry.Participants) > 0 {
+			if !entry.IsSpace() && len(entry.Participants) > 0 {
 				names := make([]string, 0, len(entry.Participants))
 				for _, participant := range entry.Participants {
 					name := strings.TrimSpace(participant.Name)

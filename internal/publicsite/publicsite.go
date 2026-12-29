@@ -38,11 +38,14 @@ type Participant struct {
 }
 
 type Entry struct {
-	RoomID       id.RoomID
-	Aliases      []id.RoomAlias
-	Name         string
-	Topic        string
-	Kind         string
+	RoomID  id.RoomID
+	Aliases []id.RoomAlias
+	Name    string
+	Topic   string
+	Kind    string
+	// Order is the parent Space's m.space.child order value. Empty sorts after
+	// ordered children, matching Matrix clients.
+	Order        string
 	MemberCount  int
 	Participants []Participant
 	ActivePeople int
@@ -59,6 +62,12 @@ type Entry struct {
 
 // Target identifies a resolved public page and the entry within it. Entry is
 // the requested Space, which may be a sub-Space of Community.
+// IsSpace reports whether the entry is a Matrix Space. It is also used by
+// templates so presentation code has one definition of the Space kind.
+func (e *Entry) IsSpace() bool {
+	return e != nil && e.Kind == pb.RoomTypeSpace
+}
+
 type Target struct {
 	Community *Entry
 	Entry     *Entry
@@ -244,8 +253,10 @@ func (s *Service) executeRefresh(ctx context.Context) error {
 	if err != nil {
 		return s.fail(err)
 	}
-	limitSnapshot(snap, settings.DirectoryMaxEntries)
 	SortAndIndex(snap)
+	if limitSnapshot(snap, settings.DirectoryMaxEntries) {
+		SortAndIndex(snap)
+	}
 	desiredAvatars := s.avatars.attach(snap, s.avatarSource)
 	snap.FetchedAt = time.Now()
 	snap.Available = true
@@ -282,11 +293,14 @@ func (s *Service) OpenAvatar(token, digest string) (*os.File, error) {
 	return s.avatars.open(token, digest)
 }
 
-func limitSnapshot(snap *Snapshot, maxEntries int) {
+// limitSnapshot caps the number of published entries in place. It returns
+// true when entries were removed so the caller can refresh indexes.
+func limitSnapshot(snap *Snapshot, maxEntries int) bool {
 	if snap == nil || maxEntries <= 0 {
-		return
+		return false
 	}
 	count := 0
+	removed := false
 	var keep func([]*Entry) []*Entry
 	keep = func(entries []*Entry) []*Entry {
 		out := make([]*Entry, 0, len(entries))
@@ -295,6 +309,7 @@ func limitSnapshot(snap *Snapshot, maxEntries int) {
 				continue
 			}
 			if count >= maxEntries {
+				removed = true
 				break
 			}
 			count++
@@ -305,6 +320,7 @@ func limitSnapshot(snap *Snapshot, maxEntries int) {
 	}
 	snap.Communities = keep(snap.Communities)
 	snap.Rooms = keep(snap.Rooms)
+	return removed
 }
 
 func (s *Service) publish(snap *Snapshot) {
@@ -480,7 +496,7 @@ func SortAndIndex(snap *Snapshot) {
 			}
 			snap.Total++
 			snap.indexTarget(e, Target{Community: root, Entry: e})
-			sortEntries(e.Children)
+			sortSpaceChildren(e.Children)
 			for _, child := range e.Children {
 				if child != nil {
 					index(child, root)
@@ -514,15 +530,54 @@ func SortAndIndex(snap *Snapshot) {
 	}
 }
 
+// sortEntries gives top-level lists a deterministic name order. The UI ranks
+// these lists by member count without mutating the snapshot.
 func sortEntries(entries []*Entry) {
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Kind != entries[j].Kind {
-			return entries[i].Kind < entries[j].Kind
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a == nil || b == nil {
+			return a != nil && b == nil
 		}
-		if a, b := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name); a != b {
-			return a < b
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
 		}
-		return entries[i].RoomID < entries[j].RoomID
+		an, bn := strings.ToLower(strings.TrimSpace(a.Name)), strings.ToLower(strings.TrimSpace(b.Name))
+		if an != bn {
+			return an < bn
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.RoomID < b.RoomID
+	})
+}
+
+// sortSpaceChildren matches Matrix client ordering: lexicographic
+// m.space.child order first, unordered entries after, then deterministic name
+// and room-ID fallbacks for ties.
+func sortSpaceChildren(entries []*Entry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a == nil || b == nil {
+			return a != nil && b == nil
+		}
+		if a.Order != b.Order {
+			if a.Order == "" {
+				return false
+			}
+			if b.Order == "" {
+				return true
+			}
+			return a.Order < b.Order
+		}
+		an, bn := strings.ToLower(strings.TrimSpace(a.Name)), strings.ToLower(strings.TrimSpace(b.Name))
+		if an != bn {
+			return an < bn
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.RoomID < b.RoomID
 	})
 }
 

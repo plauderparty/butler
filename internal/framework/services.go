@@ -64,6 +64,7 @@ type HierarchyRoom struct {
 	AllowedRoomIDs   []id.RoomID
 	RoomType         string
 	NumJoinedMembers int
+	Order            string
 }
 
 // Hierarchy fetches a bounded, paginated child-room list. Callers treat
@@ -75,47 +76,79 @@ func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int
 	}
 	depthLimit := 1
 	from := ""
-	out := make([]HierarchyRoom, 0)
+	chunks := make([]*mautrix.ChildRoomsChunk, 0)
+	var clientErr error
 	for page := 0; page < 20; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		resp, err := cli.Hierarchy(ctx, roomID, &mautrix.ReqHierarchy{Limit: 200, MaxDepth: &depthLimit, From: from})
 		if err != nil {
-			return out, err
+			clientErr = err
+			break
 		}
 		if resp == nil {
-			return out, nil
+			break
 		}
 		for _, chunk := range resp.Rooms {
-			if chunk == nil || chunk.RoomID == "" || chunk.RoomID == roomID {
-				continue
+			if chunk != nil && chunk.RoomID != "" {
+				chunks = append(chunks, chunk)
 			}
-			allowed := make([]id.RoomID, 0, len(chunk.AllowedRoomIDs))
-			for _, allowedRoom := range chunk.AllowedRoomIDs {
-				allowed = append(allowed, id.RoomID(allowedRoom))
-			}
-			roomType := RoomTypeRoom
-			if chunk.RoomType == event.RoomTypeSpace {
-				roomType = RoomTypeSpace
-			}
-			out = append(out, HierarchyRoom{
-				RoomID:           id.RoomID(chunk.RoomID),
-				Name:             chunk.Name,
-				Topic:            chunk.Topic,
-				CanonicalAlias:   id.RoomAlias(chunk.CanonicalAlias),
-				JoinRule:         chunk.JoinRule,
-				AllowedRoomIDs:   allowed,
-				RoomType:         roomType,
-				NumJoinedMembers: chunk.NumJoinedMembers,
-			})
 		}
 		from = resp.NextBatch
 		if from == "" {
 			break
 		}
 	}
-	return out, nil
+	orders := hierarchyChildOrders(chunks, roomID)
+	out := make([]HierarchyRoom, 0, len(chunks))
+	for _, chunk := range chunks {
+		if chunk.RoomID == roomID {
+			continue
+		}
+		allowed := make([]id.RoomID, 0, len(chunk.AllowedRoomIDs))
+		for _, allowedRoom := range chunk.AllowedRoomIDs {
+			allowed = append(allowed, id.RoomID(allowedRoom))
+		}
+		roomType := RoomTypeRoom
+		if chunk.RoomType == event.RoomTypeSpace {
+			roomType = RoomTypeSpace
+		}
+		out = append(out, HierarchyRoom{
+			RoomID:           id.RoomID(chunk.RoomID),
+			Name:             chunk.Name,
+			Topic:            chunk.Topic,
+			CanonicalAlias:   id.RoomAlias(chunk.CanonicalAlias),
+			JoinRule:         chunk.JoinRule,
+			AllowedRoomIDs:   allowed,
+			RoomType:         roomType,
+			NumJoinedMembers: chunk.NumJoinedMembers,
+			Order:            orders[id.RoomID(chunk.RoomID)],
+		})
+	}
+	return out, clientErr
+}
+
+func hierarchyChildOrders(chunks []*mautrix.ChildRoomsChunk, parentID id.RoomID) map[id.RoomID]string {
+	orders := make(map[id.RoomID]string)
+	for _, chunk := range chunks {
+		if chunk == nil || chunk.RoomID != parentID {
+			continue
+		}
+		for _, evt := range chunk.ChildrenState {
+			if evt == nil || evt.StateKey == nil || evt.Type.Type != event.StateSpaceChild.Type {
+				continue
+			}
+			childID := id.RoomID(*evt.StateKey)
+			if childID == "" {
+				continue
+			}
+			if order, ok := evt.Content.Raw["order"].(string); ok && order != "" {
+				orders[childID] = order
+			}
+		}
+	}
+	return orders
 }
 
 // SpaceAPI exposes verified Space hierarchy queries.

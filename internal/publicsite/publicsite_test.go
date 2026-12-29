@@ -163,3 +163,31 @@ func TestLimitSnapshotCountsStandaloneRooms(t *testing.T) {
 		t.Fatalf("limited rooms = %+v", snap.Rooms)
 	}
 }
+
+func TestSortAndIndexUsesMatrixSpaceChildOrder(t *testing.T) {
+	root := &Entry{
+		RoomID: "!space:test", Name: "Space", Kind: pb.RoomTypeSpace,
+		Children: []*Entry{
+			{RoomID: "!unordered-b:test", Name: "Unordered B", Kind: pb.RoomTypeRoom},
+			{RoomID: "!second:test", Name: "Second", Kind: pb.RoomTypeRoom, Order: "02"},
+			{RoomID: "!first:test", Name: "First", Kind: pb.RoomTypeRoom, Order: "01"},
+			{RoomID: "!unordered-a:test", Name: "Unordered A", Kind: pb.RoomTypeRoom},
+			{RoomID: "!sub:test", Name: "Sub First", Kind: pb.RoomTypeSpace, Order: "00",
+				Children: []*Entry{{RoomID: "!nested:test", Name: "Nested", Kind: pb.RoomTypeRoom}}},
+		},
+	}
+	snap := &Snapshot{Communities: []*Entry{root}, Available: true}
+	SortAndIndex(snap)
+	want := []string{"Sub First", "First", "Second", "Unordered A", "Unordered B"}
+	if len(root.Children) != len(want) {
+		t.Fatalf("children = %+v", root.Children)
+	}
+	for i, name := range want {
+		if root.Children[i].Name != name {
+			t.Fatalf("child %d = %q, want %q", i, root.Children[i].Name, name)
+		}
+	}
+	if root.Children[0].Order != "00" || root.Children[1].Order != "01" || root.Children[2].Order != "02" {
+		t.Fatalf("orders not preserved: %+v", root.Children)
+	}
+}

@@ -820,3 +820,15 @@ func assertOrder(t *testing.T, body string, values []string) {
 		last = index
 	}
 }
+
+func TestCommunityPagePreservesMatrixSpaceOrder(t *testing.T) {
+	space := testSpace("!space:test", "Community", "", 0, 0, 0)
+	space.Children = []*publicsite.Entry{
+		{RoomID: "!alpha:test", Name: "Alpha", Kind: pb.RoomTypeRoom, Public: true, Order: "02"},
+		{RoomID: "!other:test", Name: "Other", Kind: pb.RoomTypeRoom, Public: true},
+		{RoomID: "!zulu:test", Name: "Zulu", Kind: pb.RoomTypeRoom, Public: true, Order: "01"},
+	}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
+	body := beforeFooter(f.get(t, "/en/communities/community").Body.String())
+	assertOrder(t, body, []string{"Zulu", "Alpha", "Other"})
+}

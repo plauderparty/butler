@@ -10,7 +10,7 @@
 {{end}}
 
 {{define "entry-card"}}
-<a class="entry-card{{ if .External }} entry-card-external{{ end }}" href="{{ .Href }}"{{ if .External }} rel="noopener noreferrer"{{ end }}>
+<a class="entry-card" href="{{ .Href }}"{{ if .External }} rel="noopener noreferrer"{{ end }}>
   <div class="entry-card-head">
     {{ template "entry-avatar" . }}
     <div class="entry-card-heading">

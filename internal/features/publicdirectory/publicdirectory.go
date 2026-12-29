@@ -337,7 +337,7 @@ func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.E
 // addChild applies explicit overrides and public-joinability rules, then
 // appends one listed child to its parent. It returns nil when the room is
 // hidden.
-func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info framework.RoomInfo, state framework.JoinRuleState, verified bool, seen map[id.RoomID]bool) (*publicsite.Entry, error) {
+func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info framework.RoomInfo, state framework.JoinRuleState, verified bool, order string, seen map[id.RoomID]bool) (*publicsite.Entry, error) {
 	public := d.rules.isPublic(info.RoomID, state)
 	kind := framework.KindRoom
 	if info.IsSpace() {
@@ -358,19 +358,18 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 	}
 	seen[info.RoomID] = true
 	entry := d.entryFromInfo(info)
+	entry.Order = order
 	entry.Public = public
 	parent.Children = append(parent.Children, entry)
 	return entry, nil
 }
 
 func (d *directoryBuild) appendVerifiedChildren(parentID id.RoomID, parent *publicsite.Entry, byParent map[id.RoomID][]framework.Node, seen map[id.RoomID]bool, depth int) error {
-	children := byParent[parentID]
-	sort.Slice(children, func(i, j int) bool { return children[i].RoomID < children[j].RoomID })
-	for _, node := range children {
+	for _, node := range byParent[parentID] {
 		if !node.Joined || seen[node.RoomID] {
 			continue
 		}
-		entry, err := d.addChild(parentID, parent, node.Info, framework.JoinRuleStateFromRoomInfo(node.Info), node.Verified, seen)
+		entry, err := d.addChild(parentID, parent, node.Info, framework.JoinRuleStateFromRoomInfo(node.Info), node.Verified, node.Order, seen)
 		if err != nil {
 			return err
 		}
@@ -419,7 +418,14 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 		if state.IsSpace {
 			info.Type = framework.RoomTypeSpace
 		}
-		entry, err := d.addChild(parentID, parent, info, state, d.f.isVerifiedParent(parentID, chunk.RoomID), seen)
+		order := ""
+		if ref, ok := d.f.host.Spaces().Child(parentID, chunk.RoomID); ok {
+			order = ref.Order
+		}
+		if order == "" {
+			order = chunk.Order
+		}
+		entry, err := d.addChild(parentID, parent, info, state, d.f.isVerifiedParent(parentID, chunk.RoomID), order, seen)
 		if err != nil {
 			return err
 		}

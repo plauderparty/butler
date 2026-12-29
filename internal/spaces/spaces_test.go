@@ -3,6 +3,7 @@
 package spaces_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -235,5 +236,34 @@ func TestStandaloneRoomOwnerAndTreeExpansion(t *testing.T) {
 	}
 	if !foundChannel {
 		t.Fatal("verified channel missing from expanded space tree")
+	}
+}
+
+func TestChildAndTreeExposeSpaceChildOrder(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	owner := id.UserID("@owner:test")
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!child:test")
+	testsupport.Room(t, fx.Bot, root, "Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, fx.Bot, child, "Channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Child(t, fx.Bot, root, child, true)
+	testsupport.State(t, fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{
+		"via": []string{"test"}, "order": "02",
+	})
+
+	svc := spaces.New(fx.Bot, zerolog.Nop())
+	ref, ok := svc.Child(root, child)
+	if !ok || ref.Order != "02" {
+		t.Fatalf("child order = %q, ok=%v, want 02", ref.Order, ok)
+	}
+	var node spaces.Node
+	for _, candidate := range svc.Tree(context.Background(), spaces.Target{Kind: spaces.KindSpace, ID: root}) {
+		if candidate.RoomID == child {
+			node = candidate
+			break
+		}
+	}
+	if node.RoomID != child || node.Order != "02" {
+		t.Fatalf("tree node = %+v, want order 02", node)
 	}
 }

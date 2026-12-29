@@ -181,6 +181,7 @@ type FakeHierarchyRoom struct {
 	AllowedRoomIDs   []id.RoomID
 	RoomType         string
 	NumJoinedMembers int
+	Order            string
 }
 
 // AdminJoinCall records one forced-join admin API request.
@@ -430,7 +431,8 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			f.mu.Lock()
 			rooms := append([]FakeHierarchyRoom(nil), f.hierarchy[room]...)
 			f.mu.Unlock()
-			out := make([]map[string]any, 0, len(rooms))
+			out := make([]map[string]any, 0, len(rooms)+1)
+			childrenState := make([]map[string]any, 0)
 			for _, room := range rooms {
 				item := map[string]any{
 					"room_id":            string(room.RoomID),
@@ -450,7 +452,19 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 					}
 					item["allowed_room_ids"] = allowed
 				}
+				if room.Order != "" {
+					childrenState = append(childrenState, map[string]any{
+						"type":      event.StateSpaceChild.Type,
+						"state_key": string(room.RoomID),
+						"content":   map[string]any{"via": []string{"test"}, "order": room.Order},
+					})
+				}
 				out = append(out, item)
+			}
+			if len(childrenState) > 0 {
+				root := map[string]any{"room_id": string(room), "room_type": event.RoomTypeSpace}
+				root["children_state"] = childrenState
+				out = append([]map[string]any{root}, out...)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"rooms": out})
 		case r.Method == http.MethodPut && strings.Contains(path, "/state/"):

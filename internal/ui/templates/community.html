@@ -114,7 +114,7 @@
 {{end}}
 
 {{define "community-node"}}
-{{ if eq .Entry.Kind "space" }}
+{{ if .Entry.IsSpace }}
   <details class="tree-space" open id="space-{{ .Entry.Anchor }}">
     <summary class="tree-row tree-space-summary">
       <i class="fa-solid fa-chevron-right tree-chevron" aria-hidden="true"></i>

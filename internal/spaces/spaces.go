@@ -35,6 +35,9 @@ type Node struct {
 	RoomID   id.RoomID
 	Kind     Kind
 	ParentID id.RoomID
+	// Order is the parent's m.space.child order value used by Matrix clients
+	// to sort children. Empty means the client sorts it after ordered entries.
+	Order    string
 	Via      []string
 	Joined   bool
 	Verified bool
@@ -70,6 +73,7 @@ func (s *Service) TargetFor(roomID id.RoomID) (Target, bool) {
 // Child is one direct m.space.child reference of a Space.
 type Child struct {
 	RoomID     id.RoomID
+	Order      string
 	Via        []string
 	Info       matrix.RoomInfo
 	Known      bool
@@ -118,7 +122,7 @@ func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.R
 			via = append(via, parentRef.Via...)
 		}
 	}
-	child := Child{RoomID: childID, Via: routeServers(via, childID), Info: childInfo, Known: known}
+	child := Child{RoomID: childID, Order: ref.Order, Via: routeServers(via, childID), Info: childInfo, Known: known}
 	if known {
 		child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
 	}
@@ -373,6 +377,7 @@ func (s *Service) Tree(ctx context.Context, target Target) []Node {
 			RoomID:   child.RoomID,
 			Kind:     KindRoom,
 			ParentID: item.ParentID,
+			Order:    child.Order,
 			Via:      child.Via,
 			Joined:   child.Known && child.Info.Membership == event.MembershipJoin,
 			Verified: child.Known && child.Reciprocal,

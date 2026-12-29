@@ -919,3 +919,87 @@ func TestStandaloneRoomRulesExcludeSpacesDMsAndHiddenParents(t *testing.T) {
 		}
 	}
 }
+
+func TestCommunityChildOrderMatchesMatrixClient(t *testing.T) {
+	fx := newFixture(t, true)
+	createChild := func(roomID id.RoomID, name string, order string) {
+		testsupport.Room(t, fx.fx.Bot, roomID, name, "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+		testsupport.Child(t, fx.fx.Bot, fx.root, roomID, true)
+		content := map[string]any{"via": []string{"test"}}
+		if order != "" {
+			content["order"] = order
+		}
+		testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(roomID), content)
+	}
+	// Names are intentionally opposite to the order strings so a name sort
+	// would fail this test.
+	createChild("!alpha:test", "Alpha", "02")
+	createChild("!zulu:test", "Zulu", "01")
+	createChild("!middle:test", "Middle", "")
+	sub := id.RoomID("!sub:test")
+	testsupport.Room(t, fx.fx.Bot, sub, "Sub", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, sub, true)
+	testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(sub), map[string]any{
+		"via": []string{"test"}, "order": "00",
+	})
+
+	snap := buildSnapshot(t, fx.f)
+	var root *publicsite.Entry
+	for _, community := range snap.Communities {
+		if community.RoomID == fx.root {
+			root = community
+			break
+		}
+	}
+	if root == nil {
+		t.Fatal("listed community missing")
+	}
+	// Existing public fixture channel has no order and sorts after ordered
+	// children by name.
+	want := []string{"Sub", "Zulu", "Alpha", "Middle", "Public"}
+	if len(root.Children) < len(want) {
+		t.Fatalf("children = %+v", root.Children)
+	}
+	for i, name := range want {
+		if root.Children[i].Name != name {
+			t.Fatalf("child %d = %q, want %q (all=%+v)", i, root.Children[i].Name, name, root.Children)
+		}
+	}
+}
+
+func TestHierarchyChildOrderMatchesMatrixClient(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.SetHierarchy(fx.root,
+		testsupport.FakeHierarchyRoom{RoomID: "!h2:test", Name: "Alpha", JoinRule: event.JoinRulePublic, Order: "02"},
+		testsupport.FakeHierarchyRoom{RoomID: "!h1:test", Name: "Zulu", JoinRule: event.JoinRulePublic, Order: "01"},
+		testsupport.FakeHierarchyRoom{RoomID: "!h3:test", Name: "Middle", JoinRule: event.JoinRulePublic},
+	)
+	testsupport.AttachFakeClient(t, fx.fx.Bot, hs.Server.URL)
+	snap := buildSnapshot(t, fx.f)
+	var root *publicsite.Entry
+	for _, community := range snap.Communities {
+		if community.RoomID == fx.root {
+			root = community
+			break
+		}
+	}
+	if root == nil {
+		t.Fatal("root community missing")
+	}
+	// Existing fixture channel "Public" has no order and follows the ordered
+	// hierarchy children; "Middle" also has no order and sorts before "Public".
+	want := []string{"Zulu", "Alpha", "Middle", "Public"}
+	if len(root.Children) != len(want) {
+		t.Fatalf("children = %+v", root.Children)
+	}
+	for i, name := range want {
+		if root.Children[i].Name != name {
+			t.Fatalf("child %d = %q, want %q (all=%+v)", i, root.Children[i].Name, name, root.Children)
+		}
+	}
+	if root.Children[0].Order != "01" || root.Children[1].Order != "02" {
+		t.Fatalf("hierarchy orders = %q, %q", root.Children[0].Order, root.Children[1].Order)
+	}
+}
