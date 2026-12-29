@@ -49,7 +49,7 @@ func newFixture(t *testing.T, global bool) *fixture {
 	log := zerolog.Nop()
 	sp := spaces.New(fx.Bot, log)
 	bus := events.New(log, 16)
-	site := publicsite.New(fx.Bot, log)
+	site := publicsite.New(fx.Bot, t.TempDir(), log)
 	f := New(site)
 	reg := feature.NewRegistry()
 	if err := reg.Add(f); err != nil {

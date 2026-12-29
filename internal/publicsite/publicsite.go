@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ type Entry struct {
 	MatrixURL    string
 	IconClass    string
 	Initial      string
+	AvatarURL    string
 	ChannelCount int
 }
 
@@ -87,6 +89,7 @@ type Service struct {
 	bot      *matrix.Bot
 	log      zerolog.Logger
 	provider Provider
+	avatars  *avatarManager
 
 	mu          sync.RWMutex
 	snap        *Snapshot
@@ -100,11 +103,17 @@ type Service struct {
 	wg          sync.WaitGroup
 }
 
-func New(bot *matrix.Bot, log zerolog.Logger) *Service {
-	return &Service{
+func New(bot *matrix.Bot, dataDir string, log zerolog.Logger) *Service {
+	s := &Service{
 		bot: bot, log: log.With().Str("component", "publicsite").Logger(),
 		wake: make(chan struct{}, 1),
 	}
+	var download avatarDownloadFunc
+	if bot != nil {
+		download = bot.DownloadMedia
+	}
+	s.avatars = newAvatarManager(dataDir, download, s.Trigger, s.log)
+	return s
 }
 
 func (s *Service) SetProvider(p Provider) { s.provider = p }
@@ -126,6 +135,7 @@ func (s *Service) Subscribe(bus *events.Bus) {
 }
 
 func (s *Service) Start(ctx context.Context) {
+	s.avatars.start(ctx)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -133,8 +143,12 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-// Wait blocks until the refresh worker has returned after cancellation.
-func (s *Service) Wait() { s.wg.Wait() }
+// Wait blocks until the refresh and avatar workers have returned after
+// cancellation.
+func (s *Service) Wait() {
+	s.wg.Wait()
+	s.avatars.wait()
+}
 
 func (s *Service) Trigger() {
 	s.mu.Lock()
@@ -230,10 +244,40 @@ func (s *Service) executeRefresh(ctx context.Context) error {
 	}
 	limitSnapshot(snap, settings.DirectoryMaxEntries)
 	SortAndIndex(snap)
+	desiredAvatars := s.avatars.attach(snap, s.avatarSource)
 	snap.FetchedAt = time.Now()
 	snap.Available = true
 	s.publish(snap)
+	s.avatars.syncPublished(desiredAvatars)
 	return nil
+}
+
+func (s *Service) avatarSource(roomID id.RoomID) (string, bool) {
+	if s.bot == nil {
+		return "", false
+	}
+	info, ok := s.bot.RoomInfo(roomID)
+	if !ok || info.AvatarURL == "" {
+		return "", false
+	}
+	return string(info.AvatarURL), true
+}
+
+// OpenAvatar returns a cached public avatar only while the current, fresh
+// public snapshot references exactly that token and digest.
+func (s *Service) OpenAvatar(token, digest string) (*os.File, error) {
+	if !validAvatarToken(token) || !validAvatarDigest(digest) {
+		return nil, os.ErrNotExist
+	}
+	snap := s.Current()
+	if snap == nil || !snap.Available {
+		return nil, os.ErrNotExist
+	}
+	target, ok := snap.byOpaque[token]
+	if !ok || target.Entry == nil || target.Entry.AvatarURL != avatarPublicPath(token, digest) {
+		return nil, os.ErrNotExist
+	}
+	return s.avatars.open(token, digest)
 }
 
 func limitSnapshot(snap *Snapshot, maxEntries int) {

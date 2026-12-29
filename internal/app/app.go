@@ -161,7 +161,7 @@ func (a *App) start(pbApp core.App) error {
 	a.bus.Start(a.ctx, 4)
 	bot.SetEventBus(a.bus)
 
-	a.site = publicsite.New(bot, a.log)
+	a.site = publicsite.New(bot, a.cfg.Runtime.DataDir, a.log)
 	a.registry = feature.NewRegistry()
 	pd := publicdirectory.New(a.site)
 	for _, f := range []feature.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), pd} {

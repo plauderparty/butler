@@ -76,6 +76,7 @@ type RoomInfo struct {
 	Aliases     []id.RoomAlias
 	Name        string
 	Topic       string
+	AvatarURL   id.ContentURIString
 	Type        string // room | space | dm | call
 	IsDirect    bool
 	Encrypted   bool

@@ -76,6 +76,7 @@ const (
 	FieldAliases            = "aliases"
 	FieldName               = "name"
 	FieldTopic              = "topic"
+	FieldAvatarURL          = "avatar_url"
 	FieldRoomType           = "room_type"
 	FieldIsDirect           = "is_direct"
 	FieldEncrypted          = "encrypted"

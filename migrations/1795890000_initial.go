@@ -56,6 +56,7 @@ func upInitial(app core.App) error {
 		jsonField(pb.FieldAliases),
 		text(pb.FieldName, false),
 		longText(pb.FieldTopic),
+		text(pb.FieldAvatarURL, false),
 		selectOne(pb.FieldRoomType, pb.RoomTypeRoom, pb.RoomTypeSpace, pb.RoomTypeDM, pb.RoomTypeCall),
 		boolean(pb.FieldIsDirect),
 		boolean(pb.FieldEncrypted),

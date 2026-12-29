@@ -89,6 +89,9 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 	case event.StateTopic:
 		info.Topic = evt.Content.AsTopic().Topic
 		dirty = true
+	case event.StateRoomAvatar:
+		info.AvatarURL = evt.Content.AsRoomAvatar().URL
+		dirty = true
 	case event.StateCanonicalAlias:
 		content := evt.Content.AsCanonicalAlias()
 		info.Aliases = advertisedAliases(content.Alias, content.AltAliases)
@@ -441,6 +444,7 @@ func (b *Bot) persistRoom(info RoomInfo) {
 	}
 	rec.Set(pb.FieldName, info.Name)
 	rec.Set(pb.FieldTopic, info.Topic)
+	rec.Set(pb.FieldAvatarURL, string(info.AvatarURL))
 	rec.Set(pb.FieldRoomType, info.Kind())
 	rec.Set(pb.FieldIsDirect, info.IsDirect)
 	rec.Set(pb.FieldEncrypted, info.Encrypted)
@@ -548,6 +552,7 @@ func (b *Bot) loadRoomCache(_ context.Context) {
 			RoomID:        roomID,
 			Name:          rec.GetString(pb.FieldName),
 			Topic:         rec.GetString(pb.FieldTopic),
+			AvatarURL:     id.ContentURIString(rec.GetString(pb.FieldAvatarURL)),
 			Type:          rec.GetString(pb.FieldRoomType),
 			IsDirect:      rec.GetBool(pb.FieldIsDirect),
 			Encrypted:     rec.GetBool(pb.FieldEncrypted),

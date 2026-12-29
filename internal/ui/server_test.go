@@ -54,7 +54,7 @@ func newWebsiteFixture(t *testing.T, snap *publicsite.Snapshot, directoryEnabled
 	if err := fx.Bot.ReloadSettings(); err != nil {
 		t.Fatal(err)
 	}
-	site := publicsite.New(fx.Bot, zerolog.Nop())
+	site := publicsite.New(fx.Bot, t.TempDir(), zerolog.Nop())
 	if providerErr != nil {
 		site.SetProvider(&staticProvider{err: providerErr})
 	} else if snap != nil {
