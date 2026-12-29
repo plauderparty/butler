@@ -1,0 +1,33 @@
+{{define "rooms"}}
+<section class="page-hero">
+  <div class="site-container">
+    <nav class="breadcrumb" aria-label="{{ T "breadcrumb.label" }}">
+      <a href="{{ URL "/" }}">{{ T "nav.overview" }}</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">{{ T "nav.rooms" }}</span>
+    </nav>
+    <span class="eyebrow">{{ T "rooms.eyebrow" }}</span>
+    <h1 class="text-fluid-page">{{ T "rooms.title" }}</h1>
+    <p class="page-lead">{{ T "rooms.intro" }}</p>
+    <p class="page-note">{{ T "rooms.note" }}</p>
+    {{ if gt .TotalRooms 0 }}
+      <p class="page-count">{{ P "rooms.count" .TotalRooms }}</p>
+    {{ end }}
+  </div>
+</section>
+<section class="page-section">
+  <div class="site-container">
+    {{ if .RoomCards }}
+      <div class="card-grid">
+        {{ range .RoomCards }}{{ template "entry-card" . }}{{ end }}
+      </div>
+      {{ template "pagination" .Pagination }}
+    {{ else }}
+      <div class="empty-state">
+        <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
+        <p>{{ T .EmptyKey }}</p>
+      </div>
+    {{ end }}
+  </div>
+</section>
+{{end}}

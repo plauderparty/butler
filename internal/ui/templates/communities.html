@@ -1,0 +1,32 @@
+{{define "communities"}}
+<section class="page-hero">
+  <div class="site-container">
+    <nav class="breadcrumb" aria-label="{{ T "breadcrumb.label" }}">
+      <a href="{{ URL "/" }}">{{ T "nav.overview" }}</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">{{ T "nav.communities" }}</span>
+    </nav>
+    <span class="eyebrow">{{ T "communities.eyebrow" }}</span>
+    <h1 class="text-fluid-page">{{ T "communities.title" }}</h1>
+    <p class="page-lead">{{ T "communities.intro" }}</p>
+    {{ if gt .TotalCommunities 0 }}
+      <p class="page-count">{{ P "communities.count" .TotalCommunities }}</p>
+    {{ end }}
+  </div>
+</section>
+<section class="page-section">
+  <div class="site-container">
+    {{ if .CommunityCards }}
+      <div class="card-grid">
+        {{ range .CommunityCards }}{{ template "entry-card" . }}{{ end }}
+      </div>
+      {{ template "pagination" .Pagination }}
+    {{ else }}
+      <div class="empty-state">
+        <i class="fa-solid fa-people-group" aria-hidden="true"></i>
+        <p>{{ T .EmptyKey }}</p>
+      </div>
+    {{ end }}
+  </div>
+</section>
+{{end}}

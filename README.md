@@ -40,6 +40,17 @@ Space chats target that Space subtree; channel chats target the channel; direct 
 - `space-cleanup` fails closed when a stale child or ownership cannot be verified.
 - `directory` publishes top-level Spaces and their public/listed subtrees plus standalone top-level rooms. Explicit `unlist` overrides automatic public listing. Public pages render only a cached snapshot; failed/stale data hides content.
 
+## Public website
+
+When the directory is enabled, Butler serves a read-only public site in English under `/en/…` and German under `/de/…`; unprefixed routes negotiate from `Accept-Language` and fall back to English.
+
+- `/` shows the three communities and three standalone rooms with the most members as cards.
+- `/communities` lists all published communities, 20 per page (`?page=N`).
+- `/communities/<slug>` shows one community as a Space/channel tree with inline call participants and a sidebar for community details and current voice activity. Slugs use the first public alias, then the Space name, with a stable short token otherwise.
+- `/rooms` lists published standalone public rooms that are not part of any Space, 20 per page. Rooms inside a community appear only on that community page; there is no standalone room detail page.
+
+All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavailable or stale data fails closed. Activity ranking uses member count; call presence is best-effort display data, not a ranking signal.
+
 ## Assistant
 
 Optional, default off; see `.env.example` and `docker-compose.ai.yml`. It is a local llama.cpp front end, never an authority: model output is one filtered command proposal or short reply. Explicit `!butler` commands work without the model. Chat input is limited to 255 visible characters; follow-up history is bounded, in-memory, scoped by feature mode and expires. Framework rate limits, fair queues and pending limits protect the bot from request floods. See [docs/architecture.md](docs/architecture.md) for boundaries and security model.

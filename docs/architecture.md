@@ -35,4 +35,6 @@ Features provide metadata, command handlers, domain logic and declarations only:
 
 ## Public directory
 
-`internal/features/publicdirectory` builds snapshots from cached Matrix state only: top-level Space communities with listed nested Spaces/channels, plus standalone top-level rooms. The public site serves only cached, fresh snapshots and fails closed on unavailable metadata.
+`internal/features/publicdirectory` builds snapshots from cached Matrix state only: top-level Space communities with listed nested Spaces/channels, plus standalone top-level rooms that are not structurally part of any Space. The public site serves only cached, fresh snapshots and fails closed on unavailable metadata.
+
+`internal/ui` is server-rendered Go templates with no client JavaScript. It exposes `/`, `/communities` (paginated), `/communities/{slug}`, `/rooms` (paginated) and `/status` in every locale. Views, ranking, pagination and community tree presentation live in `views.go`/`pagination.go`; templates share card, avatar and pagination components. Activity ranking is member count only. Standalone room avatars are indexed with community entries so the same token/digest-open path serves them.

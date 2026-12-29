@@ -3,7 +3,9 @@
  * License: https://fontawesome.com/license/free
  *
  * Only solid icons referenced by the public UI are included:
- * server, arrow-right, circle-exclamation, people-group, phone, hashtag.
+ * server, arrow-right, circle-exclamation, people-group, phone, hashtag,
+ * users, user, globe, eye, compass, arrow-up-right-from-square, chevron-left,
+ * chevron-right.
  */
 
 .fa-solid {
@@ -39,6 +41,30 @@
 }
 .fa-hashtag {
   --fa: '\23';
+}
+.fa-users {
+  --fa: '\f0c0';
+}
+.fa-user {
+  --fa: '\f007';
+}
+.fa-globe {
+  --fa: '\f0ac';
+}
+.fa-eye {
+  --fa: '\f06e';
+}
+.fa-compass {
+  --fa: '\f14e';
+}
+.fa-arrow-up-right-from-square {
+  --fa: '\f35d';
+}
+.fa-chevron-left {
+  --fa: '\f053';
+}
+.fa-chevron-right {
+  --fa: '\f054';
 }
 
 @font-face {

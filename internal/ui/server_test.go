@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -104,6 +105,20 @@ func testSpace(roomID, name, topic string, members, calls, channels int) *public
 	return space
 }
 
+func testRoom(roomID, name string, members, calls int) *publicsite.Entry {
+	return &publicsite.Entry{
+		RoomID: id.RoomID(roomID), Name: name, Kind: pb.RoomTypeRoom,
+		Public: true, MemberCount: members, ActivePeople: calls,
+	}
+}
+
+func beforeFooter(body string) string {
+	if index := strings.Index(body, "<footer"); index >= 0 {
+		return body[:index]
+	}
+	return body
+}
+
 func TestCatalogsAreComplete(t *testing.T) {
 	english := localeByCode[localeEnglish].catalog
 	german := localeByCode[localeGerman].catalog
@@ -135,7 +150,7 @@ func TestCatalogsAreComplete(t *testing.T) {
 			continue
 		}
 		if other.one == "" || other.other == "" {
-			t.Errorf("incomplete German plural %q", key)
+			t.Errorf("incomplete German plural for %q", key)
 		}
 	}
 	for key := range german.plural {
@@ -168,6 +183,22 @@ func TestTemplateMessageKeysExist(t *testing.T) {
 			if !ok {
 				t.Errorf("%s references missing message %s %q", name, kind, key)
 			}
+		}
+	}
+}
+
+func TestDynamicMessageKeysExist(t *testing.T) {
+	english := localeByCode[localeEnglish].catalog
+	keys := []string{
+		"directory.disabled", "directory.unavailable",
+		"communities.empty", "rooms.empty",
+		"notfound.community", "notfound.page",
+		"notfound.backHome", "notfound.backCommunities", "notfound.backRooms",
+		"footer.noCommunities", "footer.communitiesUnavailable",
+	}
+	for _, key := range keys {
+		if english.text[key] == "" {
+			t.Errorf("missing dynamic message key %q", key)
 		}
 	}
 }
@@ -249,17 +280,17 @@ func TestHomeDirectoryDisabledNeverRendersNotFound(t *testing.T) {
 	if de.Code != http.StatusOK {
 		t.Fatalf("German home status = %d", de.Code)
 	}
-	assertContains(t, de.Body.String(),
+	body := de.Body.String()
+	assertContains(t, body,
 		`<html lang="de">`, "Willkommen bei Butler", "Übersicht",
 		"Das öffentliche Verzeichnis ist deaktiviert.",
 		"Unser treuer Bot für unsere Matrix-Infrastruktur",
 		`href="/de/status"`, `href="https://plauder.party/de/impressum.html"`,
 		`href="https://plauder.party/de/datenschutz.html"`, "Impressum", "Datenschutz",
 	)
-	assertNotContains(t, de.Body.String(),
-		"Not found", "The public directory is disabled.", "Back to status",
-		"A public window into this Matrix community",
-		"Only Spaces explicitly published by their owner", "name=\"description\" content=\"Public status",
+	assertNotContains(t, body,
+		"Not found", "The public directory is disabled.", "Back to overview",
+		"name=\"description\" content=\"Public status",
 	)
 	if got := de.Header().Get("Content-Language"); got != "de" {
 		t.Errorf("Content-Language = %q", got)
@@ -267,10 +298,10 @@ func TestHomeDirectoryDisabledNeverRendersNotFound(t *testing.T) {
 	if got := de.Header().Get("Vary"); got != "Accept-Language" {
 		t.Errorf("Vary = %q", got)
 	}
-	if !strings.Contains(de.Body.String(), `<span class="text-primary font-semibold" lang="de" aria-current="true">Deutsch</span>`) {
+	if !strings.Contains(body, `<span class="language-current" lang="de" aria-current="true">Deutsch</span>`) {
 		t.Error("German language should be active")
 	}
-	if !strings.Contains(de.Body.String(), `<a class="text-body hover:text-primary" href="/en/" lang="en" hreflang="en">English</a>`) {
+	if !strings.Contains(body, `<a class="language-link" href="/en/" lang="en" hreflang="en">English</a>`) {
 		t.Error("English language switch link missing")
 	}
 
@@ -287,35 +318,55 @@ func TestHomeDirectoryDisabledNeverRendersNotFound(t *testing.T) {
 	}
 }
 
-func TestHomeListsActiveCommunitiesAndFooterTopThree(t *testing.T) {
+func TestHomeListsTopThreeActiveCommunitiesAndRoomsAsCards(t *testing.T) {
 	spaces := []*publicsite.Entry{
 		testSpace("!small:test", "Small", "", 5, 0, 1),
 		testSpace("!large:test", "Large", "Largest", 30, 2, 2),
 		testSpace("!medium:test", "Medium", "Middle", 20, 3, 0),
 		testSpace("!rising:test", "Rising", "Calls", 10, 9, 1),
 	}
-	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: spaces}, true, nil)
+	rooms := []*publicsite.Entry{
+		testRoom("!r1:test", "Lobby", 40, 1),
+		testRoom("!r2:test", "Cafe", 12, 0),
+		testRoom("!r3:test", "Studio", 25, 5),
+		testRoom("!r4:test", "Quiet", 2, 0),
+	}
+	rooms[2].Public = false
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: spaces, Rooms: rooms}, true, nil)
 
 	res := f.get(t, "/en/", "Accept-Language", "de-DE")
 	if res.Code != http.StatusOK {
 		t.Fatalf("status = %d", res.Code)
 	}
 	body := res.Body.String()
-	assertContains(t, body, "Welcome to Butler", "<h2", "Overview", "<table", ">Community</th>",
-		">Members</th>", ">In call</th>", "Large", "Medium", "Rising", "Small", `href="/en/c/large"`,
-		`href="/en/c/rising"`)
-	if strings.Contains(body, "Hidden") {
-		t.Error("unlisted Space leaked to public table")
+	main := beforeFooter(body)
+	assertContains(t, main,
+		"Welcome to Butler", "Most active communities", "Most active rooms",
+		"Welcome to Butler", `class="entry-card"`, `href="/en/communities/large"`,
+		`href="/en/communities/medium"`, `href="/en/communities/rising"`,
+		`href="https://matrix.to/#/!r1:test"`, `href="https://matrix.to/#/!r3:test"`,
+		`href="https://matrix.to/#/!r2:test"`, "Open in Matrix", "View community",
+		"Lobby", "Studio", "Cafe", "30 members", "2 listed channels",
+		"2 people in call", "Listed",
+	)
+	assertOrder(t, main, []string{"Large", "Medium", "Rising"})
+	assertOrder(t, main, []string{"Lobby", "Studio", "Cafe"})
+	if strings.Contains(main, "Small") {
+		t.Error("fourth community should not be in the home top three")
 	}
+	if strings.Contains(main, "Quiet") {
+		t.Error("fourth room should not be in the home top three")
+	}
+	assertNotContains(t, main, "<table")
+
 	footerAt := strings.Index(body, "<footer")
 	if footerAt < 0 {
 		t.Fatal("missing footer")
 	}
-	tablePart, footerPart := body[:footerAt], body[footerAt:]
-	assertOrder(t, tablePart, []string{"Large", "Medium", "Rising", "Small"})
-	assertContains(t, footerPart, "Large", "Medium", "Rising")
+	footer := body[footerAt:]
+	assertContains(t, footer, "Large", "Medium", "Rising")
 	for _, name := range []string{"Small", "Hidden"} {
-		if strings.Contains(footerPart, name) {
+		if strings.Contains(footer, name) {
 			t.Errorf("footer should contain only the top three communities, found %s", name)
 		}
 	}
@@ -334,7 +385,11 @@ func TestHomeListsActiveCommunitiesAndFooterTopThree(t *testing.T) {
 func TestHomeEmptyAndUnavailableStates(t *testing.T) {
 	empty := newWebsiteFixture(t, &publicsite.Snapshot{}, true, nil)
 	res := empty.get(t, "/en/")
-	assertContains(t, res.Body.String(), "No communities have been published yet.", "No communities published yet.")
+	assertContains(t, res.Body.String(),
+		"No communities have been published yet.",
+		"No standalone public rooms have been published yet.",
+		"No communities published yet.",
+	)
 	if res.Code != http.StatusOK {
 		t.Fatalf("empty home status = %d", res.Code)
 	}
@@ -344,8 +399,144 @@ func TestHomeEmptyAndUnavailableStates(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("unavailable home status = %d", res.Code)
 	}
-	assertContains(t, res.Body.String(), "Community data is temporarily unavailable.", "Communities are currently unavailable.")
+	assertContains(t, res.Body.String(), "Directory data is temporarily unavailable.")
 	assertNotContains(t, res.Body.String(), "secret backend detail", "The public directory is disabled.")
+	for _, target := range []string{"/en/communities", "/en/rooms"} {
+		page := unavailable.get(t, target)
+		if page.Code != http.StatusOK {
+			t.Fatalf("%s unavailable status = %d", target, page.Code)
+		}
+		assertContains(t, page.Body.String(), "Directory data is temporarily unavailable.")
+		assertNotContains(t, page.Body.String(), "secret backend detail")
+	}
+}
+
+func TestCommunitiesListPaginationAndInvalidPages(t *testing.T) {
+	communities := make([]*publicsite.Entry, 0, 25)
+	for i := 0; i < 25; i++ {
+		communities = append(communities, testSpace(
+			fmt.Sprintf("!space-%02d:test", i+1),
+			fmt.Sprintf("Community %02d", i+1), "", 100-i, 0, 1,
+		))
+	}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: communities}, true, nil)
+
+	first := f.get(t, "/en/communities")
+	if first.Code != http.StatusOK {
+		t.Fatalf("communities first page = %d", first.Code)
+	}
+	firstBody := first.Body.String()
+	firstMain := beforeFooter(firstBody)
+	assertContains(t, firstMain, "Communities", "25 communities",
+		`href="/en/communities/community-01"`, `href="/en/communities/community-20"`,
+		`class="pagination"`, `aria-label="Pagination"`, `rel="next"`,
+		`href="/en/communities?page=2"`, `aria-current="page"`, `>1</span>`,
+	)
+	assertOrder(t, firstMain, []string{"Community 01", "Community 02", "Community 20"})
+	assertNotContains(t, firstMain, "community-21", "Community 21")
+	// Language switch on the first page keeps the canonical list URL.
+	assertContains(t, firstBody, `href="/de/communities"`)
+	// Exactly 20 entries never renders pagination controls.
+	exact := make([]*publicsite.Entry, 0, 20)
+	for i := 0; i < 20; i++ {
+		exact = append(exact, testSpace(fmt.Sprintf("!exact-%02d:test", i), fmt.Sprintf("Exact %02d", i), "", i, 0, 0))
+	}
+	exactFixture := newWebsiteFixture(t, &publicsite.Snapshot{Communities: exact}, true, nil)
+	exactBody := exactFixture.get(t, "/en/communities").Body.String()
+	assertNotContains(t, exactBody, `class="pagination"`)
+
+	second := f.get(t, "/en/communities?page=2")
+	if second.Code != http.StatusOK {
+		t.Fatalf("communities second page = %d", second.Code)
+	}
+	secondBody := second.Body.String()
+	secondMain := beforeFooter(secondBody)
+	assertContains(t, secondMain, "25 communities", `href="/en/communities/community-25"`,
+		`rel="prev"`, `href="/en/communities"`, "Community 21", `aria-disabled="true"`,
+		"Page 2 of 2",
+	)
+	assertNotContains(t, secondMain, "community-01", "Community 01")
+	// Page query survives language switching and cache keys are page-specific.
+	assertContains(t, secondBody, `href="/de/communities?page=2"`)
+	if second.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Error("paginated pages shared an ETag")
+	}
+
+	for _, target := range []string{
+		"/en/communities?page=0",
+		"/en/communities?page=-1",
+		"/en/communities?page=01",
+		"/en/communities?page=abc",
+		"/en/communities?page=1&page=2",
+		"/en/communities?page=3",
+		"/en/communities?page=999999999999999999999999",
+	} {
+		res := f.get(t, target)
+		if res.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", target, res.Code)
+			continue
+		}
+		assertContains(t, res.Body.String(),
+			"This page does not exist or is outside the available page range.",
+			`href="/en/communities"`, "Back to communities",
+		)
+		if got := res.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s Cache-Control = %q", target, got)
+		}
+	}
+	pageOne := f.get(t, "/en/communities?page=1")
+	if pageOne.Code != http.StatusOK {
+		t.Fatalf("explicit page=1 status = %d", pageOne.Code)
+	}
+	// Unknown query parameters do not affect the rendered page or defeat caching.
+	extra := f.get(t, "/en/communities?page=2&utm_source=test")
+	if extra.Code != http.StatusOK || extra.Header().Get("ETag") != second.Header().Get("ETag") {
+		t.Errorf("extra query changed page output: %d %q vs %q", extra.Code, extra.Header().Get("ETag"), second.Header().Get("ETag"))
+	}
+	german := f.get(t, "/de/communities?page=2")
+	assertContains(t, german.Body.String(),
+		"Seite 2 von 2", `href="/en/communities?page=2"`,
+	)
+}
+
+func TestRoomsListPaginationAndNoDetailPage(t *testing.T) {
+	rooms := make([]*publicsite.Entry, 0, 21)
+	for i := 0; i < 21; i++ {
+		room := testRoom(fmt.Sprintf("!room-%02d:test", i+1), fmt.Sprintf("Room %02d", i+1), 100-i, 0)
+		if i == 20 {
+			room.Public = false
+		}
+		rooms = append(rooms, room)
+	}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Rooms: rooms}, true, nil)
+
+	first := f.get(t, "/en/rooms")
+	if first.Code != http.StatusOK {
+		t.Fatalf("rooms first page = %d", first.Code)
+	}
+	main := beforeFooter(first.Body.String())
+	assertContains(t, main, "Rooms", "21 rooms", "Room 01", "Room 20",
+		`href="https://matrix.to/#/!room-01:test"`, `rel="next"`, `href="/en/rooms?page=2"`,
+		"Rooms that belong to a community are listed on their community page.",
+	)
+	assertNotContains(t, main, "Room 21")
+	second := f.get(t, "/en/rooms?page=2")
+	if second.Code != http.StatusOK {
+		t.Fatalf("rooms second page = %d", second.Code)
+	}
+	secondMain := beforeFooter(second.Body.String())
+	assertContains(t, secondMain, "Room 21", "Listed", `aria-disabled="true"`, "Page 2 of 2")
+	assertNotContains(t, secondMain, `href="https://matrix.to/#/!room-01:test"`)
+	for _, target := range []string{"/en/rooms/room-01", "/rooms/1", "/en/r/" + publicsite.OpaqueID("!room-01:test")} {
+		if res := f.get(t, target); res.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", target, res.Code)
+		}
+	}
+	invalid := f.get(t, "/de/rooms?page=3")
+	if invalid.Code != http.StatusNotFound {
+		t.Fatalf("invalid rooms page = %d", invalid.Code)
+	}
+	assertContains(t, invalid.Body.String(), "Zurück zu den Räumen", `href="/de/rooms"`)
 }
 
 func TestStatusPageIsPublicSafe(t *testing.T) {
@@ -367,8 +558,8 @@ func TestStatusPageIsPublicSafe(t *testing.T) {
 	assertContains(t, en.Body.String(), "Status", `href="/en/status"`, "Affected areas")
 }
 
-func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
-	space := testSpace("!space:test", "Community", "Topic", 3, 1, 1)
+func TestCommunityPageUsesTSViewerLikeTreeAndSidebar(t *testing.T) {
+	space := testSpace("!space:test", "Community", "A place for testing", 3, 2, 1)
 	space.Aliases = []id.RoomAlias{"#community:test", "#alternate:test"}
 	channel := space.Children[0]
 	channel.Name = "Lounge"
@@ -379,60 +570,119 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 		Kind: pb.RoomTypeSpace, Public: true,
 		Children: []*publicsite.Entry{{
 			RoomID: "!nested-channel:test", Name: "Nested Lounge", Kind: pb.RoomTypeRoom,
-			Public: true,
+			Public: true, MemberCount: 2,
+			Participants: []publicsite.Participant{{Name: "Bob"}},
 		}},
+	})
+	space.Children = append(space.Children, &publicsite.Entry{
+		RoomID: "!private-channel:test", Name: "Listed Only", Kind: pb.RoomTypeRoom,
+		Public: false, MemberCount: 1,
 	})
 	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
 
-	community := f.get(t, "/de/c/community")
+	community := f.get(t, "/de/communities/community")
 	if community.Code != http.StatusOK {
 		t.Fatalf("community page = %d", community.Code)
 	}
 	body := community.Body.String()
-	assertContains(t, body, `<html lang="de">`, `href="/de/"`, "Übersicht", "Community",
-		"2 gelistete Kanäle", "2 Personen im Gespräch", "Lounge", "Alice", "Unbenannte Person",
-		"Nested Space", "Nested Lounge", `<details class="community-space" open id="space-`,
-		`id="channel-`, "In Matrix öffnen", "Teilnehmende werden mit ihrem Raumnamen angezeigt",
+	assertContains(t, body, `<html lang="de">`, `href="/de/"`, `href="/de/communities"`, "Übersicht",
+		"Community", "A place for testing", "3 Mitglieder", "3 gelistete Kanäle",
+		"2 Personen im Gespräch", "Öffentlich", "In Matrix öffnen",
+		"Kanäle &amp; Spaces", "Über diese Community", "Sprachaktivität",
+		"Lounge", "Alice", "Unbenannte Person", "Nested Space", "Nested Lounge", "Bob",
+		"Listed Only", "Gelistet", `<details class="tree-space" open id="space-`,
+		`id="channel-`, `aria-label="Personen im Gespräch"`,
+		"Teilnehmende werden mit ihrem Raumnamen angezeigt",
 	)
-	assertNotContains(t, body, "Zurück zu Community", "Öffentlicher Kanal", string(space.RoomID)+`"`)
+	assertNotContains(t, body, "Zurück zur Community", "Öffentlicher Kanal", ">"+string(space.RoomID)+"<")
 
-	legacy := f.get(t, "/de/c/"+publicsite.OpaqueID(space.RoomID)+"?from=old")
-	if legacy.Code != http.StatusFound {
-		t.Fatalf("opaque ID status = %d", legacy.Code)
+	legacy := f.get(t, "/de/c/community")
+	if legacy.Code != http.StatusNotFound {
+		t.Errorf("legacy community route still exists: %d", legacy.Code)
 	}
-	if got := legacy.Header().Get("Location"); got != "/de/c/community?from=old" {
+	oldRoomPage := f.get(t, "/de/r/"+publicsite.OpaqueID(channel.RoomID))
+	if oldRoomPage.Code != http.StatusNotFound {
+		t.Errorf("channel page route still exists: %d", oldRoomPage.Code)
+	}
+
+	opaque := f.get(t, "/de/communities/"+publicsite.OpaqueID(space.RoomID)+"?from=old")
+	if opaque.Code != http.StatusFound {
+		t.Fatalf("opaque ID status = %d", opaque.Code)
+	}
+	if got := opaque.Header().Get("Location"); got != "/de/communities/community?from=old" {
 		t.Errorf("opaque ID redirect = %q", got)
 	}
-	alias := f.get(t, "/en/c/%23alternate:test")
-	if alias.Code != http.StatusFound || alias.Header().Get("Location") != "/en/c/community" {
+	alias := f.get(t, "/en/communities/%23alternate:test")
+	if alias.Code != http.StatusFound || alias.Header().Get("Location") != "/en/communities/community" {
 		t.Errorf("alternate alias = %d %q", alias.Code, alias.Header().Get("Location"))
 	}
-	unprefixed := f.get(t, "/c/"+publicsite.OpaqueID(space.RoomID), "Accept-Language", "de")
-	if unprefixed.Code != http.StatusFound || unprefixed.Header().Get("Location") != "/c/community" {
+	unprefixed := f.get(t, "/communities/"+publicsite.OpaqueID(space.RoomID), "Accept-Language", "de")
+	if unprefixed.Code != http.StatusFound || unprefixed.Header().Get("Location") != "/communities/community" {
 		t.Errorf("unprefixed redirect = %d %q", unprefixed.Code, unprefixed.Header().Get("Location"))
 	}
-	rawID := f.get(t, "/en/c/!space:test")
-	if rawID.Code != http.StatusFound || rawID.Header().Get("Location") != "/en/c/community" {
+	rawID := f.get(t, "/en/communities/!space:test")
+	if rawID.Code != http.StatusFound || rawID.Header().Get("Location") != "/en/communities/community" {
 		t.Errorf("Matrix room ID redirect = %d %q", rawID.Code, rawID.Header().Get("Location"))
 	}
-	namespace := f.get(t, "/de/c/nested")
+	namespace := f.get(t, "/de/communities/nested")
 	if namespace.Code != http.StatusFound {
 		t.Fatalf("sub-Space identifier status = %d", namespace.Code)
 	}
-	if got := namespace.Header().Get("Location"); got != "/de/c/community#space-"+publicsite.OpaqueID("!sub:test") {
+	if got := namespace.Header().Get("Location"); got != "/de/communities/community#space-"+publicsite.OpaqueID("!sub:test") {
 		t.Errorf("sub-Space redirect = %q", got)
 	}
-	roomPage := f.get(t, "/de/r/"+publicsite.OpaqueID(channel.RoomID))
-	if roomPage.Code != http.StatusNotFound {
-		t.Errorf("channel page route still exists: %d", roomPage.Code)
+	channelLink := f.get(t, "/en/communities/"+publicsite.OpaqueID(channel.RoomID))
+	if channelLink.Code != http.StatusFound || channelLink.Header().Get("Location") != "/en/communities/community#channel-"+publicsite.OpaqueID(channel.RoomID) {
+		t.Errorf("channel anchor redirect = %d %q", channelLink.Code, channelLink.Header().Get("Location"))
 	}
-
-	missing := f.get(t, "/en/c/missing")
+	missing := f.get(t, "/en/communities/missing")
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing community = %d", missing.Code)
 	}
-	assertContains(t, missing.Body.String(), "This community is not published or no longer listed.", "Back to overview", `href="/en/"`)
-	assertNotContains(t, missing.Body.String(), "Back to status", "The public directory is disabled.")
+	assertContains(t, missing.Body.String(), "This community is not published or no longer listed.", "Back to communities", `href="/en/communities"`)
+	assertNotContains(t, missing.Body.String(), "The public directory is disabled.")
+}
+
+func TestCommunityPageParticipantOverflowAndEmptyChannels(t *testing.T) {
+	space := testSpace("!space:test", "Garden", "", 0, 0, 0)
+	channel := &publicsite.Entry{RoomID: "!channel:test", Name: "Voice", Kind: pb.RoomTypeRoom, Public: true}
+	for i := 1; i <= 10; i++ {
+		channel.Participants = append(channel.Participants, publicsite.Participant{Name: fmt.Sprintf("Guest %02d", i)})
+	}
+	space.Children = []*publicsite.Entry{channel}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
+	body := beforeFooter(f.get(t, "/en/communities/garden").Body.String())
+	assertContains(t, body, "Guest 01", "Guest 08", "2 more participants", "Guest 09", "Guest 10",
+		`class="participant-more"`, "Voice", "Voice activity", "1 listed channel",
+	)
+	empty := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{
+		testSpace("!empty:test", "Empty", "", 0, 0, 0),
+	}}, true, nil)
+	assertContains(t, empty.get(t, "/en/communities/empty").Body.String(),
+		"No channels are currently listed.", "No one is in a call right now.",
+	)
+}
+
+func TestUnicodeCommunitySlugAndTrailingSlashRedirects(t *testing.T) {
+	space := testSpace("!unicode:test", "Grüne Community!", "", 1, 0, 0)
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
+	res := f.get(t, "/de/communities/gr%C3%BCne-community")
+	if res.Code != http.StatusOK {
+		t.Fatalf("unicode slug status = %d", res.Code)
+	}
+	assertContains(t, res.Body.String(), "Grüne Community!")
+	slash := f.get(t, "/en/communities/gr%C3%BCne-community/?x=1")
+	if slash.Code != http.StatusMovedPermanently || slash.Header().Get("Location") != "/en/communities/gr%C3%BCne-community?x=1" {
+		t.Errorf("community trailing slash = %d %q", slash.Code, slash.Header().Get("Location"))
+	}
+	listSlash := f.get(t, "/de/communities/?page=2")
+	if listSlash.Code != http.StatusMovedPermanently || listSlash.Header().Get("Location") != "/de/communities?page=2" {
+		t.Errorf("list trailing slash = %d %q", listSlash.Code, listSlash.Header().Get("Location"))
+	}
+	roomsSlash := f.get(t, "/rooms/")
+	if roomsSlash.Code != http.StatusMovedPermanently || roomsSlash.Header().Get("Location") != "/rooms" {
+		t.Errorf("rooms trailing slash = %d %q", roomsSlash.Code, roomsSlash.Header().Get("Location"))
+	}
 }
 
 func TestLanguagePrefixedRoutesAndRedirect(t *testing.T) {
@@ -498,6 +748,45 @@ func TestPageConditionalRequestAndCacheInvalidation(t *testing.T) {
 	}
 }
 
+func TestPaginationPageTwoIsCachedAndConditional(t *testing.T) {
+	communities := make([]*publicsite.Entry, 0, 25)
+	for i := 0; i < 25; i++ {
+		communities = append(communities, testSpace(fmt.Sprintf("!space-%02d:test", i), fmt.Sprintf("C%02d", i), "", i, 0, 0))
+	}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: communities}, true, nil)
+	first := f.get(t, "/en/communities?page=2")
+	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") == "no-store" {
+		t.Fatalf("page two not cacheable: %d %q", first.Code, first.Header().Get("Cache-Control"))
+	}
+	etag := first.Header().Get("ETag")
+	second := f.get(t, "/en/communities?page=2&utm=ignored", "If-None-Match", etag)
+	if second.Code != http.StatusNotModified || second.Body.Len() != 0 {
+		t.Errorf("conditional paginated page = %d, body %d", second.Code, second.Body.Len())
+	}
+	if etag == "" {
+		t.Fatal("missing paginated ETag")
+	}
+}
+
+func TestRankingUsesMemberCountOnly(t *testing.T) {
+	entries := []*publicsite.Entry{
+		{RoomID: "!z:test", Name: "Zulu", MemberCount: 10, ActivePeople: 99},
+		{RoomID: "!a:test", Name: "Alpha", MemberCount: 10, ActivePeople: 0},
+		{RoomID: "!b:test", Name: "Beta", MemberCount: 20, ActivePeople: 1},
+	}
+	snap := &publicsite.Snapshot{Available: true, Communities: entries}
+	ranked := rankedCommunities(snap)
+	want := []string{"Beta", "Alpha", "Zulu"}
+	for i, name := range want {
+		if ranked[i].Name != name {
+			t.Fatalf("ranked[%d] = %q, want %q (all=%v)", i, ranked[i].Name, name, ranked)
+		}
+	}
+	if entries[0].Name != "Zulu" {
+		t.Fatal("ranking mutated the snapshot slice")
+	}
+}
+
 func assertContains(t *testing.T, body string, want ...string) {
 	t.Helper()
 	for _, fragment := range want {
@@ -530,15 +819,4 @@ func assertOrder(t *testing.T, body string, values []string) {
 		}
 		last = index
 	}
-}
-
-func TestHomeListsStandalonePublicRooms(t *testing.T) {
-	room := &publicsite.Entry{RoomID: "!lobby:test", Name: "Lobby", Kind: pb.RoomTypeRoom, Public: true, MemberCount: 4, ActivePeople: 1}
-	f := newWebsiteFixture(t, &publicsite.Snapshot{Rooms: []*publicsite.Entry{room}}, true, nil)
-	res := f.get(t, "/en/")
-	if res.Code != http.StatusOK {
-		t.Fatalf("status = %d", res.Code)
-	}
-	body := res.Body.String()
-	assertContains(t, body, "Public rooms", "Lobby", `href="https://matrix.to/#/!lobby:test"`)
 }

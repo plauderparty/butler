@@ -875,3 +875,47 @@ func TestStandalonePublicRoomsAreListedIndependently(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneRoomRulesExcludeSpacesDMsAndHiddenParents(t *testing.T) {
+	fx := newFixture(t, true)
+	// A room inside an unlisted Space must never be promoted to /rooms.
+	hiddenSpace := id.RoomID("!hidden-space:test")
+	nested := id.RoomID("!nested:test")
+	testsupport.Room(t, fx.fx.Bot, hiddenSpace, "Hidden Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, nested, "Nested", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, hiddenSpace, nested, true)
+	if _, err := fx.f.cmdUnlist(context.Background(), &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: feature.KindSpace, ID: hiddenSpace},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// DMs are never public directory entries, even if their join rule is public.
+	dm := id.RoomID("!dm:test")
+	testsupport.Room(t, fx.fx.Bot, dm, "DM", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	fx.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) {
+		info.Type = pb.RoomTypeDM
+		info.IsDirect = true
+	})
+	// A tombstoned/replaced room must not be presented as a live standalone room.
+	replaced := id.RoomID("!replaced:test")
+	testsupport.Room(t, fx.fx.Bot, replaced, "Old room", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	fx.fx.Bot.UpdateRoomMeta(replaced, func(info *matrix.RoomInfo) {
+		info.UpgradedTo = id.RoomID("!new-room:test")
+	})
+
+	snap, err := fx.f.Build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range snap.Rooms {
+		switch entry.RoomID {
+		case nested:
+			t.Fatal("room inside an unlisted Space was promoted to standalone rooms")
+		case dm:
+			t.Fatal("DM was published as a standalone room")
+		case replaced:
+			t.Fatal("replaced room was published as a standalone room")
+		}
+	}
+}

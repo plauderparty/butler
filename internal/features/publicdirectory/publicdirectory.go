@@ -263,10 +263,10 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 			return nil, err
 		}
 		info, ok := f.host.Rooms().Info(roomID)
-		if !ok || info.Membership != event.MembershipJoin || info.IsSpace() || info.OwnerKicked || !f.host.Rooms().Fresh(roomID) {
+		if !ok || info.Membership != event.MembershipJoin || info.IsSpace() || info.IsDM() || info.OwnerKicked || info.UpgradedTo != "" || !f.host.Rooms().Fresh(roomID) {
 			continue
 		}
-		if len(f.host.Spaces().Parents(roomID)) > 0 {
+		if len(f.host.Spaces().Parents(roomID)) > 0 || f.host.Spaces().IsAdminRoom(roomID) {
 			continue
 		}
 		public := build.rules.isPublic(roomID, framework.JoinRuleStateFromRoomInfo(info))

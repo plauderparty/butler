@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
 
@@ -36,7 +38,7 @@ const (
 	localeEventKey  = "ui.locale"
 	htmlContentType = "text/html; charset=utf-8"
 	robotsTxt       = "User-agent: *\nAllow: /\nDisallow: /_\nDisallow: /api/\n"
-	contentSecurity = "default-src 'self'; img-src 'self' https: data:; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+	contentSecurity = "default-src 'self'; img-src 'self' https: data:; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
 
 type cachedPage struct {
@@ -55,10 +57,13 @@ type assetMeta struct {
 type pageContext struct {
 	locale           locale
 	snapshot         *publicsite.Snapshot
-	spaces           []*publicsite.Entry
+	communities      []*publicsite.Entry
+	rooms            []*publicsite.Entry
 	directoryState   directoryState
 	directoryEnabled bool
 	path             string
+	query            string
+	section          string
 }
 
 type Server struct {
@@ -147,14 +152,21 @@ func indexAssets(fsys fs.FS) (map[string]assetMeta, error) {
 	return out, nil
 }
 
+type routeDefinition struct {
+	pattern string
+	handler func(*core.RequestEvent) error
+}
+
 func (s *Server) Register(e *core.ServeEvent) {
-	routes := []struct {
-		pattern string
-		handler func(*core.RequestEvent) error
-	}{
+	routes := []routeDefinition{
 		{pattern: "/{$}", handler: s.handleHome},
 		{pattern: "/status", handler: s.handleStatus},
-		{pattern: "/c/{slug}", handler: s.handleCommunity},
+		{pattern: "/communities", handler: s.handleCommunities},
+		{pattern: "/communities/{$}", handler: s.redirectWithoutTrailingSlash},
+		{pattern: "/communities/{slug}", handler: s.handleCommunity},
+		{pattern: "/communities/{slug}/{$}", handler: s.redirectWithoutTrailingSlash},
+		{pattern: "/rooms", handler: s.handleRooms},
+		{pattern: "/rooms/{$}", handler: s.redirectWithoutTrailingSlash},
 	}
 
 	for i := range localeDefinitions {
@@ -181,6 +193,15 @@ func (s *Server) Register(e *core.ServeEvent) {
 	e.Router.GET("/assets/{path...}", s.handleAsset)
 	e.Router.GET("/avatars/{token}/{file}", s.handleAvatar)
 	e.Router.GET("/robots.txt", s.handleRobots)
+}
+
+func (s *Server) redirectWithoutTrailingSlash(re *core.RequestEvent) error {
+	targetPath := strings.TrimSuffix(re.Request.URL.Path, "/")
+	if targetPath == "" {
+		targetPath = "/"
+	}
+	target := url.URL{Path: targetPath, RawQuery: re.Request.URL.RawQuery}
+	return re.Redirect(http.StatusMovedPermanently, target.String())
 }
 
 func (s *Server) negotiatedLocaleMiddleware(re *core.RequestEvent) error {
@@ -228,7 +249,8 @@ func (s *Server) newPageContext(re *core.RequestEvent) pageContext {
 	return pageContext{
 		locale:           loc,
 		snapshot:         snap,
-		spaces:           activeSpaces(snap),
+		communities:      rankedCommunities(snap),
+		rooms:            rankedRooms(snap),
 		directoryState:   directoryStateFor(enabled, snap),
 		directoryEnabled: enabled,
 		path:             canonicalPagePath(re.Request.URL.Path),
@@ -237,51 +259,105 @@ func (s *Server) newPageContext(re *core.RequestEvent) pageContext {
 
 func (s *Server) handleHome(re *core.RequestEvent) error {
 	page := s.newPageContext(re)
+	page.section = "home"
 	locz := localizerFor(page.locale)
 	data := s.baseData(page)
 	data.Title = locz.T("meta.home.title")
 	data.Description = locz.T("meta.home.description")
-	data.Spaces = page.spaces
-	data.Rooms = activeRooms(page.snapshot)
-	data.EmptyStateKey = homeEmptyKey(page.directoryState)
-	return s.writePage(re, page.locale, "home", data, http.StatusOK, pageCacheTTL)
+	data.HomeCommunities = communityCards(page.locale, topEntries(page.communities, 3))
+	data.HomeRooms = roomCards(page.locale, topEntries(page.rooms, 3))
+	data.TotalCommunities = len(page.communities)
+	data.TotalRooms = len(page.rooms)
+	data.CommunitiesEmptyKey = listEmptyKey(page.directoryState, "communities.empty")
+	data.RoomsEmptyKey = listEmptyKey(page.directoryState, "rooms.empty")
+	return s.writePage(re, page.locale, "home", data, http.StatusOK, pageCacheTTL, "")
 }
 
 func (s *Server) handleStatus(re *core.RequestEvent) error {
 	page := s.newPageContext(re)
+	page.section = "status"
 	locz := localizerFor(page.locale)
 	data := s.baseData(page)
 	data.Title = locz.T("meta.status.title")
 	data.Description = locz.T("meta.status.description")
-	return s.writePage(re, page.locale, "status", data, http.StatusOK, pageCacheTTL)
+	return s.writePage(re, page.locale, "status", data, http.StatusOK, pageCacheTTL, "")
+}
+
+func (s *Server) handleCommunities(re *core.RequestEvent) error {
+	page := s.newPageContext(re)
+	page.section = "communities"
+	total := len(page.communities)
+	pageNumber, ok := parsePageQuery(re.Request.URL.Query(), total)
+	if !ok {
+		return s.writeNotFound(re, page, "notfound.page", "/communities", "notfound.backCommunities")
+	}
+	page.query = pageQuery(pageNumber)
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
+	data.Title = locz.T("meta.communities.title")
+	data.Description = locz.T("meta.communities.description")
+	data.CommunityCards = communityCards(page.locale, pageEntries(page.communities, pageNumber))
+	data.TotalCommunities = total
+	data.EmptyKey = listEmptyKey(page.directoryState, "communities.empty")
+	data.Pagination = buildPagination(page.locale, "/communities", pageNumber, total)
+	return s.writePage(re, page.locale, "communities", data, http.StatusOK, pageCacheTTL, "page="+strconv.Itoa(pageNumber))
+}
+
+func (s *Server) handleRooms(re *core.RequestEvent) error {
+	page := s.newPageContext(re)
+	page.section = "rooms"
+	total := len(page.rooms)
+	pageNumber, ok := parsePageQuery(re.Request.URL.Query(), total)
+	if !ok {
+		return s.writeNotFound(re, page, "notfound.page", "/rooms", "notfound.backRooms")
+	}
+	page.query = pageQuery(pageNumber)
+	locz := localizerFor(page.locale)
+	data := s.baseData(page)
+	data.Title = locz.T("meta.rooms.title")
+	data.Description = locz.T("meta.rooms.description")
+	data.RoomCards = roomCards(page.locale, pageEntries(page.rooms, pageNumber))
+	data.TotalRooms = total
+	data.EmptyKey = listEmptyKey(page.directoryState, "rooms.empty")
+	data.Pagination = buildPagination(page.locale, "/rooms", pageNumber, total)
+	return s.writePage(re, page.locale, "rooms", data, http.StatusOK, pageCacheTTL, "page="+strconv.Itoa(pageNumber))
 }
 
 func (s *Server) handleCommunity(re *core.RequestEvent) error {
 	page := s.newPageContext(re)
+	page.section = "communities"
 	identifier := re.Request.PathValue("slug")
 	target, ok := publicsite.Resolve(page.snapshot, identifier)
 	if !ok || target.Community == nil || target.Entry == nil {
-		return s.writeNotFound(re, page, "notfound.community")
+		return s.writeNotFound(re, page, "notfound.community", "/communities", "notfound.backCommunities")
 	}
 	canonical := target.Community.Slug
 	if canonical == "" {
-		return s.writeNotFound(re, page, "notfound.community")
+		return s.writeNotFound(re, page, "notfound.community", "/communities", "notfound.backCommunities")
 	}
 	if target.Entry.RoomID != target.Community.RoomID {
-		return s.redirectCommunity(re, target.Community, "space-"+target.Entry.Anchor)
+		fragment := "channel-" + target.Entry.Anchor
+		if target.Entry.Kind == pb.RoomTypeSpace {
+			fragment = "space-" + target.Entry.Anchor
+		}
+		return s.redirectCommunity(re, target.Community, fragment)
 	}
 	if identifier != canonical {
 		return s.redirectCommunity(re, target.Community, "")
 	}
 	locz := localizerFor(page.locale)
 	data := s.baseData(page)
-	data.Title = target.Community.Name + " · Butler"
+	name := target.Community.Name
+	if name == "" {
+		name = locz.T("community.unnamedSpace")
+	}
+	data.Title = name + " · Butler"
 	data.Description = target.Community.Topic
 	if data.Description == "" {
 		data.Description = locz.T("space.topicFallback")
 	}
-	data.Space = target.Community
-	return s.writePage(re, page.locale, "community", data, http.StatusOK, pageCacheTTL)
+	data.Community = buildCommunityView(locz, target.Community)
+	return s.writePage(re, page.locale, "community", data, http.StatusOK, pageCacheTTL, "")
 }
 
 // redirectCommunity sends alternate identifiers and sub-Space addresses to
@@ -297,7 +373,7 @@ func (s *Server) redirectCommunity(re *core.RequestEvent, community *publicsite.
 		}
 	}
 	target := url.URL{
-		Path:     prefix + "/c/" + community.Slug,
+		Path:     prefix + "/communities/" + community.Slug,
 		RawQuery: re.Request.URL.RawQuery,
 		Fragment: fragment,
 	}
@@ -356,18 +432,23 @@ func (s *Server) handleRobots(re *core.RequestEvent) error {
 func (s *Server) baseData(page pageContext) templateData {
 	def := localeDefinitionFor(page.locale)
 	languages := make([]languageOption, 0, len(localeDefinitions))
+	target := page.path
+	if page.query != "" {
+		target += "?" + page.query
+	}
 	for i := range localeDefinitions {
 		language := &localeDefinitions[i]
 		languages = append(languages, languageOption{
 			Label:  language.label,
 			Code:   string(language.code),
-			URL:    URL(language.code, page.path),
+			URL:    URL(language.code, target),
 			Active: language.code == page.locale,
 		})
 	}
 	return templateData{
 		Language:  string(page.locale),
 		Version:   s.version,
+		Section:   page.section,
 		Status:    s.statusFor(page.snapshot, page.directoryEnabled),
 		Languages: languages,
 		LegalLinks: []legalLink{
@@ -375,7 +456,7 @@ func (s *Server) baseData(page pageContext) templateData {
 			{LabelKey: "legal.privacy", URL: def.privacyURL},
 		},
 		Footer: footerView{
-			Communities: topCommunities(page.spaces, 3),
+			Communities: topEntries(page.communities, 3),
 			EmptyKey:    footerEmptyKey(page.directoryState),
 		},
 	}
@@ -395,20 +476,25 @@ func (s *Server) statusFor(snap *publicsite.Snapshot, directoryEnabled bool) pub
 	})
 }
 
-func (s *Server) writeNotFound(re *core.RequestEvent, page pageContext, noticeKey string) error {
+func (s *Server) writeNotFound(re *core.RequestEvent, page pageContext, noticeKey, backPath, backLabelKey string) error {
+	if backPath == "" {
+		backPath = "/"
+	}
+	if backLabelKey == "" {
+		backLabelKey = "notfound.backHome"
+	}
 	locz := localizerFor(page.locale)
 	data := s.baseData(page)
 	data.Title = locz.T("meta.notfound.title")
 	data.Description = locz.T("meta.notfound.description")
 	data.NoticeKey = noticeKey
-	return s.writePage(re, page.locale, "notfound", data, http.StatusNotFound, 0)
+	data.BackPath = backPath
+	data.BackLabelKey = backLabelKey
+	return s.writePage(re, page.locale, "notfound", data, http.StatusNotFound, 0, "")
 }
 
-func (s *Server) writePage(re *core.RequestEvent, loc locale, contentName string, data templateData, responseCode int, ttl time.Duration) error {
-	key := string(loc) + "|" + re.Request.URL.Path + "|" + contentName
-	if re.Request.URL.RawQuery != "" {
-		ttl = 0
-	}
+func (s *Server) writePage(re *core.RequestEvent, loc locale, contentName string, data templateData, responseCode int, ttl time.Duration, variant string) error {
+	key := string(loc) + "|" + re.Request.URL.Path + "|" + contentName + "|" + variant
 	if ttl > 0 {
 		s.mu.Lock()
 		if cached, ok := s.cache[key]; ok && time.Now().Before(cached.expires) {

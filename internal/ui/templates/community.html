@@ -1,96 +1,179 @@
 {{define "community"}}
-<section class="border-b border-border bg-surface/60">
-  <div class="container mx-auto px-4 py-5 md:px-6 lg:px-8">
-    <nav class="text-sm text-muted" aria-label="Breadcrumb">
-      <a class="hover:text-primary" href="{{ URL "/" }}">{{ T "nav.overview" }}</a>
-      <span class="mx-2" aria-hidden="true">/</span>
-      <a class="hover:text-primary" href="{{ URL "/#communities" }}">{{ T "nav.communities" }}</a>
-      <span class="mx-2" aria-hidden="true">/</span>
-      <span class="text-foreground">{{ .Space.Name }}</span>
+<section class="community-hero">
+  <div class="site-container">
+    <nav class="breadcrumb" aria-label="{{ T "breadcrumb.label" }}">
+      <a href="{{ URL "/" }}">{{ T "nav.overview" }}</a>
+      <span aria-hidden="true">/</span>
+      <a href="{{ URL "/communities" }}">{{ T "nav.communities" }}</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">{{ if .Community.Space.Name }}{{ .Community.Space.Name }}{{ else }}{{ T "community.unnamedSpace" }}{{ end }}</span>
     </nav>
-    <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div class="flex min-w-0 items-start gap-3 sm:gap-4">
-        {{ if .Space.AvatarURL }}
-          <span class="entry-avatar mt-0.5 size-12 sm:size-14" aria-hidden="true">
-            <img class="entry-avatar-image" src="{{ .Space.AvatarURL }}" alt="" width="128" height="128" decoding="async">
-            <span class="entry-avatar-badge entry-avatar-badge-lg"><i class="{{ .Space.IconClass }}"></i></span>
-          </span>
-        {{ end }}
-        <div class="min-w-0">
-          <h1 class="text-fluid-page font-bold text-foreground">{{ .Space.Name }}</h1>
-          <p class="mt-1 max-w-3xl text-sm text-body">{{ if .Space.Topic }}{{ .Space.Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</p>
+    <div class="community-hero-body">
+      {{ template "entry-avatar" .Community.Space }}
+      <div class="community-hero-copy">
+        <span class="eyebrow">{{ T "community.eyebrow" }}</span>
+        <h1 class="text-fluid-page">{{ if .Community.Space.Name }}{{ .Community.Space.Name }}{{ else }}{{ T "community.unnamedSpace" }}{{ end }}</h1>
+        <p class="community-topic">{{ if .Community.Space.Topic }}{{ .Community.Space.Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</p>
+        <div class="stat-row">
+          <span class="chip"><i class="fa-solid fa-users" aria-hidden="true"></i>{{ P "community.memberCount" .Community.Space.MemberCount }}</span>
+          <span class="chip"><i class="fa-solid fa-hashtag" aria-hidden="true"></i>{{ P "community.channelCount" .Community.Space.ChannelCount }}</span>
+          {{ if .Community.Space.ActivePeople }}
+            <span class="badge badge-live"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" .Community.Space.ActivePeople }}</span>
+          {{ end }}
+          {{ if .Community.Space.Public }}
+            <span class="badge badge-public"><i class="fa-solid fa-globe" aria-hidden="true"></i>{{ T "community.publicLabel" }}</span>
+          {{ else }}
+            <span class="badge badge-muted"><i class="fa-solid fa-eye" aria-hidden="true"></i>{{ T "community.visibility.listed" }}</span>
+          {{ end }}
         </div>
-      </div>
-      <div class="flex shrink-0 flex-wrap gap-2 text-xs text-muted">
-        <span class="rounded-full border border-border bg-white px-2.5 py-1">{{ P "community.channelCount" .Space.ChannelCount }}</span>
-        <span class="rounded-full border border-border bg-white px-2.5 py-1">{{ P "community.callCount" .Space.ActivePeople }}</span>
+        <div class="community-actions">
+          <a class="btn btn-primary" href="{{ .Community.Space.MatrixURL }}" rel="noopener noreferrer">
+            <span>{{ T "community.openInMatrix" }}</span>
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+          </a>
+        </div>
       </div>
     </div>
   </div>
 </section>
-<div class="container mx-auto px-4 py-6 md:px-6 lg:px-8">
-  {{ if .Space.Children }}
-    <div class="community-tree">{{ template "community-nodes" .Space.Children }}</div>
-  {{ else }}
-    <div class="rounded-xl border border-border bg-surface p-4 text-sm text-body">{{ T "community.noChannels" }}</div>
-  {{ end }}
-  <p class="mt-6 max-w-3xl text-xs text-muted">{{ T "community.activityNote" }}</p>
+
+<div class="site-container page-section">
+  <div class="community-layout">
+    <section class="panel tree-panel" aria-labelledby="community-channels-title">
+      <header class="panel-heading">
+        <div>
+          <span class="eyebrow">{{ T "community.channels.eyebrow" }}</span>
+          <h2 id="community-channels-title">{{ T "community.channels.title" }}</h2>
+        </div>
+        <span class="chip">{{ P "community.channelCount" .Community.Space.ChannelCount }}</span>
+      </header>
+      {{ if .Community.Nodes }}
+        <div class="community-tree">
+          {{ range .Community.Nodes }}{{ template "community-node" . }}{{ end }}
+        </div>
+      {{ else }}
+        <div class="empty-state empty-state-inline">
+          <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
+          <p>{{ T "community.noChannels" }}</p>
+        </div>
+      {{ end }}
+      <p class="fine-print">{{ T "community.activityNote" }}</p>
+    </section>
+
+    <aside class="community-sidebar">
+      <section class="panel">
+        <h2>{{ T "community.about.title" }}</h2>
+        <dl class="detail-list">
+          <div>
+            <dt>{{ T "community.info.members" }}</dt>
+            <dd>{{ .Community.Space.MemberCount }}</dd>
+          </div>
+          <div>
+            <dt>{{ T "community.info.channels" }}</dt>
+            <dd>{{ .Community.Space.ChannelCount }}</dd>
+          </div>
+          <div>
+            <dt>{{ T "community.info.calls" }}</dt>
+            <dd>{{ .Community.Space.ActivePeople }}</dd>
+          </div>
+          <div>
+            <dt>{{ T "community.info.visibility" }}</dt>
+            <dd>{{ if .Community.Space.Public }}{{ T "community.publicLabel" }}{{ else }}{{ T "community.visibility.listed" }}{{ end }}</dd>
+          </div>
+        </dl>
+        <a class="btn btn-secondary btn-block" href="{{ .Community.Space.MatrixURL }}" rel="noopener noreferrer">
+          <span>{{ T "community.openInMatrix" }}</span>
+          <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+        </a>
+      </section>
+
+      <section class="panel">
+        <h2>{{ T "community.voice.title" }}</h2>
+        <p class="panel-intro">{{ T "community.voice.intro" }}</p>
+        {{ if .Community.ActiveChannels }}
+          <ul class="voice-list">
+            {{ range .Community.ActiveChannels }}
+              <li class="voice-item">
+                <div class="voice-item-head">
+                  <a class="voice-channel" href="#channel-{{ .Anchor }}">{{ .Name }}</a>
+                  <span class="badge badge-live"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" .Count }}</span>
+                </div>
+                <ul class="voice-names" aria-label="{{ T "community.participantsLabel" }}">
+                  {{ range .Names }}<li>{{ . }}</li>{{ end }}
+                </ul>
+              </li>
+            {{ end }}
+          </ul>
+        {{ else }}
+          <p class="empty-state empty-state-inline">{{ T "community.voice.empty" }}</p>
+        {{ end }}
+      </section>
+    </aside>
+  </div>
 </div>
 {{end}}
 
-{{define "community-nodes"}}
-<ul class="community-list">
-  {{ range . }}
-    <li>
-      {{ if eq .Kind "space" }}
-        <details class="community-space" open id="space-{{ .Anchor }}">
-          <summary>
-            <i class="fa-solid fa-chevron-right community-chevron" aria-hidden="true"></i>
-            {{ if .AvatarURL }}
-              <span class="entry-avatar size-7" aria-hidden="true">
-                <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
-                <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
-              </span>
-            {{ else }}
-              <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-light text-[11px] text-primary"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
-            {{ end }}
-            <span class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{{ .Name }}</span>
-            <span class="shrink-0 text-xs text-muted">{{ P "community.channelCount" .ChannelCount }}</span>
-          </summary>
-          {{ if .Children }}<div class="community-nested">{{ template "community-nodes" .Children }}</div>{{ end }}
-        </details>
-      {{ else }}
-        <div class="community-channel" id="channel-{{ .Anchor }}">
-          <div class="channel-row">
-            <span class="flex min-w-0 items-center gap-2">
-              {{ if .AvatarURL }}
-                <span class="entry-avatar size-7" aria-hidden="true">
-                  <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
-                  <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
-                </span>
-              {{ else }}
-                <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface text-xs text-muted"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
-              {{ end }}
-              <span class="min-w-0 truncate text-sm font-medium text-foreground">{{ .Name }}</span>
-              {{ if .Participants }}<span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary-light px-2 py-0.5 text-[11px] font-medium text-primary"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" (len .Participants) }}</span>{{ end }}
-              <span class="hidden shrink-0 text-xs text-muted sm:inline">{{ P "community.memberCount" .MemberCount }}</span>
-              {{ if not .Public }}<span class="hidden shrink-0 text-xs text-muted md:inline">{{ T "community.listed" }}</span>{{ end }}
-            </span>
-            <a class="channel-open" href="{{ .MatrixURL }}" rel="noopener noreferrer">
-              <span>{{ T "community.openInMatrix" }}</span>
-              <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
-            </a>
-          </div>
-          {{ if .Participants }}
-            <ul class="participant-list" aria-label="{{ T "community.participantsLabel" }}">
-              {{ range .Participants }}
-                <li><i class="fa-solid fa-user text-[10px]" aria-hidden="true"></i><span class="min-w-0 truncate">{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span></li>
+{{define "community-node"}}
+{{ if eq .Entry.Kind "space" }}
+  <details class="tree-space" open id="space-{{ .Entry.Anchor }}">
+    <summary class="tree-row tree-space-summary">
+      <i class="fa-solid fa-chevron-right tree-chevron" aria-hidden="true"></i>
+      {{ template "entry-avatar" .Entry }}
+      <span class="tree-label">{{ if .Entry.Name }}{{ .Entry.Name }}{{ else }}{{ T "community.unnamedSpace" }}{{ end }}</span>
+      <span class="tree-meta">{{ P "community.channelCount" .Entry.ChannelCount }}</span>
+    </summary>
+    {{ if .Children }}
+      <div class="tree-nested">
+        {{ range .Children }}{{ template "community-node" . }}{{ end }}
+      </div>
+    {{ end }}
+  </details>
+{{ else }}
+  <div class="tree-channel" id="channel-{{ .Entry.Anchor }}">
+    <div class="tree-row tree-channel-row">
+      <div class="tree-channel-main">
+        {{ template "entry-avatar" .Entry }}
+        <span class="tree-label">{{ if .Entry.Name }}{{ .Entry.Name }}{{ else }}{{ T "community.unnamedChannel" }}{{ end }}</span>
+        {{ if .Entry.Participants }}
+          <span class="badge badge-live"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" (len .Entry.Participants) }}</span>
+        {{ end }}
+        {{ if not .Entry.Public }}
+          <span class="badge badge-muted">{{ T "community.listed" }}</span>
+        {{ end }}
+      </div>
+      <div class="tree-channel-side">
+        <span class="tree-meta">{{ P "community.memberCount" .Entry.MemberCount }}</span>
+        <a class="channel-open" href="{{ .Entry.MatrixURL }}" rel="noopener noreferrer">
+          <span>{{ T "community.openInMatrix" }}</span>
+          <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+        </a>
+      </div>
+    </div>
+    {{ if .VisibleParticipants }}
+      <div class="participants">
+        <ul class="participant-chips" aria-label="{{ T "community.participantsLabel" }}">
+          {{ range .VisibleParticipants }}
+            <li class="participant-chip">
+              <i class="fa-solid fa-user" aria-hidden="true"></i>
+              <span>{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span>
+            </li>
+          {{ end }}
+        </ul>
+        {{ if .MoreParticipants }}
+          <details class="participant-more">
+            <summary>{{ P "community.moreParticipants" (len .MoreParticipants) }}</summary>
+            <ul class="participant-chips">
+              {{ range .MoreParticipants }}
+                <li class="participant-chip">
+                  <i class="fa-solid fa-user" aria-hidden="true"></i>
+                  <span>{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span>
+                </li>
               {{ end }}
             </ul>
-          {{ end }}
-        </div>
-      {{ end }}
-    </li>
-  {{ end }}
-</ul>
+          </details>
+        {{ end }}
+      </div>
+    {{ end }}
+  </div>
+{{ end }}
 {{end}}

@@ -135,3 +135,31 @@ func TestResolveIDsAliasesNamesAndSubspaces(t *testing.T) {
 		t.Fatal("unavailable snapshot resolved")
 	}
 }
+
+func TestSortAndIndexEnrichesAndIndexesStandaloneRooms(t *testing.T) {
+	room := &Entry{RoomID: "!lobby:test", Name: "Lobby", Kind: pb.RoomTypeCall, Public: true}
+	snap := &Snapshot{Rooms: []*Entry{room}, Available: true}
+	SortAndIndex(snap)
+	if room.Anchor != OpaqueID(room.RoomID) || room.MatrixURL == "" || room.Initial != "L" || room.IconClass != "fa-solid fa-phone" {
+		t.Fatalf("standalone room not enriched: %+v", room)
+	}
+	if room.Slug != "" || room.ChannelCount != 0 {
+		t.Fatalf("standalone room received community fields: %+v", room)
+	}
+	if snap.Total != 1 {
+		t.Fatalf("total = %d, want 1", snap.Total)
+	}
+	if target, ok := snap.byOpaque[room.Anchor]; !ok || target.Entry != room || target.Community != nil {
+		t.Fatalf("standalone room avatar index = %+v, %v", target, ok)
+	}
+}
+
+func TestLimitSnapshotCountsStandaloneRooms(t *testing.T) {
+	roomA := &Entry{RoomID: "!a:test", Name: "A", Kind: pb.RoomTypeRoom}
+	roomB := &Entry{RoomID: "!b:test", Name: "B", Kind: pb.RoomTypeRoom}
+	snap := &Snapshot{Rooms: []*Entry{roomA, roomB}}
+	limitSnapshot(snap, 1)
+	if len(snap.Rooms) != 1 || snap.Rooms[0] != roomA {
+		t.Fatalf("limited rooms = %+v", snap.Rooms)
+	}
+}

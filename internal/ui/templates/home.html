@@ -1,97 +1,61 @@
 {{define "home"}}
-<section class="border-b border-border bg-surface/60">
-  <div class="container mx-auto px-4 py-12 md:px-6 lg:px-8">
-    <span class="inline-flex items-center gap-2 rounded-full border border-primary-light bg-primary-light px-3 py-1 text-xs font-semibold uppercase tracking-wide text-primary">
-      <i class="fa-solid fa-server" aria-hidden="true"></i>
-      {{ T "home.eyebrow" }}
-    </span>
-    <h1 class="text-fluid-hero mt-5 font-bold text-foreground">{{ T "home.welcome" }}</h1>
-    <p class="mt-4 max-w-3xl text-base leading-relaxed text-body">{{ T "home.intro" }}</p>
-  </div>
-</section>
-<section class="container mx-auto px-4 py-12 md:px-6 lg:px-8" id="communities">
-  <h2 class="text-fluid-section font-bold text-foreground">{{ T "home.overview" }}</h2>
-  <p class="mt-2 text-body">{{ T "home.overviewIntro" }}</p>
-  <div class="mt-8 overflow-x-auto rounded-2xl border border-border bg-white shadow-sm">
-    <table class="w-full text-left text-sm">
-      <thead class="border-b border-border bg-surface text-xs uppercase tracking-wide text-muted">
-        <tr>
-          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.community" }}</th>
-          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.description" }}</th>
-          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.channels" }}</th>
-          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.members" }}</th>
-          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.inCall" }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{ range .Spaces }}
-          <tr class="border-b border-border/70 last:border-b-0 hover:bg-surface/60">
-            <td class="px-5 py-4">
-              <a class="group inline-flex items-center gap-3" href="{{ URL (printf "/c/%s" .Slug) }}">
-                {{ if .AvatarURL }}
-                  <span class="entry-avatar size-9" aria-hidden="true">
-                    <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
-                    <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
-                  </span>
-                {{ else }}
-                  <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-sm font-bold text-primary">{{ .Initial }}</span>
-                {{ end }}
-                <span class="font-semibold text-foreground group-hover:text-primary">{{ .Name }}</span>
-              </a>
-            </td>
-            <td class="max-w-xl px-5 py-4 text-body">{{ if .Topic }}{{ .Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ChannelCount }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .MemberCount }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ActivePeople }}</td>
-          </tr>
-        {{ else }}
-          <tr>
-            <td class="px-5 py-8 text-center text-body" colspan="5">{{ T .EmptyStateKey }}</td>
-          </tr>
-        {{ end }}
-      </tbody>
-    </table>
+<section class="hero">
+  <div class="site-container hero-inner">
+    <span class="eyebrow"><i class="fa-solid fa-server" aria-hidden="true"></i>{{ T "home.eyebrow" }}</span>
+    <h1 class="text-fluid-hero">{{ T "home.welcome" }}</h1>
+    <p class="hero-lead">{{ T "home.intro" }}</p>
   </div>
 </section>
 
-{{ if .Rooms }}
-<section class="container mx-auto px-4 pb-12 md:px-6 lg:px-8" id="rooms">
-  <h2 class="text-fluid-section font-bold text-foreground">{{ T "home.rooms" }}</h2>
-  <p class="mt-2 text-body">{{ T "home.roomsIntro" }}</p>
-  <div class="mt-8 overflow-x-auto rounded-2xl border border-border bg-white shadow-sm">
-    <table class="w-full text-left text-sm">
-      <thead class="border-b border-border bg-surface text-xs uppercase tracking-wide text-muted">
-        <tr>
-          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.room" }}</th>
-          <th class="px-5 py-3 font-semibold" scope="col">{{ T "home.table.description" }}</th>
-          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.members" }}</th>
-          <th class="px-5 py-3 text-right font-semibold" scope="col">{{ T "home.table.inCall" }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{ range .Rooms }}
-          <tr class="border-b border-border/70 last:border-b-0 hover:bg-surface/60">
-            <td class="px-5 py-4">
-              <a class="group inline-flex items-center gap-3" href="{{ .MatrixURL }}" rel="noopener noreferrer">
-                {{ if .AvatarURL }}
-                  <span class="entry-avatar size-9" aria-hidden="true">
-                    <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async">
-                    <span class="entry-avatar-badge"><i class="{{ .IconClass }}"></i></span>
-                  </span>
-                {{ else }}
-                  <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-light text-sm font-bold text-primary">{{ .Initial }}</span>
-                {{ end }}
-                <span class="font-semibold text-foreground group-hover:text-primary">{{ .Name }}</span>
-              </a>
-            </td>
-            <td class="max-w-xl px-5 py-4 text-body">{{ if .Topic }}{{ .Topic }}{{ else }}{{ T "space.topicFallback" }}{{ end }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .MemberCount }}</td>
-            <td class="px-5 py-4 text-right tabular-nums text-body">{{ .ActivePeople }}</td>
-          </tr>
-        {{ end }}
-      </tbody>
-    </table>
+<section class="page-section" id="communities" aria-labelledby="home-communities-title">
+  <div class="site-container">
+    <div class="section-heading">
+      <div>
+        <span class="eyebrow">{{ T "home.communities.eyebrow" }}</span>
+        <h2 class="text-fluid-section" id="home-communities-title">{{ T "home.communities.title" }}</h2>
+        <p>{{ T "home.communities.intro" }}</p>
+      </div>
+      <a class="text-link" href="{{ URL "/communities" }}">
+        <span>{{ T "home.communities.viewAll" }}</span>
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      </a>
+    </div>
+    {{ if .HomeCommunities }}
+      <div class="card-grid card-grid-top">
+        {{ range .HomeCommunities }}{{ template "entry-card" . }}{{ end }}
+      </div>
+    {{ else }}
+      <div class="empty-state">
+        <i class="fa-solid fa-people-group" aria-hidden="true"></i>
+        <p>{{ T .CommunitiesEmptyKey }}</p>
+      </div>
+    {{ end }}
   </div>
 </section>
-{{ end }}
+
+<section class="page-section page-section-alt" id="rooms" aria-labelledby="home-rooms-title">
+  <div class="site-container">
+    <div class="section-heading">
+      <div>
+        <span class="eyebrow">{{ T "home.rooms.eyebrow" }}</span>
+        <h2 class="text-fluid-section" id="home-rooms-title">{{ T "home.rooms.title" }}</h2>
+        <p>{{ T "home.rooms.intro" }}</p>
+      </div>
+      <a class="text-link" href="{{ URL "/rooms" }}">
+        <span>{{ T "home.rooms.viewAll" }}</span>
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      </a>
+    </div>
+    {{ if .HomeRooms }}
+      <div class="card-grid card-grid-top">
+        {{ range .HomeRooms }}{{ template "entry-card" . }}{{ end }}
+      </div>
+    {{ else }}
+      <div class="empty-state">
+        <i class="fa-solid fa-hashtag" aria-hidden="true"></i>
+        <p>{{ T .RoomsEmptyKey }}</p>
+      </div>
+    {{ end }}
+  </div>
+</section>
 {{end}}

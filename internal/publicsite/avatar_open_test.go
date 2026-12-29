@@ -66,3 +66,41 @@ func TestOpenAvatarFailsClosedWhenSnapshotStaleOrUnpublished(t *testing.T) {
 		t.Fatalf("test fixture unexpectedly missing file: %v", err)
 	}
 }
+
+func TestOpenAvatarServesStandaloneRoomToken(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	settings := pb.DefaultSettings(fx.Cfg)
+	settings.DirectoryEnabled = true
+	settings.DirectoryStaleSeconds = 60
+	if err := pb.SaveSettings(fx.App, fx.Cfg, settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.Bot.ReloadSettings(); err != nil {
+		t.Fatal(err)
+	}
+	site := New(fx.Bot, t.TempDir(), zerolog.Nop())
+	roomID := id.RoomID("!standalone:test")
+	token := OpaqueID(roomID)
+	digest := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	record := avatarRecord{SourceURL: "mxc://test/room-avatar", Digest: digest}
+	if err := writeFileAtomic(site.avatars.avatarPath(digest), []byte("png"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	site.avatars.records[token] = record
+	room := &Entry{RoomID: roomID, Name: "Lobby", AvatarURL: avatarPublicPath(token, digest)}
+	snap := &Snapshot{Available: true, Rooms: []*Entry{room}}
+	SortAndIndex(snap)
+	site.mu.Lock()
+	site.snap = snap
+	site.lastSuccess = time.Now()
+	site.mu.Unlock()
+	file, err := site.OpenAvatar(token, digest)
+	if err != nil {
+		t.Fatalf("published standalone room avatar rejected: %v", err)
+	}
+	_ = file.Close()
+	room.AvatarURL = ""
+	if _, err := site.OpenAvatar(token, digest); err == nil {
+		t.Fatal("unpublished standalone room avatar still served")
+	}
+}

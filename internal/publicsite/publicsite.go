@@ -560,8 +560,9 @@ func (s *Snapshot) indexTarget(e *Entry, target Target) {
 }
 
 // Resolve maps a canonical slug, Matrix room ID, opaque legacy token, public
-// alias or readable Space name to a published target. Non-Spaces are never
-// indexed because they do not have standalone pages.
+// alias or readable Space name to a published target. Non-Spaces are only
+// indexed by room ID and opaque anchor (so channel identifiers can redirect to
+// their community anchor); aliases and names are reserved for Spaces.
 func Resolve(snap *Snapshot, identifier string) (Target, bool) {
 	if snap == nil || !snap.Available {
 		return Target{}, false

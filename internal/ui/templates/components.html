@@ -1,0 +1,91 @@
+{{define "entry-avatar"}}
+<span class="entry-avatar" aria-hidden="true">
+  {{ if .AvatarURL }}
+    <img class="entry-avatar-image" src="{{ .AvatarURL }}" alt="" width="128" height="128" loading="lazy" decoding="async" />
+  {{ else }}
+    <span class="entry-avatar-fallback">{{ .Initial }}</span>
+  {{ end }}
+  <span class="entry-avatar-badge"><i class="{{ .IconClass }}" aria-hidden="true"></i></span>
+</span>
+{{end}}
+
+{{define "entry-card"}}
+<a class="entry-card{{ if .External }} entry-card-external{{ end }}" href="{{ .Href }}"{{ if .External }} rel="noopener noreferrer"{{ end }}>
+  <div class="entry-card-head">
+    {{ template "entry-avatar" . }}
+    <div class="entry-card-heading">
+      <span class="entry-card-title">{{ if .Name }}{{ .Name }}{{ else }}{{ if .IsSpace }}{{ T "community.unnamedSpace" }}{{ else }}{{ T "community.unnamedChannel" }}{{ end }}{{ end }}</span>
+      <span class="entry-card-kind">{{ if .IsSpace }}{{ T "card.communityKind" }}{{ else }}{{ T "card.roomKind" }}{{ end }}</span>
+    </div>
+  </div>
+  <p class="entry-card-topic">
+    {{ if .Topic }}{{ .Topic }}{{ else }}{{ if .IsSpace }}{{ T "space.topicFallback" }}{{ else }}{{ T "room.topicFallback" }}{{ end }}{{ end }}
+  </p>
+  <div class="entry-card-footer">
+    <div class="entry-card-stats">
+      <span class="chip"><i class="fa-solid fa-users" aria-hidden="true"></i>{{ P "community.memberCount" .MemberCount }}</span>
+      {{ if .IsSpace }}
+        <span class="chip"><i class="fa-solid fa-hashtag" aria-hidden="true"></i>{{ P "community.channelCount" .ChannelCount }}</span>
+      {{ end }}
+      {{ if .ActivePeople }}
+        <span class="badge badge-live"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" .ActivePeople }}</span>
+      {{ end }}
+      {{ if and (not .IsSpace) (not .Public) }}
+        <span class="badge badge-muted">{{ T "community.listed" }}</span>
+      {{ end }}
+    </div>
+    <span class="entry-card-action">
+      {{ if .External }}
+        <span>{{ T "community.openInMatrix" }}</span>
+        <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+      {{ else }}
+        <span>{{ T "card.viewCommunity" }}</span>
+        <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+      {{ end }}
+    </span>
+  </div>
+</a>
+{{end}}
+
+{{define "pagination"}}
+{{ if .Show }}
+<nav class="pagination" aria-label="{{ T "pagination.label" }}">
+  {{ if .PrevURL }}
+    <a class="pagination-button" href="{{ .PrevURL }}" rel="prev">
+      <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+      <span>{{ T "pagination.previous" }}</span>
+    </a>
+  {{ else }}
+    <span class="pagination-button pagination-disabled" aria-disabled="true">
+      <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+      <span>{{ T "pagination.previous" }}</span>
+    </span>
+  {{ end }}
+  <ol class="pagination-pages">
+    {{ range .Pages }}
+      <li class="pagination-item">
+        {{ if .Ellipsis }}
+          <span class="pagination-ellipsis" aria-hidden="true">…</span>
+        {{ else if .Current }}
+          <span class="pagination-current" aria-current="page" aria-label="{{ T "pagination.current" }}">{{ .Number }}</span>
+        {{ else }}
+          <a class="pagination-page" href="{{ .URL }}" aria-label="{{ T "pagination.goTo" .Number }}">{{ .Number }}</a>
+        {{ end }}
+      </li>
+    {{ end }}
+  </ol>
+  <span class="pagination-summary">{{ T "pagination.page" .Current .TotalPages }}</span>
+  {{ if .NextURL }}
+    <a class="pagination-button" href="{{ .NextURL }}" rel="next">
+      <span>{{ T "pagination.next" }}</span>
+      <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+    </a>
+  {{ else }}
+    <span class="pagination-button pagination-disabled" aria-disabled="true">
+      <span>{{ T "pagination.next" }}</span>
+      <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+    </span>
+  {{ end }}
+</nav>
+{{ end }}
+{{end}}

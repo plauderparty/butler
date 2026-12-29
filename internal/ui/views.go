@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
+
+const participantPreviewLimit = 8
 
 type directoryState string
 
@@ -89,92 +92,155 @@ type footerView struct {
 	EmptyKey    string
 }
 
+// cardView is the presentation model shared by home and list cards. The
+// underlying snapshot entry stays immutable; only rendering hints are added.
+type cardView struct {
+	*publicsite.Entry
+	Href     string
+	External bool
+	IsSpace  bool
+}
+
+type communityNodeView struct {
+	*publicsite.Entry
+	Children            []*communityNodeView
+	VisibleParticipants []publicsite.Participant
+	MoreParticipants    []publicsite.Participant
+}
+
+type activityChannelView struct {
+	Name   string
+	Anchor string
+	Count  int
+	Names  []string
+}
+
+type communityView struct {
+	Space          *publicsite.Entry
+	Nodes          []*communityNodeView
+	ActiveChannels []activityChannelView
+}
+
 type templateData struct {
 	Language    string
 	Title       string
 	Description string
 	Content     template.HTML
 	Version     string
+	Section     string
 
 	Status     publicStatus
 	Languages  []languageOption
 	LegalLinks []legalLink
 	Footer     footerView
 
-	// Page-specific fields.
-	Spaces        []*publicsite.Entry
-	Rooms         []*publicsite.Entry
-	EmptyStateKey string
-	Space         *publicsite.Entry
-	NoticeKey     string
+	// Home page.
+	HomeCommunities     []cardView
+	HomeRooms           []cardView
+	TotalCommunities    int
+	TotalRooms          int
+	CommunitiesEmptyKey string
+	RoomsEmptyKey       string
+
+	// Paginated list pages.
+	CommunityCards []cardView
+	RoomCards      []cardView
+	Pagination     paginationView
+	EmptyKey       string
+
+	// Community detail page.
+	Community *communityView
+
+	// Error page.
+	NoticeKey    string
+	BackPath     string
+	BackLabelKey string
 }
 
-// activeSpaces returns communities from an available snapshot, ordered from
-// most to least active. The public snapshot has no message activity, so member
-// count is the primary signal, followed by current calls and listed channels.
-func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
-	if snap == nil || !snap.Available {
+func rankEntries(entries []*publicsite.Entry) []*publicsite.Entry {
+	if len(entries) == 0 {
 		return nil
 	}
-	entries := make([]*publicsite.Entry, 0, len(snap.Communities))
-	for _, space := range snap.Communities {
-		if space != nil {
-			entries = append(entries, space)
+	ranked := make([]*publicsite.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if entry != nil {
+			ranked = append(ranked, entry)
 		}
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
 		if a.MemberCount != b.MemberCount {
 			return a.MemberCount > b.MemberCount
 		}
-		if a.ActivePeople != b.ActivePeople {
-			return a.ActivePeople > b.ActivePeople
-		}
-		if a.ChannelCount != b.ChannelCount {
-			return a.ChannelCount > b.ChannelCount
-		}
-		if an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name); an != bn {
+		an, bn := strings.ToLower(strings.TrimSpace(a.Name)), strings.ToLower(strings.TrimSpace(b.Name))
+		if an != bn {
 			return an < bn
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
 		}
 		return a.RoomID < b.RoomID
 	})
-	return entries
+	return ranked
 }
 
-func activeRooms(snap *publicsite.Snapshot) []*publicsite.Entry {
+// rankedCommunities returns listed communities ordered by member count, with
+// deterministic name and room-ID tie breakers. Call presence is deliberately
+// not a ranking signal.
+func rankedCommunities(snap *publicsite.Snapshot) []*publicsite.Entry {
 	if snap == nil || !snap.Available {
 		return nil
 	}
-	entries := make([]*publicsite.Entry, 0, len(snap.Rooms))
-	for _, room := range snap.Rooms {
-		if room != nil {
-			entries = append(entries, room)
-		}
-	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		if a.MemberCount != b.MemberCount {
-			return a.MemberCount > b.MemberCount
-		}
-		if a.ActivePeople != b.ActivePeople {
-			return a.ActivePeople > b.ActivePeople
-		}
-		if an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name); an != bn {
-			return an < bn
-		}
-		return a.RoomID < b.RoomID
-	})
-	return entries
+	return rankEntries(snap.Communities)
 }
 
-func topCommunities(spaces []*publicsite.Entry, limit int) []*publicsite.Entry {
-	if limit <= 0 || len(spaces) == 0 {
+// rankedRooms returns listed standalone rooms ordered by member count with the
+// same deterministic tie breakers as communities.
+func rankedRooms(snap *publicsite.Snapshot) []*publicsite.Entry {
+	if snap == nil || !snap.Available {
 		return nil
 	}
-	if len(spaces) < limit {
-		limit = len(spaces)
+	return rankEntries(snap.Rooms)
+}
+
+func topEntries(entries []*publicsite.Entry, limit int) []*publicsite.Entry {
+	if limit <= 0 || len(entries) == 0 {
+		return nil
 	}
-	return spaces[:limit]
+	if len(entries) < limit {
+		limit = len(entries)
+	}
+	return entries[:limit]
+}
+
+func communityCards(loc locale, entries []*publicsite.Entry) []cardView {
+	out := make([]cardView, 0, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		out = append(out, cardView{
+			Entry:   entry,
+			Href:    URL(loc, "/communities/"+entry.Slug),
+			IsSpace: true,
+		})
+	}
+	return out
+}
+
+func roomCards(loc locale, entries []*publicsite.Entry) []cardView {
+	out := make([]cardView, 0, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		out = append(out, cardView{
+			Entry:    entry,
+			Href:     entry.MatrixURL,
+			External: true,
+		})
+	}
+	return out
 }
 
 func directoryStateFor(enabled bool, snap *publicsite.Snapshot) directoryState {
@@ -187,15 +253,22 @@ func directoryStateFor(enabled bool, snap *publicsite.Snapshot) directoryState {
 	return directoryReady
 }
 
-func homeEmptyKey(state directoryState) string {
+func directoryNoticeKey(state directoryState) string {
 	switch state {
 	case directoryDisabled:
-		return "home.empty.disabled"
+		return "directory.disabled"
 	case directoryUnavailable:
-		return "home.empty.unavailable"
+		return "directory.unavailable"
 	default:
-		return "home.empty.ready"
+		return ""
 	}
+}
+
+func listEmptyKey(state directoryState, readyKey string) string {
+	if notice := directoryNoticeKey(state); notice != "" {
+		return notice
+	}
+	return readyKey
 }
 
 func footerEmptyKey(state directoryState) string {
@@ -203,4 +276,72 @@ func footerEmptyKey(state directoryState) string {
 		return "footer.noCommunities"
 	}
 	return "footer.communitiesUnavailable"
+}
+
+func buildCommunityView(locz localizer, entry *publicsite.Entry) *communityView {
+	if entry == nil {
+		return nil
+	}
+	return &communityView{
+		Space:          entry,
+		Nodes:          buildCommunityNodes(entry.Children),
+		ActiveChannels: collectActiveChannels(entry.Children, locz),
+	}
+}
+
+func buildCommunityNodes(entries []*publicsite.Entry) []*communityNodeView {
+	out := make([]*communityNodeView, 0, len(entries))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		node := &communityNodeView{Entry: entry}
+		if entry.Kind == pb.RoomTypeSpace {
+			node.Children = buildCommunityNodes(entry.Children)
+		}
+		if entry.Kind != pb.RoomTypeSpace && len(entry.Participants) > 0 {
+			if len(entry.Participants) > participantPreviewLimit {
+				node.VisibleParticipants = append([]publicsite.Participant(nil), entry.Participants[:participantPreviewLimit]...)
+				node.MoreParticipants = append([]publicsite.Participant(nil), entry.Participants[participantPreviewLimit:]...)
+			} else {
+				node.VisibleParticipants = append([]publicsite.Participant(nil), entry.Participants...)
+			}
+		}
+		out = append(out, node)
+	}
+	return out
+}
+
+func collectActiveChannels(entries []*publicsite.Entry, locz localizer) []activityChannelView {
+	var out []activityChannelView
+	var walk func([]*publicsite.Entry)
+	walk = func(items []*publicsite.Entry) {
+		for _, entry := range items {
+			if entry == nil {
+				continue
+			}
+			if entry.Kind != pb.RoomTypeSpace && len(entry.Participants) > 0 {
+				names := make([]string, 0, len(entry.Participants))
+				for _, participant := range entry.Participants {
+					name := strings.TrimSpace(participant.Name)
+					if name == "" {
+						name = locz.T("community.unnamedParticipant")
+					}
+					names = append(names, name)
+				}
+				name := strings.TrimSpace(entry.Name)
+				if name == "" {
+					name = locz.T("community.unnamedChannel")
+				}
+				out = append(out, activityChannelView{
+					Name: name, Anchor: entry.Anchor, Count: len(entry.Participants), Names: names,
+				})
+			}
+			if len(entry.Children) > 0 {
+				walk(entry.Children)
+			}
+		}
+	}
+	walk(entries)
+	return out
 }
