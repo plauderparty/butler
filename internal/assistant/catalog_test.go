@@ -109,6 +109,38 @@ func TestFixedSystemPromptStaysTerse(t *testing.T) {
 	}
 }
 
+func TestTurnCatalogPromptIsDeterministicForTheSameScope(t *testing.T) {
+	view := command.ChatView{Commands: []command.ChatCommand{{
+		Feature: "voice", Command: "list",
+		Model: feature.ModelHint{Name: "voice_list", Description: "List rooms", Priority: 5},
+	}}}
+	first, err := buildTurnCatalog(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := buildTurnCatalog(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(first.prompt, systemPrompt) {
+		t.Fatalf("fixed instructions are not the prompt prefix: %s", first.prompt)
+	}
+	if first.prompt != second.prompt {
+		t.Fatalf("prompt changed between equal scopes:\n%s\n---\n%s", first.prompt, second.prompt)
+	}
+	firstSchema, err := json.Marshal(first.schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondSchema, err := json.Marshal(second.schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(firstSchema) != string(secondSchema) {
+		t.Fatalf("schema changed between equal scopes:\n%s\n---\n%s", firstSchema, secondSchema)
+	}
+}
+
 func TestResponseSchemaEnforcesRequiredAndOptionalActionFields(t *testing.T) {
 	catalog, err := buildTurnCatalog(command.ChatView{Commands: []command.ChatCommand{{
 		Feature: "voice", Command: "create", Model: feature.ModelHint{Name: "voice_create", Description: "Create room"},

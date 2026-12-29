@@ -19,6 +19,14 @@ import (
 const (
 	maxModelResponseBytes = 256 << 10
 	healthTimeout         = 1500 * time.Millisecond
+
+	// Sampling is fixed for the constrained action selector. The JSON schema
+	// still enforces the response shape; these values vary phrasing without
+	// letting generation drift from the selected action.
+	modelTemperature = 0.7
+	modelTopP        = 0.8
+	modelTopK        = 20
+	modelMinP        = 0.0
 )
 
 type chatMessage struct {
@@ -81,7 +89,10 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, sche
 	payload := map[string]any{
 		"model":       c.model,
 		"messages":    messages,
-		"temperature": 0,
+		"temperature": modelTemperature,
+		"top_p":       modelTopP,
+		"top_k":       modelTopK,
+		"min_p":       modelMinP,
 		"max_tokens":  c.maxTokens,
 		"stream":      false,
 		"response_format": map[string]any{

@@ -39,8 +39,18 @@ func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 	if err != nil || got != `{"say":"hello"}` {
 		t.Fatalf("Complete = %q, %v", got, err)
 	}
-	if body["stream"] != false || body["temperature"] != float64(0) || body["max_tokens"] != float64(111) {
+	if body["stream"] != false || body["max_tokens"] != float64(111) {
 		t.Fatalf("request options = %#v", body)
+	}
+	for key, want := range map[string]float64{
+		"temperature": 0.7,
+		"top_p":       0.8,
+		"top_k":       20,
+		"min_p":       0,
+	} {
+		if body[key] != want {
+			t.Fatalf("%s = %#v, want %v", key, body[key], want)
+		}
 	}
 	if _, ok := body["tools"]; ok {
 		t.Fatalf("legacy tools still sent: %#v", body["tools"])

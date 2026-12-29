@@ -169,7 +169,7 @@ func Defaults() *Config {
 			Enabled:   false,
 			BaseURL:   "http://ai:8080",
 			Timeout:   60 * time.Second,
-			MaxTokens: 256,
+			MaxTokens: 128,
 		},
 	}
 }

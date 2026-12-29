@@ -58,19 +58,20 @@ for candidate in "$MODEL_DIR"/.download-*.part; do
   rm -f -- "$candidate"
 done
 
-# Four slots retain several permission-specific action-catalog prefixes while
-# sharing one model. With 8192 total context each slot has 2048 tokens, enough
-# for the compact prompt, one bounded clarification note and generation.
+# Butler serializes inference itself, so one slot lets every queued request
+# reuse the same cached prompt prefix. The 1k context holds the compact prompt,
+# a bounded clarification note and the response, while the 512-token batch
+# evaluates the system prompt and action catalog in one pass.
 exec /app/llama-server \
   --model "$MODEL" \
   --host 0.0.0.0 \
   --port 8080 \
-  --threads 1 \
-  --threads-batch 1 \
-  --parallel 4 \
-  --ctx-size 8192 \
-  --batch-size 128 \
-  --ubatch-size 64 \
+  --threads 2 \
+  --threads-batch 2 \
+  --parallel 1 \
+  --ctx-size 1024 \
+  --batch-size 512 \
+  --ubatch-size 512 \
   --cache-reuse 256 \
   --reasoning-budget 0 \
   --jinja \

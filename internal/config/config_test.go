@@ -79,6 +79,9 @@ func TestDefaultsDisableAssistant(t *testing.T) {
 	if cfg.Assistant.Timeout != 60*time.Second {
 		t.Fatalf("assistant timeout = %s, want 60s", cfg.Assistant.Timeout)
 	}
+	if cfg.Assistant.MaxTokens != 128 {
+		t.Fatalf("assistant max tokens = %d, want 128", cfg.Assistant.MaxTokens)
+	}
 }
 
 func TestLoadParsesAssistantSettings(t *testing.T) {
