@@ -54,7 +54,6 @@ func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Ser
 	return h
 }
 
-func (h *Host) Key() string          { return h.key }
 func (h *Host) Log() zerolog.Logger  { return h.log }
 func (h *Host) UserID() id.UserID    { return h.bot.UserID() }
 func (h *Host) Rooms() *RoomsAPI     { return h.rooms }

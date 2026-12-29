@@ -84,7 +84,7 @@ func (r *testJobRecord) GetString(field string) string {
 
 func (r *testJobRecord) GetInt(string) int { return r.Attempts }
 
-func findJobRecord(t *testing.T, app core.App, roomID, userID id.RoomID) (*testJobRecord, error) {
+func findJobRecord(t *testing.T, app core.App, roomID id.RoomID, userID id.UserID) (*testJobRecord, error) {
 	t.Helper()
 	records, err := app.FindAllRecords(pb.CollectionFrameworkJobs)
 	if err != nil {
@@ -124,7 +124,7 @@ func TestInviteFallbackIsReportedAndExecuted(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestTuwunelForcedJoinMode(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestExplicitDepartureIsRespected(t *testing.T) {
 	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -229,14 +229,14 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	}
 	f.reconcile(context.Background())
 	f.processJobs(context.Background())
-	rootJob, err := findJobRecord(t, fx.App, root, id.RoomID(alice))
+	rootJob, err := findJobRecord(t, fx.App, root, alice)
 	if err != nil {
 		t.Fatalf("sub-Space-only member did not receive a parent Space job: %v", err)
 	}
 	if rootJob.GetString(pb.FieldStatus) != pb.JobDone || rootJob.GetString("mode") != "invite" {
 		t.Fatalf("parent job status=%q mode=%q err=%q", rootJob.GetString(pb.FieldStatus), rootJob.GetString("mode"), rootJob.GetString(pb.FieldLastError))
 	}
-	job, err := findJobRecord(t, fx.App, channel, id.RoomID(alice))
+	job, err := findJobRecord(t, fx.App, channel, alice)
 	if err != nil {
 		t.Fatalf("sub-Space-only member did not receive a sibling channel job: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestMemberFollowJoinCommandWithoutUserQueuesEveryone(t *testing.T) {
 	if !contains(resp.Text, "queued for all eligible members") {
 		t.Fatalf("response = %q", resp.Text)
 	}
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("join-all did not queue the missing member: %v", err)
 	}
@@ -349,7 +349,7 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	fx.hs.SetAdminJoinStatus(http.StatusNotFound)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestRemoteUsersAreExcludedAndStaleJobsDeleted(t *testing.T) {
 	}
 	fx.f.enqueueJob(context.Background(), fx.root, fx.channel, remote)
 	fx.f.processJobs(context.Background())
-	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(remote)); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, remote); err == nil {
 		t.Fatal("stale remote-user job was not deleted")
 	}
 	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 || fx.hs.Invites(fx.root) != 0 {
@@ -489,7 +489,7 @@ func TestBackgroundJobsRefreshStaleCachedJoin(t *testing.T) {
 	fx.hs.ClearMemberState(fx.channel, fx.alice)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestCleanupRefreshesCachedSpaceEligibility(t *testing.T) {
 	fx.f.reconcile(context.Background())
 	testsupport.Member(t, fx.fx.Bot, fx.root, fx.alice, "leave")
 	fx.f.reconcile(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("stale cached membership deleted a still-eligible job: %v", err)
 	}
@@ -556,7 +556,7 @@ func TestCleanupDeletesIneligibleJobWithLog(t *testing.T) {
 	var logs bytes.Buffer
 	fx.f.log = zerolog.New(&logs)
 	fx.f.reconcile(context.Background())
-	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice)); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice); err == nil {
 		t.Fatal("ineligible job was not deleted")
 	}
 	if got := logs.String(); !contains(got, "member-follow job deleted") || !contains(got, "no longer a member of the Space tree") {
@@ -571,7 +571,7 @@ func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
 	fx.f.log = zerolog.New(&logs)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing: %v", err)
 	}
@@ -599,7 +599,7 @@ func TestHomeserverAdminRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	if _, err := findJobRecord(t, fx.fx.App, admin, id.RoomID(fx.alice)); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, admin, fx.alice); err == nil {
 		t.Fatal("member-follow queued a job for the homeserver admin room")
 	}
 	for _, call := range fx.hs.AdminJoinCalls() {
@@ -616,13 +616,13 @@ func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 	fx := newFixture(t, false)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	_, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice))
+	_, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
 	if err != nil {
 		t.Fatalf("job missing before cleanup: %v", err)
 	}
 	testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(fx.channel), map[string]any{})
 	fx.f.reconcile(context.Background())
-	if _, err := findJobRecord(t, fx.fx.App, fx.channel, id.RoomID(fx.alice)); err == nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice); err == nil {
 		t.Fatal("removed target job was not cleaned up")
 	}
 }

@@ -75,7 +75,7 @@ func (r *Router) helpText() string {
 func (r *Router) featureHelp(key string) string {
 	m, _ := r.registry.Manifest(key)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s — %s (requires %s)\n", m.Name, m.Description, m.Role.String())
+	fmt.Fprintf(&b, "%s — %s\n", m.Name, m.Description)
 	for _, spec := range r.registry.Commands(key) {
 		fmt.Fprintf(&b, "- %s: %s (requires %s)\n", commandUsage(key, spec), spec.Summary, spec.MinimumRole(m).String())
 	}

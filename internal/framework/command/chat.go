@@ -22,8 +22,7 @@ import (
 // Group chats require the sender to be allowed to use at least one chat-enabled
 // feature in the current room scope; individual command permissions and
 // channel policies are still enforced per feature.
-
-func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) bool {
+func (r *Router) chatActorBase(roomID id.RoomID, actor id.UserID, isDM bool) bool {
 	if actor == "" || actor == r.bot.UserID() {
 		return false
 	}
@@ -31,8 +30,15 @@ func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) 
 	if !ok || info.Membership != event.MembershipJoin || info.IsDM() != isDM {
 		return false
 	}
+	return !isDM || r.actorInDM(actor)
+}
+
+func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) bool {
+	if !r.chatActorBase(roomID, actor, isDM) {
+		return false
+	}
 	if isDM {
-		return r.actorInDM(actor)
+		return true
 	}
 	for _, manifest := range r.registry.Features() {
 		if r.featureChatAvailable(manifest, roomID, actor, isDM) {
@@ -134,7 +140,7 @@ func (r *Router) commandUsableInChat(manifest framework.Manifest, spec framework
 }
 
 func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
-	if !r.ChatActorAllowed(evt.RoomID, evt.Sender, isDM) {
+	if !r.chatActorBase(evt.RoomID, evt.Sender, isDM) {
 		return ChatMessage{}, false
 	}
 	text := expandedBody
@@ -256,13 +262,8 @@ func (r *Router) SubmitChatAction(ctx context.Context, msg ChatMessage, action C
 	if msg.Feature != "" && action.Feature != msg.Feature {
 		return r.send(ctx, msg.Event, "That feature is not available in this conversation.", "assistant")
 	}
-	if !manifest.Chat.Enabled() || spec.HiddenFromChat {
+	if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
 		return r.send(ctx, msg.Event, "That command is not available to chat.", "assistant")
-	}
-	if !msg.IsDM {
-		if allowed, reason := r.channelPolicy(manifest, msg.RoomID, "", true); !allowed {
-			return r.send(ctx, msg.Event, "Permission denied: "+reason+".", "assistant")
-		}
 	}
 	args, err := spec.ValidateArguments(action.Arguments)
 	if err != nil {
@@ -294,11 +295,11 @@ func (r *Router) SubmitChatAction(ctx context.Context, msg ChatMessage, action C
 }
 
 func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, target framework.Target) (string, bool) {
-	if _, problem := r.invocationError(spec, manifest, target, msg.Actor, msg.RoomID, msg.IsDM); problem != "" {
-		return r.send(ctx, msg.Event, problem, "assistant")
-	}
 	if spec.Effect == framework.EffectReadOnly {
 		return r.execute(ctx, msg.Event, manifest, spec, target, args, "assistant")
+	}
+	if _, problem := r.invocationError(spec, manifest, target, msg.Actor, msg.RoomID, msg.IsDM); problem != "" {
+		return r.send(ctx, msg.Event, problem, "assistant")
 	}
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	if !r.setChatConfirm(key, pendingChatConfirm{
@@ -325,13 +326,8 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			if !exists {
 				return r.recordSend(ctx, msg, "That command is no longer available.")
 			}
-			if !manifest.Chat.Enabled() || spec.HiddenFromChat {
+			if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
 				return r.recordSend(ctx, msg, "That command is not available to chat.")
-			}
-			if !msg.IsDM {
-				if allowed, reason := r.channelPolicy(manifest, msg.RoomID, "", true); !allowed {
-					return r.recordSend(ctx, msg, "Permission denied: "+reason+".")
-				}
 			}
 			target, problem := r.chatTargetByID(ctx, p.prepared.targetKind, p.prepared.targetID)
 			if problem != "" {
