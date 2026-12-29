@@ -41,6 +41,7 @@ jobs:
     needs: source
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       packages: write
     env:
@@ -167,5 +168,5 @@ jobs:
               { echo "latest does not point at $VERSION"; exit 1; }
           fi
 
-      - name: Retain the four newest releases
+      - name: Retain the four newest releases and release workflow runs
         run: bash scripts/release.sh prune --apply --keep 4 "$VERSION"

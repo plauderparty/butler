@@ -15,6 +15,7 @@ readonly version_re='^[0-9]{4}\.(0[1-9]|1[0-2])\.([1-9][0-9]*)$'
 readonly image="${IMAGE_REGISTRY}/${IMAGE_OWNER}/${IMAGE_NAME}"
 readonly image_name="$IMAGE_NAME"
 readonly registry="$IMAGE_REGISTRY"
+readonly release_workflow="release.yml"
 
 repository="${GITHUB_REPOSITORY:-}"
 if [[ -z "$repository" ]]; then
@@ -42,6 +43,10 @@ make_tmpdir() {
 
 log() {
 	printf '%s\n' "$*" >&2
+}
+
+warn() {
+	printf 'warning: %s\n' "$*" >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -165,6 +170,32 @@ github_all_releases() {
 	require_github
 	GH_TOKEN="$github_token" gh api --paginate \
 		"repos/${repository}/releases?per_page=100" | jq -s 'add // []'
+}
+
+# Read every page of a workflow's runs. Returns non-zero so callers can treat
+# action history retention as best effort. Output is a flat array of runs.
+github_workflow_runs() {
+	local workflow="$1" output="$2" raw="${2}.raw"
+	require_github
+	[[ "$workflow" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+	GH_TOKEN="$github_token" gh api --paginate \
+		"repos/${repository}/actions/workflows/${workflow}/runs?per_page=100" >"$raw" || return 1
+	[[ -s "$raw" ]] || return 1
+	jq -s -e '
+		if all(.[]; (.workflow_runs | type) == "array") then
+			[.[] | .workflow_runs[]]
+		else
+			error("unexpected workflow runs response")
+		end
+	' "$raw" >"$output" || return 1
+}
+
+github_delete_workflow_run() {
+	local id="$1"
+	require_github
+	[[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+	GH_TOKEN="$github_token" gh api -X DELETE \
+		"repos/${repository}/actions/runs/${id}" >/dev/null
 }
 
 registry_repository() {
@@ -559,7 +590,73 @@ image: ${image}:$version
 EOF
 }
 
-# Retain the newest N releases across GitHub releases, Git tags and GHCR.
+# Emit the completed runs to delete as JSON. Active runs cannot be deleted and
+# therefore occupy retention slots. The current run is protected even if the
+# API has not listed it yet; after it finishes the kept total stays at KEEP.
+select_workflow_runs_to_delete() {
+	local runs_file="$1" keep="$2" current="${3:-}"
+	jq -c --argjson keep "$keep" --arg current "$current" '
+		def run_id: (.id | tostring);
+		def protected_ids:
+			[.[] | select(.status != "completed") | run_id] +
+			(if $current == "" then [] else [$current] end) |
+			unique;
+		protected_ids as $protected |
+		(if ($protected | length) >= $keep then 0 else $keep - ($protected | length) end) as $slots |
+		[.[] |
+			select((run_id as $id | ($protected | index($id)) == null))] |
+		unique_by(run_id) |
+		sort_by([(.created_at // ""), (.id // 0)]) |
+		reverse |
+		.[$slots:] |
+		reverse
+	' "$runs_file"
+}
+
+# Retain the newest KEEP runs of one workflow. Deletion failures warn instead of
+# failing the release: the release itself is already verified at this point.
+prune_workflow_runs() {
+	local workflow="$1" keep="$2" apply="$3" current="${GITHUB_RUN_ID:-}"
+	local tmp runs_json candidates_json id created deleted=0 failed=0
+	make_tmpdir
+	tmp="$release_tmp"
+	runs_json="$tmp/workflow-runs.json"
+	candidates_json="$tmp/workflow-run-candidates.json"
+
+	if ! github_workflow_runs "$workflow" "$runs_json"; then
+		warn "could not list runs for workflow $workflow; skipping action history retention"
+		return 0
+	fi
+	if ! select_workflow_runs_to_delete "$runs_json" "$keep" "$current" >"$candidates_json"; then
+		warn "could not select runs for workflow $workflow; skipping action history retention"
+		return 0
+	fi
+
+	while IFS=$'\t' read -r id created; do
+		[[ -n "$id" ]] || continue
+		if (( ! apply )); then
+			echo "would delete workflow run $id (created ${created:-unknown})"
+			deleted=$((deleted + 1))
+		elif github_delete_workflow_run "$id"; then
+			echo "delete workflow run $id (created ${created:-unknown})"
+			deleted=$((deleted + 1))
+		else
+			warn "could not delete workflow run $id"
+			failed=$((failed + 1))
+		fi
+	done < <(jq -r '.[] | [.id, (.created_at // "unknown")] | @tsv' "$candidates_json")
+
+	if (( ! apply )); then
+		echo "action history retention dry run for $workflow: would delete $deleted workflow run(s)"
+	elif ((failed > 0)); then
+		warn "action history retention incomplete for $workflow: deleted $deleted workflow run(s), $failed failed"
+	else
+		log "action history retention complete for $workflow: deleted $deleted workflow run(s)"
+	fi
+}
+
+# Retain the newest N releases across GitHub releases, Git tags, GHCR and
+# release workflow runs.
 prune_releases() {
 	local apply=0 keep=4 owner account_type package_base
 	while [[ $# -gt 0 ]]; do
@@ -674,6 +771,8 @@ prune_releases() {
 		fi
 	done < <(printf '%s\n' "$delete_versions")
 	echo "retention complete: kept $keep recent releases plus $current; removed $delete_count release(s), ${#delete_tag[@]} tag(s), $image_count image version(s)"
+
+	prune_workflow_runs "$release_workflow" "$keep" "$apply"
 }
 
 usage() {

@@ -191,10 +191,10 @@ version-bump: ## Bump VERSION to YYYY.MM.N for the current UTC month
 release-check: ## Validate VERSION and local release preconditions
 	@bash scripts/release.sh check
 
-release-test: ## Test release version rules
+release-test: ## Test release version and retention rules
 	@bash scripts/release-test.sh
 
-prune-releases: ## Show which old releases/tags/images would be removed
+prune-releases: ## Show which old releases/tags/images/runs would be removed
 	@bash scripts/release.sh prune --keep 4 "$(VERSION)"
 
 clean: ## Remove build artifacts (never touches ./data)
