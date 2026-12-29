@@ -20,6 +20,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
+	"maunium.net/go/mautrix/crypto/signatures"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
@@ -47,19 +48,26 @@ type sentToDeviceRequest struct {
 type fakeCryptoHomeserver struct {
 	server *httptest.Server
 
-	mu             sync.Mutex
-	tokens         map[string]testDeviceIdentity
-	devices        map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
-	deviceExists   map[id.UserID]map[id.DeviceID]bool
-	oneTimeKeys    map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
-	sentToDevice   []sentToDeviceRequest
-	claimRequests  int
-	asToken        string
-	deletes        int
-	deviceCreates  int
-	keyUploads     int
-	failUpload     atomic.Bool
-	failListDevice atomic.Bool
+	mu               sync.Mutex
+	tokens           map[string]testDeviceIdentity
+	devices          map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
+	deviceExists     map[id.UserID]map[id.DeviceID]bool
+	oneTimeKeys      map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
+	crossMaster      map[id.UserID]mautrix.CrossSigningKeys
+	crossSelf        map[id.UserID]mautrix.CrossSigningKeys
+	crossUser        map[id.UserID]mautrix.CrossSigningKeys
+	sentToDevice     []sentToDeviceRequest
+	claimRequests    int
+	asToken          string
+	deletes          int
+	deviceCreates    int
+	keyUploads       int
+	crossUploads     int
+	signatureUploads int
+	failUpload       atomic.Bool
+	failListDevice   atomic.Bool
+	requireDummyUIA  atomic.Bool
+	requirePassword  atomic.Bool
 }
 
 func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
@@ -69,6 +77,9 @@ func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
 		devices:      make(map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys),
 		deviceExists: make(map[id.UserID]map[id.DeviceID]bool),
 		oneTimeKeys:  make(map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey),
+		crossMaster:  make(map[id.UserID]mautrix.CrossSigningKeys),
+		crossSelf:    make(map[id.UserID]mautrix.CrossSigningKeys),
+		crossUser:    make(map[id.UserID]mautrix.CrossSigningKeys),
 	}
 	hs.server = httptest.NewServer(http.HandlerFunc(hs.handle))
 	t.Cleanup(hs.server.Close)
@@ -88,6 +99,10 @@ func (hs *fakeCryptoHomeserver) handle(w http.ResponseWriter, r *http.Request) {
 		hs.handleQueryKeys(w, r)
 	case r.URL.Path == clientPrefix+"/keys/claim":
 		hs.handleClaimKeys(w, r)
+	case r.URL.Path == clientPrefix+"/keys/device_signing/upload":
+		hs.handleUploadCrossSigning(w, r)
+	case r.URL.Path == clientPrefix+"/keys/signatures/upload":
+		hs.handleUploadSignatures(w, r)
 	case r.URL.Path == clientPrefix+"/joined_rooms":
 		writeTestJSON(w, map[string]any{"joined_rooms": []string{}})
 	case strings.HasSuffix(r.URL.Path, "/filter"):
@@ -252,7 +267,7 @@ func (hs *fakeCryptoHomeserver) handleUploadKeys(w http.ResponseWriter, r *http.
 		if hs.devices[identity.userID] == nil {
 			hs.devices[identity.userID] = make(map[id.DeviceID]mautrix.DeviceKeys)
 		}
-		hs.devices[identity.userID][identity.deviceID] = *req.DeviceKeys
+		hs.devices[identity.userID][identity.deviceID] = cloneDeviceKeys(*req.DeviceKeys)
 	}
 	if len(req.OneTimeKeys) > 0 {
 		if hs.oneTimeKeys[identity.userID] == nil {
@@ -274,6 +289,111 @@ func (hs *fakeCryptoHomeserver) handleUploadKeys(w http.ResponseWriter, r *http.
 	})
 }
 
+func (hs *fakeCryptoHomeserver) handleUploadCrossSigning(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	var req mautrix.UploadCrossSigningKeysReq[map[string]any]
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		http.Error(w, fmt.Sprintf("decode cross-signing upload: %v", err), http.StatusBadRequest)
+		return
+	}
+	if hs.requirePassword.Load() {
+		writeTestJSONStatus(w, http.StatusUnauthorized, &mautrix.RespUserInteractive{
+			Session: "password-session",
+			Flows:   []mautrix.UIAFlow{{Stages: []mautrix.AuthType{mautrix.AuthTypePassword}}},
+		})
+		return
+	}
+	if hs.requireDummyUIA.Load() {
+		authType, _ := req.Auth["type"].(string)
+		session, _ := req.Auth["session"].(string)
+		if authType != string(mautrix.AuthTypeDummy) || session != "dummy-session" {
+			writeTestJSONStatus(w, http.StatusUnauthorized, &mautrix.RespUserInteractive{
+				Session: "dummy-session",
+				Flows:   []mautrix.UIAFlow{{Stages: []mautrix.AuthType{mautrix.AuthTypeDummy}}},
+			})
+			return
+		}
+	}
+	if req.Master.UserID != identity.userID ||
+		req.SelfSigning.UserID != identity.userID ||
+		req.UserSigning.UserID != identity.userID {
+		http.Error(w, "cross-signing keys do not match authenticated user", http.StatusBadRequest)
+		return
+	}
+	hs.mu.Lock()
+	hs.crossMaster[identity.userID] = cloneCrossSigningKeys(req.Master)
+	hs.crossSelf[identity.userID] = cloneCrossSigningKeys(req.SelfSigning)
+	hs.crossUser[identity.userID] = cloneCrossSigningKeys(req.UserSigning)
+	hs.crossUploads++
+	hs.mu.Unlock()
+	writeTestJSON(w, map[string]any{})
+}
+
+func (hs *fakeCryptoHomeserver) handleUploadSignatures(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	var req mautrix.ReqUploadSignatures
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		http.Error(w, fmt.Sprintf("decode signature upload: %v", err), http.StatusBadRequest)
+		return
+	}
+	for userID, items := range req {
+		if userID != identity.userID {
+			http.Error(w, "cannot upload another user's signatures", http.StatusForbidden)
+			return
+		}
+		for _, signed := range items {
+			if signed.UserID != identity.userID {
+				http.Error(w, "signature target does not match authenticated user", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	hs.mu.Lock()
+	hs.signatureUploads++
+	for userID, items := range req {
+		for target, signed := range items {
+			if signed.DeviceID != "" {
+				if deviceKeys, exists := hs.devices[userID][signed.DeviceID]; exists {
+					deviceKeys.Signatures = mergeSignatures(deviceKeys.Signatures, signed.Signatures)
+					hs.devices[userID][signed.DeviceID] = deviceKeys
+					continue
+				}
+			}
+			if deviceID := id.DeviceID(target); deviceID != "" {
+				if deviceKeys, exists := hs.devices[userID][deviceID]; exists {
+					deviceKeys.Signatures = mergeSignatures(deviceKeys.Signatures, signed.Signatures)
+					hs.devices[userID][deviceID] = deviceKeys
+					continue
+				}
+			}
+			if key, exists := hs.crossMaster[userID]; exists && crossSigningKeyMatches(key, target) {
+				key.Signatures = mergeSignatures(key.Signatures, signed.Signatures)
+				hs.crossMaster[userID] = key
+				continue
+			}
+			if key, exists := hs.crossSelf[userID]; exists && crossSigningKeyMatches(key, target) {
+				key.Signatures = mergeSignatures(key.Signatures, signed.Signatures)
+				hs.crossSelf[userID] = key
+				continue
+			}
+			if key, exists := hs.crossUser[userID]; exists && crossSigningKeyMatches(key, target) {
+				key.Signatures = mergeSignatures(key.Signatures, signed.Signatures)
+				hs.crossUser[userID] = key
+			}
+		}
+	}
+	hs.mu.Unlock()
+	writeTestJSON(w, &mautrix.RespUploadSignatures{})
+}
+
 func (hs *fakeCryptoHomeserver) handleQueryKeys(w http.ResponseWriter, r *http.Request) {
 	var req mautrix.ReqQueryKeys
 	if err := json.UnmarshalRead(r.Body, &req); err != nil {
@@ -283,18 +403,30 @@ func (hs *fakeCryptoHomeserver) handleQueryKeys(w http.ResponseWriter, r *http.R
 
 	hs.mu.Lock()
 	resp := &mautrix.RespQueryKeys{
-		Failures:   map[string]any{},
-		DeviceKeys: make(map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys),
+		Failures:        map[string]any{},
+		DeviceKeys:      make(map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys),
+		MasterKeys:      make(map[id.UserID]mautrix.CrossSigningKeys),
+		SelfSigningKeys: make(map[id.UserID]mautrix.CrossSigningKeys),
+		UserSigningKeys: make(map[id.UserID]mautrix.CrossSigningKeys),
 	}
 	for userID, requested := range req.DeviceKeys {
 		selected := make(map[id.DeviceID]mautrix.DeviceKeys)
 		for deviceID, deviceKeys := range hs.devices[userID] {
 			if len(requested) == 0 || slices.Contains(requested, deviceID) {
-				selected[deviceID] = deviceKeys
+				selected[deviceID] = cloneDeviceKeys(deviceKeys)
 			}
 		}
 		if len(selected) > 0 {
 			resp.DeviceKeys[userID] = selected
+		}
+		if key, ok := hs.crossMaster[userID]; ok {
+			resp.MasterKeys[userID] = cloneCrossSigningKeys(key)
+		}
+		if key, ok := hs.crossSelf[userID]; ok {
+			resp.SelfSigningKeys[userID] = cloneCrossSigningKeys(key)
+		}
+		if key, ok := hs.crossUser[userID]; ok {
+			resp.UserSigningKeys[userID] = cloneCrossSigningKeys(key)
 		}
 	}
 	hs.mu.Unlock()
@@ -485,6 +617,118 @@ func (hs *fakeCryptoHomeserver) claimCount() int {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	return hs.claimRequests
+}
+
+func (hs *fakeCryptoHomeserver) crossSigningState(userID id.UserID) (master, self, user mautrix.CrossSigningKeys, ok bool) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	master, hasMaster := hs.crossMaster[userID]
+	self, hasSelf := hs.crossSelf[userID]
+	user, hasUser := hs.crossUser[userID]
+	return master, self, user, hasMaster && hasSelf && hasUser
+}
+
+func (hs *fakeCryptoHomeserver) crossUploadCount() int {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	return hs.crossUploads
+}
+
+func (hs *fakeCryptoHomeserver) signatureUploadCount() int {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	return hs.signatureUploads
+}
+
+func (hs *fakeCryptoHomeserver) deviceHasSignature(
+	userID id.UserID,
+	deviceID id.DeviceID,
+	signerKey id.Ed25519,
+) bool {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	deviceKeys, ok := hs.devices[userID][deviceID]
+	if !ok {
+		return false
+	}
+	signaturesForUser := deviceKeys.Signatures[userID]
+	_, ok = signaturesForUser[id.NewKeyID(id.KeyAlgorithmEd25519, signerKey.String())]
+	return ok
+}
+
+func cloneSignatures(in signatures.Signatures) signatures.Signatures {
+	if in == nil {
+		return nil
+	}
+	out := make(signatures.Signatures, len(in))
+	for userID, keys := range in {
+		copied := make(map[id.KeyID]string, len(keys))
+		for keyID, signature := range keys {
+			copied[keyID] = signature
+		}
+		out[userID] = copied
+	}
+	return out
+}
+
+func mergeSignatures(base, extra signatures.Signatures) signatures.Signatures {
+	out := cloneSignatures(base)
+	if out == nil {
+		out = make(signatures.Signatures, len(extra))
+	}
+	for userID, keys := range extra {
+		target := out[userID]
+		if target == nil {
+			target = make(map[id.KeyID]string, len(keys))
+			out[userID] = target
+		}
+		for keyID, signature := range keys {
+			target[keyID] = signature
+		}
+	}
+	return out
+}
+
+func cloneDeviceKeys(in mautrix.DeviceKeys) mautrix.DeviceKeys {
+	out := in
+	out.Keys = make(mautrix.KeyMap, len(in.Keys))
+	for keyID, key := range in.Keys {
+		out.Keys[keyID] = key
+	}
+	out.Signatures = cloneSignatures(in.Signatures)
+	if in.Unsigned != nil {
+		out.Unsigned = make(map[string]any, len(in.Unsigned))
+		for key, value := range in.Unsigned {
+			out.Unsigned[key] = value
+		}
+	}
+	if in.Extra != nil {
+		out.Extra = make(map[string]any, len(in.Extra))
+		for key, value := range in.Extra {
+			out.Extra[key] = value
+		}
+	}
+	return out
+}
+
+func cloneCrossSigningKeys(in mautrix.CrossSigningKeys) mautrix.CrossSigningKeys {
+	out := in
+	out.Usage = slices.Clone(in.Usage)
+	out.Keys = make(map[id.KeyID]id.Ed25519, len(in.Keys))
+	for keyID, key := range in.Keys {
+		out.Keys[keyID] = key
+	}
+	out.Signatures = cloneSignatures(in.Signatures)
+	return out
+}
+
+func crossSigningKeyMatches(keys mautrix.CrossSigningKeys, target string) bool {
+	for keyID, key := range keys.Keys {
+		if key.String() == target || keyID.String() == target {
+			return true
+		}
+	}
+	return false
 }
 
 type testCryptoStateStore struct{}

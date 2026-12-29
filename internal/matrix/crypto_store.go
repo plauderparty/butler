@@ -36,8 +36,9 @@ func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, erro
 }
 
 // resetCryptoStore clears every local mautrix crypto table while preserving
-// the schema/version table and all PocketBase/application tables. The store
-// handle is then prepared for a brand-new Olm account under deviceID.
+// the schema/version table, the account-level cross-signing seeds and all
+// PocketBase/application tables. The store handle is then prepared for a
+// brand-new Olm account under deviceID.
 func (b *Bot) resetCryptoStore(ctx context.Context, store *crypto.SQLCryptoStore, deviceID id.DeviceID) error {
 	if store == nil || store.DB == nil || store.DB.RawDB == nil {
 		return errors.New("crypto state store is unavailable")
@@ -84,6 +85,17 @@ func (b *Bot) resetCryptoStore(ctx context.Context, store *crypto.SQLCryptoStore
 		return fmt.Errorf("close crypto state table list: %w", err)
 	}
 	for _, table := range tables {
+		if table == "crypto_secrets" {
+			if _, err := tx.ExecContext(
+				ctx,
+				`DELETE FROM "crypto_secrets" WHERE NOT (account_id = ? AND name = ?)`,
+				"",
+				string(crossSigningSecretsName),
+			); err != nil {
+				return fmt.Errorf("clear crypto table %s: %w", table, err)
+			}
+			continue
+		}
 		query := `DELETE FROM "` + strings.ReplaceAll(table, `"`, `""`) + `"`
 		if _, err := tx.ExecContext(ctx, query); err != nil {
 			return fmt.Errorf("clear crypto table %s: %w", table, err)
