@@ -164,7 +164,7 @@ func Defaults() *Config {
 		Assistant: Assistant{
 			Enabled:   false,
 			BaseURL:   "http://ai:8080",
-			Timeout:   30 * time.Second,
+			Timeout:   60 * time.Second,
 			MaxTokens: 256,
 		},
 	}

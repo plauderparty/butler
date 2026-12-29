@@ -76,6 +76,9 @@ func TestDefaultsDisableAssistant(t *testing.T) {
 	if cfg.Assistant.Enabled {
 		t.Fatal("assistant must default to off")
 	}
+	if cfg.Assistant.Timeout != 60*time.Second {
+		t.Fatalf("assistant timeout = %s, want 60s", cfg.Assistant.Timeout)
+	}
 }
 
 func TestLoadParsesAssistantSettings(t *testing.T) {
