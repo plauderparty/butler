@@ -175,6 +175,17 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 
 	roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
 	operation := rec.GetString(pb.FieldMessageOperation)
+	if operation == pb.MessageEdit {
+		kind, err := o.classifyEdit(o.bot.app, rec)
+		if err != nil {
+			o.fail(rec.Id, fmt.Errorf("check edit lifecycle: %w", err), false)
+			return
+		}
+		if kind == editSuperseded {
+			o.cancel(rec.Id, "progress update superseded by final response")
+			return
+		}
+	}
 
 	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -322,6 +333,21 @@ func (o *Outbox) fail(recID string, err error, permanent bool) bool {
 		Msg("outbox message dead-lettered")
 	o.messageDead(recID)
 	return true
+}
+
+func (o *Outbox) cancel(recID, reason string) {
+	err := o.bot.app.RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindRecordById(pb.CollectionOutbox, recID)
+		if err != nil {
+			return err
+		}
+		rec.Set(pb.FieldStatus, pb.OutboxDead)
+		rec.Set(pb.FieldLastError, reason)
+		return tx.Save(rec)
+	})
+	if err != nil {
+		o.log.Warn().Err(err).Str("outbox_id", recID).Msg("failed to cancel superseded outbox row")
+	}
 }
 
 func isPermanentSendError(err error) bool {

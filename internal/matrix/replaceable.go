@@ -74,6 +74,22 @@ func (m *ReplaceableMessage) Replace(ctx context.Context, text string) error {
 	return m.bot.outbox.settleMessage(ctx, m.id, pb.MessageActionReplace, &content)
 }
 
+// Update records progress before the final response. It is silent, coalesced
+// and ignored once a final action has been chosen. A progress update never
+// prevents the final response from winning.
+func (m *ReplaceableMessage) Update(ctx context.Context, text string) error {
+	if m == nil || m.bot == nil {
+		return errors.New("replaceable message is not initialised")
+	}
+	if text == "" {
+		return errors.New("replaceable message text is empty")
+	}
+	content := messageContent(text, m.opts)
+	// Progress updates must not notify, unlike the final text message.
+	content.MsgType = event.MsgNotice
+	return m.bot.outbox.updateMessage(ctx, m.id, content)
+}
+
 // Remove records that there is no final message. If nothing was delivered yet,
 // the queued placeholder is deleted outright and never reaches the room.
 func (m *ReplaceableMessage) Remove(ctx context.Context) error {
@@ -177,6 +193,80 @@ func (o *Outbox) settleMessage(
 	return nil
 }
 
+// updateMessage stores a non-terminal rendering. Before the first send it can
+// replace the queued payload directly. Once delivered, a pending progress edit
+// is coalesced so at most one unsent update exists per message.
+func (o *Outbox) updateMessage(ctx context.Context, messageID string, content event.MessageEventContent) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	queued := false
+	err := o.bot.app.RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindRecordById(pb.CollectionOutbox, messageID)
+		if err != nil {
+			return fmt.Errorf("find replaceable message: %w", err)
+		}
+		if rec.GetString(pb.FieldMessageOperation) != pb.MessageReplaceable {
+			return errors.New("outbox row is not a replaceable message")
+		}
+		state := rec.GetString(pb.FieldMessageState)
+		if rec.GetString(pb.FieldMessageFinalAction) != "" ||
+			(state != pb.MessageOpen && state != pb.MessageSent) {
+			return nil
+		}
+		if state == pb.MessageOpen {
+			// The dispatcher may already have claimed the row. In that case an
+			// event ID is not known yet, so wait for the next status change.
+			if rec.GetString(pb.FieldStatus) != pb.OutboxPending || rec.GetInt(pb.FieldAttempts) != 0 {
+				return nil
+			}
+			if err := recordutil.SetJSON(rec, pb.FieldContent, content); err != nil {
+				return fmt.Errorf("encode progress message: %w", err)
+			}
+			return tx.Save(rec)
+		}
+		if rec.GetString(pb.FieldSentEventID) == "" {
+			return nil
+		}
+		children, err := tx.FindRecordsByFilter(
+			pb.CollectionOutbox,
+			pb.FieldMessageParent+" = {:parent} && "+pb.FieldMessageOperation+" = {:edit}",
+			pb.FieldCreated,
+			20,
+			0,
+			map[string]any{
+				"parent": messageID,
+				"edit":   pb.MessageEdit,
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("find progress message: %w", err)
+		}
+		for i := len(children) - 1; i >= 0; i-- {
+			child := children[i]
+			switch child.GetString(pb.FieldStatus) {
+			case pb.OutboxPending, pb.OutboxFailed:
+				if err := recordutil.SetJSON(child, pb.FieldContent, content); err != nil {
+					return fmt.Errorf("encode progress message: %w", err)
+				}
+				return tx.Save(child)
+			}
+		}
+		if err := o.enqueueChild(tx, rec, pb.MessageEdit, &content, id.EventID(rec.GetString(pb.FieldSentEventID))); err != nil {
+			return err
+		}
+		queued = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if queued {
+		o.wakeUp()
+	}
+	return nil
+}
+
 // messageSent completes a successful dispatch and advances the lifecycle.
 func (o *Outbox) messageSent(recID string, eventID id.EventID) error {
 	queued := false
@@ -202,7 +292,17 @@ func (o *Outbox) messageSent(recID string, eventID id.EventID) error {
 				rec.Set(pb.FieldMessageState, pb.MessageFinalizing)
 				queued = true
 			}
-		case pb.MessageEdit, pb.MessageRedact:
+		case pb.MessageEdit:
+			kind, err := o.classifyEdit(tx, rec)
+			if err != nil {
+				return err
+			}
+			if kind == editFinal {
+				if err := o.settleParent(tx, rec, pb.MessageSettled); err != nil {
+					return err
+				}
+			}
+		case pb.MessageRedact:
 			if err := o.settleParent(tx, rec, pb.MessageSettled); err != nil {
 				return err
 			}
@@ -247,14 +347,23 @@ func (o *Outbox) messageDead(recID string) {
 			}
 			return tx.Save(rec)
 		case pb.MessageEdit:
+			kind, err := o.classifyEdit(tx, rec)
+			if err != nil {
+				return err
+			}
+			if kind != editFinal {
+				// Progress is best-effort. A failed status edit must never
+				// trigger the final-answer fallback or redact the placeholder.
+				return nil
+			}
 			parent, err := tx.FindRecordById(pb.CollectionOutbox, rec.GetString(pb.FieldMessageParent))
 			if err != nil {
 				return err
 			}
-			var final event.MessageEventContent
-			recordutil.DecodeJSON(parent, pb.FieldMessageFinal, &final)
-			if final.Body != "" {
-				if err := o.enqueueFinalFallback(tx, parent, final); err != nil {
+			var answer event.MessageEventContent
+			recordutil.DecodeJSON(parent, pb.FieldMessageFinal, &answer)
+			if answer.Body != "" {
+				if err := o.enqueueFinalFallback(tx, parent, answer); err != nil {
 					return err
 				}
 				queued = true
@@ -391,6 +500,38 @@ func (o *Outbox) enqueueFinalFallback(tx core.App, root *core.Record, content ev
 		return err
 	}
 	return tx.Save(rec)
+}
+
+// editKind classifies an edit against its parent's chosen final action. The
+// parent is authoritative, so a late progress retry can never be mistaken for
+// the answer or overwrite a final replacement/removal.
+type editKind uint8
+
+const (
+	editProgress editKind = iota
+	editFinal
+	editSuperseded
+)
+
+func (o *Outbox) classifyEdit(tx core.App, child *core.Record) (editKind, error) {
+	parent, err := tx.FindRecordById(pb.CollectionOutbox, child.GetString(pb.FieldMessageParent))
+	if err != nil {
+		return editProgress, err
+	}
+	switch parent.GetString(pb.FieldMessageFinalAction) {
+	case "":
+		return editProgress, nil
+	case pb.MessageActionReplace:
+		var want, got event.MessageEventContent
+		recordutil.DecodeJSON(parent, pb.FieldMessageFinal, &want)
+		recordutil.DecodeJSON(child, pb.FieldContent, &got)
+		if want.Body != "" && want.Body == got.Body && want.MsgType == got.MsgType {
+			return editFinal, nil
+		}
+		return editSuperseded, nil
+	default:
+		return editSuperseded, nil
+	}
 }
 
 func (o *Outbox) settleParent(tx core.App, child *core.Record, state string) error {

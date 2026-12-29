@@ -323,3 +323,140 @@ func TestReplaceableEditNeverSendsPlaintextToEncryptedRoom(t *testing.T) {
 		}
 	}
 }
+
+func TestReplaceableProgressIsCoalescedAndFinalWins(t *testing.T) {
+	hs := newReplaceableServer(t)
+	b, _ := newMatrixTestBot(t, hs.server.URL)
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+
+	msg := beginTestMessage(t, b, roomID, "waiting")
+	dispatchAll(t, b)
+	if err := msg.Update(context.Background(), "2 ahead"); err != nil {
+		t.Fatalf("first update: %v", err)
+	}
+	if err := msg.Update(context.Background(), "next"); err != nil {
+		t.Fatalf("second update: %v", err)
+	}
+	dispatchAll(t, b)
+	requests := hs.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want create and one coalesced progress edit", len(requests))
+	}
+	newContent, _ := requests[1].body["m.new_content"].(map[string]any)
+	if newContent["body"] != "next" || newContent["msgtype"] != string(event.MsgNotice) {
+		t.Fatalf("progress content = %#v", newContent)
+	}
+
+	if err := msg.Replace(context.Background(), "the answer"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if err := msg.Update(context.Background(), "late progress"); err != nil {
+		t.Fatalf("late update: %v", err)
+	}
+	dispatchAll(t, b)
+	requests = hs.snapshot()
+	if len(requests) != 3 {
+		t.Fatalf("requests = %d, want progress then final edit", len(requests))
+	}
+	newContent, _ = requests[2].body["m.new_content"].(map[string]any)
+	if newContent["body"] != "the answer" || newContent["msgtype"] != string(event.MsgText) {
+		t.Fatalf("final content = %#v", newContent)
+	}
+	record, err := b.app.FindRecordById(pb.CollectionOutbox, msg.ID())
+	if err != nil {
+		t.Fatalf("find lifecycle: %v", err)
+	}
+	if got := record.GetString(pb.FieldMessageState); got != pb.MessageSettled {
+		t.Fatalf("state = %q, want settled", got)
+	}
+}
+
+func TestReplaceableQueuedProgressCoalescesIntoFirstVisibleMessage(t *testing.T) {
+	hs := newReplaceableServer(t)
+	b, _ := newMatrixTestBot(t, hs.server.URL)
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+
+	msg := beginTestMessage(t, b, roomID, "waiting")
+	if err := msg.Update(context.Background(), "2 ahead"); err != nil {
+		t.Fatalf("first update: %v", err)
+	}
+	if err := msg.Update(context.Background(), "thinking"); err != nil {
+		t.Fatalf("second update: %v", err)
+	}
+	dispatchAll(t, b)
+	requests := hs.snapshot()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want one visible message", len(requests))
+	}
+	if requests[0].body["body"] != "thinking" || requests[0].body["msgtype"] != string(event.MsgNotice) {
+		t.Fatalf("visible content = %#v", requests[0].body)
+	}
+}
+
+func TestReplaceableStaleProgressCannotOverwriteFinalAnswer(t *testing.T) {
+	hs := newReplaceableServer(t)
+	b, _ := newMatrixTestBot(t, hs.server.URL)
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+
+	msg := beginTestMessage(t, b, roomID, "waiting")
+	dispatchAll(t, b)
+	if err := msg.Update(context.Background(), "stale"); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	// Final is chosen before the pending progress edit is dispatched.
+	if err := msg.Replace(context.Background(), "final"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	dispatchAll(t, b)
+	requests := hs.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want create and final only", len(requests))
+	}
+	newContent, _ := requests[1].body["m.new_content"].(map[string]any)
+	if newContent["body"] != "final" {
+		t.Fatalf("visible final content = %#v", newContent)
+	}
+}
+
+func TestReplaceableFailedProgressDoesNotSettleOrRedact(t *testing.T) {
+	hs := newReplaceableServer(t)
+	b, _ := newMatrixTestBot(t, hs.server.URL)
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+
+	msg := beginTestMessage(t, b, roomID, "waiting")
+	dispatchAll(t, b)
+	hs.mu.Lock()
+	hs.failEdit = true
+	hs.mu.Unlock()
+	if err := msg.Update(context.Background(), "2 ahead"); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	dispatchAll(t, b)
+	requests := hs.snapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, failed progress must not trigger fallback or redaction", len(requests))
+	}
+	record, err := b.app.FindRecordById(pb.CollectionOutbox, msg.ID())
+	if err != nil {
+		t.Fatalf("find lifecycle: %v", err)
+	}
+	if got := record.GetString(pb.FieldMessageState); got != pb.MessageSent {
+		t.Fatalf("state = %q, progress must leave lifecycle open", got)
+	}
+	hs.mu.Lock()
+	hs.failEdit = false
+	hs.mu.Unlock()
+	if err := msg.Replace(context.Background(), "answer"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	dispatchAll(t, b)
+	dispatchAll(t, b)
+	record, _ = b.app.FindRecordById(pb.CollectionOutbox, msg.ID())
+	if got := record.GetString(pb.FieldMessageState); got != pb.MessageSettled {
+		t.Fatalf("state after final = %q, want settled", got)
+	}
+}
