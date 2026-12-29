@@ -37,146 +37,10 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 		return
 	}
 	stateKey := *evt.StateKey
-	dirty := false
-	tombstoneTarget := id.RoomID("")
+	var dirty bool
+	var tombstoneTarget id.RoomID
 	snap := b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
-		info.LastEventAt = time.UnixMilli(evt.Timestamp)
-		switch evt.Type {
-		case event.StateCreate:
-			content := evt.Content.AsCreate()
-			switch string(content.Type) {
-			case string(event.RoomTypeSpace):
-				info.Type = pb.RoomTypeSpace
-			case "org.matrix.msc3417.call":
-				info.Type = pb.RoomTypeCall
-			default:
-				if info.Type == "" {
-					info.Type = pb.RoomTypeRoom
-				}
-			}
-			info.Creator = evt.Sender
-			info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
-			if IsHydrationBlocked(*info) {
-				info.BlockedReason = ""
-			}
-			if content.Predecessor != nil {
-				info.TombstoneOf = content.Predecessor.RoomID
-			}
-			dirty = true
-		case event.StateRoomName:
-			info.Name = evt.Content.AsRoomName().Name
-			dirty = true
-		case event.StateTopic:
-			info.Topic = evt.Content.AsTopic().Topic
-			dirty = true
-		case event.StateCanonicalAlias:
-			info.Alias = evt.Content.AsCanonicalAlias().Alias
-			dirty = true
-		case event.StateEncryption:
-			content := evt.Content.AsEncryption()
-			info.Encrypted = true
-			if content.Algorithm != id.AlgorithmMegolmV1 {
-				info.BlockedReason = fmt.Sprintf("%s %q", unsupportedEncryptionPrefix, content.Algorithm)
-			} else if strings.HasPrefix(info.BlockedReason, unsupportedEncryptionPrefix) {
-				info.BlockedReason = ""
-			}
-			dirty = true
-		case event.StateJoinRules:
-			info.JoinRules = joinRulesFromContent(evt.Content.AsJoinRules())
-			dirty = true
-		case event.StatePowerLevels:
-			info.PowerLevels = evt.Content.AsPowerLevels()
-			dirty = true
-		case event.StateTombstone:
-			info.UpgradedTo = evt.Content.AsTombstone().ReplacementRoom
-			tombstoneTarget = info.UpgradedTo
-			dirty = true
-		case event.StateSpaceChild:
-			if info.SpaceChildren == nil {
-				info.SpaceChildren = make(map[id.RoomID]SpaceChild)
-			}
-			childID := id.RoomID(stateKey)
-			content := evt.Content.AsSpaceChild()
-			if childID == "" || (len(content.Via) == 0 && content.Order == "") {
-				delete(info.SpaceChildren, childID)
-			} else {
-				info.SpaceChildren[childID] = SpaceChild{
-					Via:       append([]string(nil), content.Via...),
-					Order:     content.Order,
-					Suggested: content.Suggested,
-				}
-			}
-			dirty = true
-		case event.StateSpaceParent:
-			if info.SpaceParents == nil {
-				info.SpaceParents = make(map[id.RoomID]SpaceParent)
-			}
-			parentID := id.RoomID(stateKey)
-			content := evt.Content.AsSpaceParent()
-			if parentID == "" || (len(content.Via) == 0 && !content.Canonical) {
-				delete(info.SpaceParents, parentID)
-			} else {
-				info.SpaceParents[parentID] = SpaceParent{
-					Via:       append([]string(nil), content.Via...),
-					Canonical: content.Canonical,
-				}
-			}
-			dirty = true
-		case stateCallMember:
-			if info.CallMembers == nil {
-				info.CallMembers = make(map[id.UserID]CallMember)
-			}
-			userID := id.UserID(stateKey)
-			if member, ok := parseCallMember(evt.Content.Raw); ok {
-				info.CallMembers[userID] = member
-			} else {
-				delete(info.CallMembers, userID)
-			}
-			dirty = true
-		case event.StateMember:
-			content := evt.Content.AsMember()
-			userID := id.UserID(stateKey)
-			_, _, countChanged := b.setMemberLocked(info, evt.RoomID, userID, MemberState{
-				Membership:  content.Membership,
-				DisplayName: content.Displayname,
-			})
-			if countChanged {
-				if last := b.lastCountWrite[evt.RoomID]; time.Since(last) > 30*time.Second {
-					b.lastCountWrite[evt.RoomID] = time.Now()
-					dirty = true
-				} else {
-					b.pendingCount[evt.RoomID] = struct{}{}
-				}
-			}
-			if userID == b.UserID() {
-				info.Membership = content.Membership
-				dirty = true
-				switch content.Membership {
-				case event.MembershipJoin:
-					if info.JoinSource == "" {
-						info.JoinSource = "other"
-					}
-					if info.BlockedReason == BlockedReasonBanned || info.BlockedReason == BlockedReasonNotJoinedStartup {
-						info.BlockedReason = ""
-					}
-					if content.IsDirect {
-						info.IsDirect = true
-						info.Type = pb.RoomTypeDM
-					}
-				case event.MembershipInvite:
-					if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
-						info.IsDirect = true
-						info.Type = pb.RoomTypeDM
-					}
-				case event.MembershipBan:
-					info.BlockedReason = BlockedReasonBanned
-				}
-			} else if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
-				info.IsDirect = true
-				info.Type = pb.RoomTypeDM
-				dirty = true
-			}
-		}
+		dirty, tombstoneTarget = b.foldStateEvent(info, evt, stateKey)
 	})
 	if evt.Type == event.StateMember {
 		b.enqueueMember(snap, evt, stateKey)
@@ -186,6 +50,201 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 	}
 	if tombstoneTarget != "" {
 		b.migrateRoomReferences(evt.RoomID, tombstoneTarget)
+	}
+}
+
+// foldStateEvent applies one state event to an already locked room snapshot.
+// It is shared by live events and authoritative metadata snapshots.
+func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) (bool, id.RoomID) {
+	var dirty bool
+	var tombstoneTarget id.RoomID
+	if at := time.UnixMilli(evt.Timestamp); at.After(info.LastEventAt) {
+		info.LastEventAt = at
+	}
+	switch evt.Type {
+	case event.StateCreate:
+		content := evt.Content.AsCreate()
+		switch string(content.Type) {
+		case string(event.RoomTypeSpace):
+			info.Type = pb.RoomTypeSpace
+		case "org.matrix.msc3417.call":
+			info.Type = pb.RoomTypeCall
+		default:
+			if info.Type == "" {
+				info.Type = pb.RoomTypeRoom
+			}
+		}
+		info.Creator = evt.Sender
+		info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
+		if IsHydrationBlocked(*info) {
+			info.BlockedReason = ""
+		}
+		if content.Predecessor != nil {
+			info.TombstoneOf = content.Predecessor.RoomID
+		}
+		dirty = true
+	case event.StateRoomName:
+		info.Name = evt.Content.AsRoomName().Name
+		dirty = true
+	case event.StateTopic:
+		info.Topic = evt.Content.AsTopic().Topic
+		dirty = true
+	case event.StateCanonicalAlias:
+		info.Alias = evt.Content.AsCanonicalAlias().Alias
+		dirty = true
+	case event.StateEncryption:
+		content := evt.Content.AsEncryption()
+		info.Encrypted = true
+		if content.Algorithm != id.AlgorithmMegolmV1 {
+			info.BlockedReason = fmt.Sprintf("%s %q", unsupportedEncryptionPrefix, content.Algorithm)
+		} else if strings.HasPrefix(info.BlockedReason, unsupportedEncryptionPrefix) {
+			info.BlockedReason = ""
+		}
+		dirty = true
+	case event.StateJoinRules:
+		info.JoinRules = joinRulesFromContent(evt.Content.AsJoinRules())
+		dirty = true
+	case event.StatePowerLevels:
+		info.PowerLevels = evt.Content.AsPowerLevels()
+		dirty = true
+	case event.StateTombstone:
+		info.UpgradedTo = evt.Content.AsTombstone().ReplacementRoom
+		tombstoneTarget = info.UpgradedTo
+		dirty = true
+	case event.StateSpaceChild:
+		if info.SpaceChildren == nil {
+			info.SpaceChildren = make(map[id.RoomID]SpaceChild)
+		}
+		childID := id.RoomID(stateKey)
+		content := evt.Content.AsSpaceChild()
+		if childID == "" || (len(content.Via) == 0 && content.Order == "") {
+			delete(info.SpaceChildren, childID)
+		} else {
+			info.SpaceChildren[childID] = SpaceChild{
+				Via:       append([]string(nil), content.Via...),
+				Order:     content.Order,
+				Suggested: content.Suggested,
+			}
+		}
+		dirty = true
+	case event.StateSpaceParent:
+		if info.SpaceParents == nil {
+			info.SpaceParents = make(map[id.RoomID]SpaceParent)
+		}
+		parentID := id.RoomID(stateKey)
+		content := evt.Content.AsSpaceParent()
+		if parentID == "" || (len(content.Via) == 0 && !content.Canonical) {
+			delete(info.SpaceParents, parentID)
+		} else {
+			info.SpaceParents[parentID] = SpaceParent{
+				Via:       append([]string(nil), content.Via...),
+				Canonical: content.Canonical,
+			}
+		}
+		dirty = true
+	case stateCallMember:
+		if info.CallMembers == nil {
+			info.CallMembers = make(map[id.UserID]CallMember)
+		}
+		userID := id.UserID(stateKey)
+		if member, ok := parseCallMember(evt.Content.Raw); ok {
+			info.CallMembers[userID] = member
+		} else {
+			delete(info.CallMembers, userID)
+		}
+		dirty = true
+	case event.StateMember:
+		content := evt.Content.AsMember()
+		userID := id.UserID(stateKey)
+		_, _, countChanged := b.setMemberLocked(info, evt.RoomID, userID, MemberState{
+			Membership:  content.Membership,
+			DisplayName: content.Displayname,
+		})
+		if countChanged {
+			if last := b.lastCountWrite[evt.RoomID]; time.Since(last) > 30*time.Second {
+				b.lastCountWrite[evt.RoomID] = time.Now()
+				dirty = true
+			} else {
+				b.pendingCount[evt.RoomID] = struct{}{}
+			}
+		}
+		if userID == b.UserID() {
+			info.Membership = content.Membership
+			dirty = true
+			switch content.Membership {
+			case event.MembershipJoin:
+				if info.JoinSource == "" {
+					info.JoinSource = "other"
+				}
+				if info.BlockedReason == BlockedReasonBanned || info.BlockedReason == BlockedReasonNotJoinedStartup {
+					info.BlockedReason = ""
+				}
+				if content.IsDirect {
+					info.IsDirect = true
+					info.Type = pb.RoomTypeDM
+				}
+			case event.MembershipInvite:
+				if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
+					info.IsDirect = true
+					info.Type = pb.RoomTypeDM
+				}
+			case event.MembershipBan:
+				info.BlockedReason = BlockedReasonBanned
+			}
+		} else if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
+			info.IsDirect = true
+			info.Type = pb.RoomTypeDM
+			dirty = true
+		}
+	}
+	return dirty, tombstoneTarget
+}
+
+// applyRoomMetadataSnapshot replaces metadata with a complete homeserver state
+// snapshot. Entries omitted from the snapshot are removed, while local
+// bookkeeping such as membership, join source, ownership flags and direct-chat
+// markers is preserved.
+func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event) {
+	var tombstoneTarget id.RoomID
+	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
+		// Start from a zero metadata snapshot while carrying over only local
+		// bookkeeping. Absent state events therefore cannot leave stale fields.
+		next := RoomInfo{
+			RoomID:        roomID,
+			Membership:    info.Membership,
+			IsDirect:      info.IsDirect,
+			MemberCount:   info.MemberCount,
+			JoinSource:    info.JoinSource,
+			OwnerKicked:   info.OwnerKicked,
+			BlockedReason: info.BlockedReason,
+			LastEventAt:   info.LastEventAt,
+		}
+		if next.IsDirect || info.Kind() == pb.RoomTypeDM {
+			next.Type = pb.RoomTypeDM
+		}
+		if strings.HasPrefix(next.BlockedReason, unsupportedEncryptionPrefix) {
+			next.BlockedReason = ""
+		}
+		for _, evt := range events {
+			if evt == nil || evt.StateKey == nil {
+				continue
+			}
+			if evt.Type == event.StateMember && *evt.StateKey != string(b.UserID()) {
+				continue
+			}
+			_, target := b.foldStateEvent(&next, evt, *evt.StateKey)
+			if target != "" {
+				tombstoneTarget = target
+			}
+		}
+		if IsHydrationBlocked(next) {
+			next.BlockedReason = ""
+		}
+		*info = next
+	})
+	b.persistRoom(snap)
+	if tombstoneTarget != "" {
+		b.migrateRoomReferences(roomID, tombstoneTarget)
 	}
 }
 

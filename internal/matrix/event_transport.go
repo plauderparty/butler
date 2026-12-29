@@ -224,38 +224,12 @@ func IsHydrationBlocked(info RoomInfo) bool {
 // transaction mode (no /sync join state) and immediately after a direct join
 // so policy checks never depend on the next sync batch arriving first.
 func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
-	return b.hydrateRoomStateMatching(ctx, roomID, nil)
-}
-
-func (b *Bot) hydrateRoomStateMatching(ctx context.Context, roomID id.RoomID, include func(*event.Event) bool) error {
-	if roomID == "" {
-		return errors.New("empty room id")
-	}
-	cli := b.Client()
-	if cli == nil {
-		return errors.New("matrix client is not connected")
-	}
-	stateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var events []*event.Event
-	urlPath := cli.BuildClientURL("v3", "rooms", roomID, "state")
-	if _, err := cli.MakeRequest(stateCtx, http.MethodGet, urlPath, nil, &events); err != nil {
-		b.markRoomMetadataStale(roomID)
-		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate room state")
+	events, err := b.fetchRoomState(ctx, roomID)
+	if err != nil {
 		return err
 	}
-	stateCtx = withLiveEventContext(stateCtx)
+	stateCtx := withLiveEventContext(ctx)
 	for _, evt := range events {
-		if evt == nil {
-			continue
-		}
-		if evt.RoomID == "" {
-			evt.RoomID = roomID
-		}
-		if include != nil && !include(evt) {
-			continue
-		}
-		prepareTransactionEvent(evt, false)
 		b.processor.Dispatch(stateCtx, evt)
 	}
 	b.mutateRoom(roomID, func(info *RoomInfo) {
@@ -265,6 +239,37 @@ func (b *Bot) hydrateRoomStateMatching(ctx context.Context, roomID id.RoomID, in
 	})
 	b.markRoomMetadataFresh(roomID)
 	return nil
+}
+
+// fetchRoomState downloads the complete current state snapshot of one room.
+// Every event is prepared so callers can fold it without additional parsing.
+func (b *Bot) fetchRoomState(ctx context.Context, roomID id.RoomID) ([]*event.Event, error) {
+	if roomID == "" {
+		return nil, errors.New("empty room id")
+	}
+	cli := b.Client()
+	if cli == nil {
+		return nil, errors.New("matrix client is not connected")
+	}
+	stateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var events []*event.Event
+	urlPath := cli.BuildClientURL("v3", "rooms", roomID, "state")
+	if _, err := cli.MakeRequest(stateCtx, http.MethodGet, urlPath, nil, &events); err != nil {
+		b.markRoomMetadataStale(roomID)
+		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to fetch room state")
+		return nil, err
+	}
+	for _, evt := range events {
+		if evt == nil {
+			continue
+		}
+		if evt.RoomID == "" {
+			evt.RoomID = roomID
+		}
+		prepareTransactionEvent(evt, false)
+	}
+	return events, nil
 }
 
 func (b *Bot) prepareSyncFilter(ctx context.Context, cli *mautrix.Client) (string, error) {
