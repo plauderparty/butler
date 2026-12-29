@@ -50,6 +50,9 @@ func newFixture(t *testing.T, forced bool) *fixture {
 	testsupport.Room(t, fx.Bot, ff.root, "Space", "space", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100, ff.alice: 0})
 	testsupport.Room(t, fx.Bot, ff.channel, "Channel", "room", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100})
 	testsupport.Child(t, fx.Bot, ff.root, ff.channel, true)
+	hs.SetMemberState(ff.root, ff.owner, event.MembershipJoin)
+	hs.SetMemberState(ff.root, ff.alice, event.MembershipJoin)
+	hs.SetMemberState(ff.channel, ff.owner, event.MembershipJoin)
 	if err := f.host.SetEnabled(spaces.KindSpace, ff.root, true, nil, ff.owner); err != nil {
 		t.Fatal(err)
 	}
@@ -114,10 +117,18 @@ func TestTuwunelForcedJoinMode(t *testing.T) {
 func TestExplicitDepartureIsRespected(t *testing.T) {
 	fx := newFixture(t, true)
 	testsupport.Member(t, fx.fx.Bot, fx.channel, fx.alice, "leave")
+	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
 	fx.f.reconcile(context.Background())
-	_, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs, "room_id = {:r} && user_id = {:u}", map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
-	if err == nil {
-		t.Fatal("job was created for a user who explicitly left the target channel")
+	fx.f.processJobs(context.Background())
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs, "room_id = {:r} && user_id = {:u}", map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("job missing: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobSkipped {
+		t.Fatalf("job status = %q, want skipped", job.GetString(pb.FieldStatus))
+	}
+	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 {
+		t.Fatal("explicit departure was not respected")
 	}
 }
 
@@ -154,6 +165,10 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	testsupport.Room(t, fx.Bot, channel, "Sibling channel", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	testsupport.Child(t, fx.Bot, root, sub, true)
 	testsupport.Child(t, fx.Bot, root, channel, true)
+	hs.SetMemberState(root, owner, event.MembershipJoin)
+	hs.SetMemberState(sub, owner, event.MembershipJoin)
+	hs.SetMemberState(sub, alice, event.MembershipJoin)
+	hs.SetMemberState(channel, owner, event.MembershipJoin)
 	if err := f.host.SetEnabled(spaces.KindSpace, root, true, nil, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +225,7 @@ func TestMemberFollowJoinCommandInviteFallbackAndBans(t *testing.T) {
 
 	forced := newFixture(t, true)
 	testsupport.Member(t, forced.fx.Bot, forced.channel, user, "ban")
+	forced.hs.SetMemberState(forced.channel, user, event.MembershipBan)
 	ctx.Target = feature.Target{Kind: spaces.KindSpace, ID: forced.root}
 	resp, err = forced.f.cmdJoin(context.Background(), ctx)
 	if err != nil {
@@ -315,6 +331,115 @@ func TestJoinCommandContinuesForcingAfterRoomSpecificFailure(t *testing.T) {
 	}
 	if fx.hs.Invites(fx.channel)+fx.hs.Invites(other) != 0 {
 		t.Fatal("room-specific failure fell back to invites")
+	}
+}
+
+func TestJoinCommandRefreshesStaleCachedJoin(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.Member(t, fx.fx.Bot, fx.channel, fx.alice, "join")
+	fx.hs.ClearMemberState(fx.channel, fx.alice)
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{"alice"},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "Already joined/invited: 0") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 1 {
+		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
+	}
+	state, known := fx.fx.Bot.Member(fx.channel, fx.alice)
+	if !known || state.Membership != event.MembershipJoin {
+		t.Fatalf("cache not refreshed after authoritative join: %+v, known=%v", state, known)
+	}
+}
+
+func TestJoinCommandRefreshesStaleCachedJoinToLeave(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.Member(t, fx.fx.Bot, fx.channel, fx.alice, "join")
+	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{"alice"},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Skipped (banned/left): 1") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 {
+		t.Fatal("live leave state was not respected")
+	}
+	state, known := fx.fx.Bot.Member(fx.channel, fx.alice)
+	if !known || state.Membership != event.MembershipLeave {
+		t.Fatalf("cache not refreshed to leave: %+v, known=%v", state, known)
+	}
+}
+
+func TestBackgroundJobsRefreshStaleCachedJoin(t *testing.T) {
+	fx := newFixture(t, true)
+	testsupport.Member(t, fx.fx.Bot, fx.channel, fx.alice, "join")
+	fx.hs.ClearMemberState(fx.channel, fx.alice)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("job missing: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString(pb.FieldJobMode) != "forced" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	}
+	if fx.hs.AdminJoins() != 1 {
+		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
+	}
+}
+
+func TestForcedJoinReportsUnconfirmedMembership(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.hs.SetAdminJoinAffectsMembership(false)
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{"alice"},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Force-joined: 0") || !contains(resp.Text, "Failed: 1") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 1 {
+		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
+	}
+}
+
+func TestBackgroundForcedJoinRetriesUnconfirmedMembership(t *testing.T) {
+	fx := newFixture(t, true)
+	fx.hs.SetAdminJoinAffectsMembership(false)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	job, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(fx.channel), "u": string(fx.alice)})
+	if err != nil {
+		t.Fatalf("job missing: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobFailed || job.GetString(pb.FieldJobMode) != "forced" {
+		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString(pb.FieldJobMode), job.GetString(pb.FieldLastError))
+	}
+	if verdict := job.GetString(pb.FieldLastError); !contains(verdict, "forced join did not add") {
+		t.Fatalf("last error = %q", verdict)
 	}
 }
 

@@ -58,6 +58,7 @@ type Bot struct {
 	settings   pb.Settings
 
 	persistMu      sync.Mutex
+	memberMirrorMu sync.Mutex
 	roomsMu        sync.RWMutex
 	rooms          map[id.RoomID]*RoomInfo
 	members        map[id.RoomID]map[id.UserID]MemberState
@@ -366,6 +367,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.runConnectedHooks(ctx)
 	b.loadRoomCache(ctx)
 	b.reconcileJoinedRooms(ctx)
+	b.reconcileMemberCache(ctx)
 
 	b.workers.Do(func() {
 		startWorker := func(run func(context.Context)) {

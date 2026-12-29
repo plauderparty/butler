@@ -174,7 +174,13 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 			break
 		}
 		alreadyInvited := false
-		if state, known := f.host.Bot().Member(roomID, userID); known {
+		state, known, err := f.host.Bot().RefreshMember(joinCtx, roomID, userID)
+		if err != nil {
+			failed++
+			lastErr = err
+			continue
+		}
+		if known {
 			switch state.Membership {
 			case event.MembershipJoin:
 				already++
@@ -192,6 +198,11 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		}
 		if canForce {
 			if err := f.host.ForcedJoin().JoinLocalUser(joinCtx, roomID, userID); err == nil {
+				if verifyErr := f.verifyJoined(joinCtx, roomID, userID); verifyErr != nil {
+					failed++
+					lastErr = verifyErr
+					continue
+				}
 				forcedJoined++
 				continue
 			} else if forcedjoin.IsCapabilityError(err) {
@@ -371,13 +382,6 @@ func (f *Feature) enqueueSpaceCache(spaceID id.RoomID, cache *spaceCache) {
 			if _, exists := existing[roomUser{room: roomID, user: userID}]; exists {
 				continue
 			}
-			// Existing membership outcomes are resolved before creating durable work.
-			if state, ok := f.host.Bot().Member(roomID, userID); ok {
-				switch state.Membership {
-				case event.MembershipJoin, event.MembershipBan, event.MembershipLeave, event.MembershipKnock, event.MembershipInvite:
-					continue
-				}
-			}
 			f.createJob(spaceID, roomID, userID)
 		}
 	}
@@ -472,8 +476,13 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 		f.deferJob(job, time.Hour)
 		return
 	}
+	state, known, err := f.host.Bot().RefreshMember(ctx, roomID, userID)
+	if err != nil {
+		f.retryJob(job, "membership", err)
+		return
+	}
 	alreadyInvited := false
-	if state, known := f.host.Bot().Member(roomID, userID); known {
+	if known {
 		switch state.Membership {
 		case event.MembershipJoin:
 			f.finishJob(job, pb.JobDone, "", "")
@@ -488,6 +497,10 @@ func (f *Feature) processJob(ctx context.Context, job *core.Record, available *b
 	if *available && f.localUser(userID) {
 		err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, userID)
 		if err == nil {
+			if verifyErr := f.verifyJoined(ctx, roomID, userID); verifyErr != nil {
+				f.retryJob(job, "forced", verifyErr)
+				return
+			}
 			f.finishJob(job, pb.JobDone, "", "forced")
 			return
 		}
@@ -557,6 +570,20 @@ func (f *Feature) deferJob(job *core.Record, delay time.Duration) {
 	if err := f.host.Bot().App().Save(job); err != nil {
 		f.log.Warn().Err(err).Msg("failed to defer member follow job")
 	}
+}
+
+func (f *Feature) verifyJoined(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	state, known, err := f.host.Bot().RefreshMember(ctx, roomID, userID)
+	if err != nil {
+		return fmt.Errorf("verify forced join of %s in %s: %w", userID, roomID, err)
+	}
+	if !known {
+		return fmt.Errorf("forced join did not add %s to %s", userID, roomID)
+	}
+	if state.Membership != event.MembershipJoin {
+		return fmt.Errorf("forced join left %s with membership %s in %s", userID, state.Membership, roomID)
+	}
+	return nil
 }
 
 func (f *Feature) localUser(userID id.UserID) bool {

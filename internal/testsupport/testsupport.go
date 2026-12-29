@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,9 +181,11 @@ type FakeHomeserver struct {
 	invites          map[id.RoomID]int
 	aliases          map[id.RoomAlias]id.RoomID
 	state            map[id.RoomID][]FakeStateEvent
+	members          map[id.RoomID]map[id.UserID]event.Membership
 	probeStatus      int
 	adminJoinResults map[id.RoomID]adminJoinResult
 	adminJoinCalls   []AdminJoinCall
+	adminJoinNoState bool
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
@@ -190,6 +193,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
+		members:          map[id.RoomID]map[id.UserID]event.Membership{},
 		adminJoinResults: map[id.RoomID]adminJoinResult{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +240,9 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			if result.status == 0 {
 				result = f.adminJoinResults[""]
 			}
+			if result.status == 0 && body.UserID != "" && !f.adminJoinNoState {
+				f.putMemberLocked(room, body.UserID, event.MembershipJoin)
+			}
 			f.mu.Unlock()
 			if result.status != 0 {
 				w.WriteHeader(result.status)
@@ -257,10 +264,51 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			_, _ = w.Write([]byte(`{}`))
 		case strings.HasSuffix(path, "/invite"):
 			room := roomBeforeLast(path)
+			var body struct {
+				UserID id.UserID `json:"user_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
 			f.invites[room]++
+			if body.UserID != "" {
+				f.putMemberLocked(room, body.UserID, event.MembershipInvite)
+			}
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
+		case strings.Contains(path, "/state/m.room.member/"):
+			room, user := memberStateFromPath(path)
+			f.mu.Lock()
+			membership, ok := f.members[room][user]
+			f.mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"Member state not found"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"membership": string(membership)})
+		case strings.HasSuffix(path, "/members"):
+			room := roomBetween(path, "/rooms/", "/members")
+			f.mu.Lock()
+			members := make(map[id.UserID]event.Membership, len(f.members[room]))
+			for userID, membership := range f.members[room] {
+				members[userID] = membership
+			}
+			f.mu.Unlock()
+			users := make([]id.UserID, 0, len(members))
+			for userID := range members {
+				users = append(users, userID)
+			}
+			sort.Slice(users, func(i, j int) bool { return users[i] < users[j] })
+			chunk := make([]map[string]any, 0, len(users))
+			for _, userID := range users {
+				chunk = append(chunk, map[string]any{
+					"type":      event.StateMember.Type,
+					"state_key": string(userID),
+					"sender":    string(userID),
+					"content":   map[string]any{"membership": string(members[userID])},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"chunk": chunk})
 		case strings.HasSuffix(path, "/state"):
 			room := roomBetween(path, "/rooms/", "/state")
 			f.mu.Lock()
@@ -330,6 +378,15 @@ func (f *FakeHomeserver) SetAdminProbeStatus(status int) {
 	f.mu.Unlock()
 }
 
+// SetAdminJoinAffectsMembership controls whether successful admin joins also
+// update the fake homeserver's member state. Disable it to simulate a server
+// accepting the request without the user appearing joined.
+func (f *FakeHomeserver) SetAdminJoinAffectsMembership(effects bool) {
+	f.mu.Lock()
+	f.adminJoinNoState = !effects
+	f.mu.Unlock()
+}
+
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
 	f.SetAdminJoinResponseFor("", status, "", "forced join unavailable")
 }
@@ -364,6 +421,49 @@ func (f *FakeHomeserver) SetRoomState(room id.RoomID, events ...FakeStateEvent) 
 	f.mu.Lock()
 	f.state[room] = append([]FakeStateEvent(nil), events...)
 	f.mu.Unlock()
+}
+
+// SetMemberState configures the current membership returned by member state
+// and member list queries for one room/user pair.
+func (f *FakeHomeserver) SetMemberState(room id.RoomID, userID id.UserID, membership event.Membership) {
+	f.mu.Lock()
+	f.putMemberLocked(room, userID, membership)
+	f.mu.Unlock()
+}
+
+// ClearMemberState removes a user's member state so queries behave as if the
+// user was never a member of the room.
+func (f *FakeHomeserver) ClearMemberState(room id.RoomID, userID id.UserID) {
+	f.mu.Lock()
+	if members := f.members[room]; members != nil {
+		delete(members, userID)
+	}
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) putMemberLocked(room id.RoomID, userID id.UserID, membership event.Membership) {
+	if f.members[room] == nil {
+		f.members[room] = make(map[id.UserID]event.Membership)
+	}
+	f.members[room][userID] = membership
+}
+
+func memberStateFromPath(path string) (id.RoomID, id.UserID) {
+	const marker = "/state/m.room.member/"
+	idx := strings.Index(path, marker)
+	if idx < 0 {
+		return "", ""
+	}
+	prefix := path[:idx]
+	roomStart := strings.LastIndex(prefix, "/")
+	if roomStart < 0 {
+		return "", ""
+	}
+	user := path[idx+len(marker):]
+	if slash := strings.Index(user, "/"); slash >= 0 {
+		user = user[:slash]
+	}
+	return id.RoomID(prefix[roomStart+1:]), id.UserID(user)
 }
 
 func roomBetween(path, prefix, suffix string) id.RoomID {

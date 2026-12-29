@@ -134,29 +134,11 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 			dirty = true
 		case event.StateMember:
 			content := evt.Content.AsMember()
-			if b.members[evt.RoomID] == nil {
-				b.members[evt.RoomID] = make(map[id.UserID]MemberState)
-			}
 			userID := id.UserID(stateKey)
-			prev, known := b.members[evt.RoomID][userID]
-			b.members[evt.RoomID][userID] = MemberState{
+			_, _, countChanged := b.setMemberLocked(info, evt.RoomID, userID, MemberState{
 				Membership:  content.Membership,
 				DisplayName: content.Displayname,
-			}
-			countChanged := false
-			if known {
-				if prev.Membership != event.MembershipJoin && content.Membership == event.MembershipJoin {
-					info.MemberCount++
-					countChanged = true
-				}
-				if prev.Membership == event.MembershipJoin && content.Membership != event.MembershipJoin && info.MemberCount > 0 {
-					info.MemberCount--
-					countChanged = true
-				}
-			} else if content.Membership == event.MembershipJoin {
-				info.MemberCount++
-				countChanged = true
-			}
+			})
 			if countChanged {
 				if last := b.lastCountWrite[evt.RoomID]; time.Since(last) > 30*time.Second {
 					b.lastCountWrite[evt.RoomID] = time.Now()
@@ -304,11 +286,8 @@ func (b *Bot) flushMembers(ctx context.Context) {
 	batch := make([]MemberUpdate, 0, 200)
 	flush := func() {
 		for _, u := range batch {
-			if err := b.upsertMemberRecord(u); err != nil {
-				b.log.Debug().Err(err).Str("room_id", string(u.RoomID)).Msg("failed to mirror member")
-			}
-			if err := b.upsertUserRecord(u); err != nil {
-				b.log.Debug().Err(err).Str("user_id", string(u.UserID)).Msg("failed to mirror user")
+			if err := b.saveMemberMirror(u); err != nil {
+				b.log.Debug().Err(err).Str("room_id", string(u.RoomID)).Str("user_id", string(u.UserID)).Msg("failed to mirror member")
 			}
 		}
 		batch = batch[:0]
