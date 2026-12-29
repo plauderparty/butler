@@ -350,7 +350,7 @@ func (w *spaceWalker) followChild(parentID id.RoomID, child framework.Child) boo
 		// been added to the server admin room manually to grant forced joins.
 		w.f.upsertRecord(w.spaceID, child.RoomID, false)
 		w.f.retries.Clear(key)
-		w.logSkip(parentID, child, key, "homeserver admin room is never followed")
+		w.logSkip(parentID, child, key, "protected room is never followed")
 		return false
 	}
 	if !child.Known {

@@ -21,7 +21,7 @@ func (f *Feature) requireSpace(spaceID id.RoomID) (framework.RoomInfo, error) {
 		return framework.RoomInfo{}, fmt.Errorf("%s is not a joined Space", f.spaceLabel(spaceID))
 	}
 	if f.host.Rooms().Protected(spaceID) {
-		return framework.RoomInfo{}, fmt.Errorf("%s is the homeserver admin room and cannot be used", framework.RoomLabel(info))
+		return framework.RoomInfo{}, fmt.Errorf("%s is reserved for server administration and cannot be used", framework.RoomLabel(info))
 	}
 	return info, nil
 }
@@ -77,7 +77,7 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 			return fmt.Errorf("%s is not a joined sub-Space of %s", label, rootLabel)
 		}
 		if f.host.Rooms().Protected(node.RoomID) {
-			return fmt.Errorf("%s is the homeserver admin room", label)
+			return fmt.Errorf("%s is reserved for server administration", label)
 		}
 		return nil
 	}
@@ -85,7 +85,7 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 		return fmt.Errorf("%s is not a joined channel of %s", label, rootLabel)
 	}
 	if f.host.Rooms().Protected(node.RoomID) {
-		return fmt.Errorf("%s is the homeserver admin room", label)
+		return fmt.Errorf("%s is reserved for server administration", label)
 	}
 	if framework.RequiresReciprocal(node.Info) && !node.Verified {
 		return fmt.Errorf("%s is a private channel without a reciprocal Space link", label)

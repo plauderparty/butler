@@ -157,7 +157,7 @@ func userCtx(actor id.UserID, roomID id.RoomID, args map[string]string) *framewo
 	}
 }
 
-func createInForTest(f *Feature, ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+func createForTest(f *Feature, ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if c.Arguments == nil {
 		c.Arguments = framework.Arguments{}
 	}
@@ -209,7 +209,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 		t.Fatal("room was created despite invalid request")
 	}
 
-	resp, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	resp, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	}))
 	if err != nil {
@@ -261,7 +261,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 
 	// Only one active room per user globally.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Music",
 	})); err == nil || !strings.Contains(err.Error(), "already own") {
 		t.Fatalf("duplicate create error = %v", err)
@@ -274,7 +274,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 
 	// Public room: restricted join rule limited to the root Space.
-	resp, err = createInForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+	resp, err = createForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
 		"visibility": "public", "subspace": "Music",
 	}))
 	if err != nil {
@@ -303,7 +303,7 @@ func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 		t.Fatalf("bound room destination = %q, want Gaming", rec.DestinationID)
 	}
 	// Requesting a different sub-Space from a bound channel is rejected.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
 		"visibility": "public", "subspace": "Music",
 	})); err == nil || !strings.Contains(err.Error(), "bound to sub-Space") {
 		t.Fatalf("bound mismatch error = %v", err)
@@ -359,7 +359,7 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 	fx.configure(t, "")
 
 	// A non-Space member is rejected before a room is created.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": "outsider",
 	})); err == nil || !strings.Contains(err.Error(), "not a member") {
 		t.Fatalf("outsider invitation error = %v", err)
@@ -368,13 +368,13 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 		t.Fatal("room was created for invalid invitee")
 	}
 	// More than the configured cap is rejected before room creation.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote) + "," + string(fx.carol),
 	})); err == nil || !strings.Contains(err.Error(), "at most 2") {
 		t.Fatalf("too many users error = %v", err)
 	}
 
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create with two invitees: %v", err)
@@ -405,12 +405,12 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 func TestInviteLimitZeroDisablesBotInvitations(t *testing.T) {
 	fx := newFixture(t, 0, false)
 	fx.configure(t, "")
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
 	})); err == nil || !strings.Contains(err.Error(), "at most 0") {
 		t.Fatalf("zero invite cap error = %v", err)
 	}
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("create without invitees with cap 0: %v", err)
@@ -420,7 +420,7 @@ func TestInviteLimitZeroDisablesBotInvitations(t *testing.T) {
 func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 	fx := newFixture(t, 12, true)
 	fx.configure(t, "")
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -442,7 +442,7 @@ func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
 func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "")
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -501,7 +501,7 @@ func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
 func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "")
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -521,7 +521,7 @@ func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
 	}
 
 	// A Space owner may close another user's managed room with an explicit ID.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.bob, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming",
 	})); err != nil {
 		t.Fatalf("bob create: %v", err)
@@ -540,7 +540,7 @@ func TestInvitationRateLimitDefersBurst(t *testing.T) {
 	fx.configure(t, "")
 	fx.f.inviteGlobalLimit = framework.NewRateLimiter(1, 0.0001, 1)
 	fx.f.inviteGlobalLimit.SetNow(fx.clock.Now)
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
 	})); err != nil {
 		t.Fatalf("create: %v", err)
@@ -685,11 +685,11 @@ func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
 	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"subspace": string(dup)})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("ambiguous sub-Space error = %v", err)
 	}
 	// Selecting by room ID remains unambiguous.
-	if _, err := createInForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": string(fx.sub1),
 	})); err != nil {
 		t.Fatalf("create by sub-Space ID: %v", err)

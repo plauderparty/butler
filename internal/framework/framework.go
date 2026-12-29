@@ -88,8 +88,7 @@ type TargetQuery struct {
 }
 
 // TargetCandidate is one feature-owned resource that a command may act on.
-// The framework still verifies that Butler is joined to it, that it is not the
-// homeserver admin room, and that the actor has the required Matrix role.
+// The framework still verifies that Butler is joined to it, that it is not a protected room, and that the actor has the required Matrix role.
 type TargetCandidate struct {
 	Kind spaces.Kind
 	ID   id.RoomID

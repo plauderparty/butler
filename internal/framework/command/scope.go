@@ -47,7 +47,7 @@ func (r *Router) originForEvent(evt *event.Event, isDM bool) (origin, bool) {
 // locationTargets is the complete, actor-independent target scope of a
 // non-direct conversation. A Space is only its own scope. A room is its own
 // scope plus its direct verified, joined parent Spaces. Other Spaces, sibling
-// rooms, descendants and the homeserver admin room are deliberately absent.
+// rooms, descendants and protected rooms are deliberately absent.
 func (r *Router) locationTargets(roomID id.RoomID) []targetChoice {
 	info, ok := r.selectableRoom(roomID)
 	if !ok {
@@ -101,8 +101,8 @@ func containsTarget(items []targetChoice, kind spaces.Kind, roomID id.RoomID) bo
 }
 
 // selectableRoom is the one room-level eligibility check: Butler must be
-// joined, it must not be a DM, and the homeserver admin room is never a
-// manageable target. Membership there can grant server-admin rights.
+// joined, it must not be a DM, and protected rooms are never
+// manageable targets. Membership there can grant server-admin rights.
 func (r *Router) selectableRoom(roomID id.RoomID) (framework.RoomInfo, bool) {
 	info, ok := r.bot.RoomInfo(roomID)
 	if !ok || info.Membership != event.MembershipJoin || info.IsDM() || r.bot.IsProtectedRoom(roomID) {
