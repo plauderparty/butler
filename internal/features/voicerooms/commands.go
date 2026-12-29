@@ -18,17 +18,19 @@ func (f *Feature) commands() []framework.CommandSpec {
 	memberAccess := &framework.AccessRule{Role: framework.Member}
 	return []framework.CommandSpec{
 		{
-			Name: "setup", Summary: "Set up a destination and this channel as the request channel, then enable voice rooms",
+			Name: "setup", Summary: "Set up voice rooms in this Space, optionally naming a destination Space and request channel, then enable",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model:      &framework.ModelHint{Name: "voice_setup", Description: "Set up voice rooms in this Space"},
-			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Destination sub-Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
+			Preflight: f.preflightSetup, ModelParameters: f.modelSetupParameters,
+			Model:      &framework.ModelHint{Name: "voice_setup", Description: "Set up voice rooms in a Space"},
+			Parameters: []framework.Parameter{setupSubspaceParameter(), setupRoomParameter()},
 			Handler:    f.cmdSetup,
 		},
 		{
 			Name: "enable", Summary: "Enable voice rooms in this Space",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model:   &framework.ModelHint{Name: "voice_enable", Description: "Enable voice rooms in this Space"},
-			Handler: f.cmdEnable,
+			Preflight: f.preflightEnable,
+			Model:     &framework.ModelHint{Name: "voice_enable", Description: "Enable voice rooms in this Space"},
+			Handler:   f.cmdEnable,
 		},
 		{
 			Name: "disable", Summary: "Disable new temporary voice rooms (existing rooms still expire)",
@@ -43,17 +45,17 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdStatus,
 		},
 		{
-			Name: "destination-add", Summary: "Add a sub-Space that may contain temporary voice rooms",
+			Name: "destination-add", Summary: "Add a Space that may contain temporary voice rooms",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model:      &framework.ModelHint{Name: "voice_destination_add", Description: "Add a voice room sub-Space"},
-			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Sub-Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
+			Model:      &framework.ModelHint{Name: "voice_destination_add", Description: "Add a voice room destination Space"},
+			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationAdd,
 		},
 		{
-			Name: "destination-remove", Summary: "Remove a destination sub-Space from temporary voice-room configuration",
+			Name: "destination-remove", Summary: "Remove a destination Space from temporary voice-room configuration",
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-			Model:      &framework.ModelHint{Name: "voice_destination_remove", Description: "Remove a voice room sub-Space"},
-			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Configured sub-Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
+			Model:      &framework.ModelHint{Name: "voice_destination_remove", Description: "Remove a voice room destination Space"},
+			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Configured Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationRemove,
 		},
 		{
@@ -62,7 +64,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Model: &framework.ModelHint{Name: "voice_channel_set", Description: "Set a voice room request channel"},
 			Parameters: []framework.Parameter{
 				{Name: "room", Summary: "Request channel name, #alias:server or room ID", Type: framework.ParameterWord, Required: true},
-				{Name: "subspace", Summary: "Optional destination sub-Space for this request channel", Type: framework.ParameterWord},
+				{Name: "subspace", Summary: "Optional destination Space for this request channel", Type: framework.ParameterWord},
 			},
 			Handler: f.cmdRequestChannelSet,
 		},
@@ -83,13 +85,10 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Name: "create", Summary: "Create your temporary voice room (private by default)",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Default: true, Access: memberAccess,
-			Model: &framework.ModelHint{Name: "voice_create", Description: "Create your voice room", Priority: framework.ModelPriorityCommon},
-			Parameters: []framework.Parameter{
-				{Name: "visibility", Summary: "public (all Space members can join) or private (invite only); defaults to private", Type: framework.ParameterEnum, Values: []string{"private", "public"}},
-				{Name: "destination", Summary: "Optional configured destination sub-Space", Type: framework.ParameterWord},
-				{Name: "users", Summary: "Optional users to invite or add automatically; must already be in this Space", Type: framework.ParameterList},
-			},
-			Handler: f.cmdCreate,
+			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
+			Model:      &framework.ModelHint{Name: "voice_create", Description: "Create your voice room", Priority: framework.ModelPriorityCommon},
+			Parameters: []framework.Parameter{visibilityParameter(), createDestinationParameter(), usersParameter()},
+			Handler:    f.cmdCreate,
 		},
 		{
 			Name: "invite", Summary: "Invite or add more Space members to your active temporary voice room",
@@ -99,11 +98,12 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdInvite,
 		},
 		{
-			Name: "move", Summary: "Move your active temporary voice room to another configured sub-Space",
+			Name: "move", Summary: "Move your active temporary voice room to another configured destination Space",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Access: memberAccess,
-			Model:      &framework.ModelHint{Name: "voice_move", Description: "Move your voice room", Priority: framework.ModelPriorityCommon},
-			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Configured destination sub-Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
-			Handler:    f.cmdMove,
+			ModelParameters: f.modelMoveParameters,
+			Model:           &framework.ModelHint{Name: "voice_move", Description: "Move your voice room", Priority: framework.ModelPriorityCommon},
+			Parameters:      []framework.Parameter{moveSubspaceParameter()},
+			Handler:         f.cmdMove,
 		},
 		{
 			Name: "close", Summary: "Delete your temporary voice room now (Space owners may name a managed room)",
@@ -182,7 +182,7 @@ func (f *Feature) requestContext(ctx context.Context, c *framework.CommandContex
 	return requestContext{SpaceID: entry.SpaceID, Config: entry.Config, Channel: channel}, nil
 }
 
-func (f *Feature) cmdCreate(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+func createArgs(c *framework.CommandContext) (subspaceArg, usersRaw string) {
 	destination := strings.TrimSpace(c.Arguments.String("destination"))
 	users := strings.TrimSpace(c.Arguments.String("users"))
 	// A single user mentioned without an explicit destination is parsed into
@@ -191,16 +191,29 @@ func (f *Feature) cmdCreate(ctx context.Context, c *framework.CommandContext) (f
 	if destination != "" && users == "" && strings.HasPrefix(destination, "@") {
 		users, destination = destination, ""
 	}
+	return destination, users
+}
+
+func (f *Feature) cmdCreate(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	destination, users := createArgs(c)
 	return f.handleCreate(ctx, c, destination, users)
 }
 
-func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw string) (framework.Response, error) {
-	if !f.allowReply(c.Actor) {
-		return framework.Response{}, nil
-	}
+type createPlan struct {
+	request         requestContext
+	destination     id.RoomID
+	destinationName string
+	visibility      string
+	public          bool
+	users           []id.UserID
+}
+
+// planCreate performs the read-only checks shared by preflight and the create
+// handler. It never reserves per-user creation state or consumes rate limits.
+func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw string) (createPlan, error) {
 	reqCtx, err := f.requestContext(ctx, c)
 	if err != nil {
-		return framework.Response{}, err
+		return createPlan{}, err
 	}
 	if subspaceArg != "" && usersRaw == "" &&
 		!strings.HasPrefix(subspaceArg, "#") && !strings.HasPrefix(subspaceArg, "!") &&
@@ -214,38 +227,88 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	if reqCtx.Channel.SubspaceID != "" {
 		fixed, _, err := f.resolveConfiguredDestination(ctx, reqCtx.SpaceID, reqCtx.Config, reqCtx.Channel.SubspaceID)
 		if err != nil {
-			return framework.Response{}, err
+			return createPlan{}, err
 		}
 		if strings.TrimSpace(subspaceArg) != "" {
 			chosen, _, err := f.resolveConfiguredDestination(ctx, reqCtx.SpaceID, reqCtx.Config, subspaceArg)
 			if err != nil {
-				return framework.Response{}, err
+				return createPlan{}, err
 			}
 			if chosen != fixed {
-				return framework.Response{}, fmt.Errorf("this request channel is bound to sub-Space %s; use the global request channel to choose another sub-Space", f.spaceLabel(fixed))
+				return createPlan{}, fmt.Errorf("this request channel is bound to Space %s; use the global request channel to choose another destination Space", f.spaceLabel(fixed))
 			}
 		}
 		subspaceArg = string(fixed)
 	}
 	destID, destName, err := f.resolveConfiguredDestination(ctx, reqCtx.SpaceID, reqCtx.Config, subspaceArg)
 	if err != nil {
-		return framework.Response{}, err
+		return createPlan{}, err
 	}
 	visibility := strings.ToLower(strings.TrimSpace(c.Arguments.String("visibility")))
 	if visibility == "" {
 		visibility = "private"
 	}
 	if visibility != "public" && visibility != "private" {
-		return framework.Response{}, errors.New("visibility must be public or private")
+		return createPlan{}, errors.New("visibility must be public or private")
 	}
-	public := visibility == "public"
 	users, err := f.parseUsers(usersRaw, c.Actor)
+	if err != nil {
+		return createPlan{}, err
+	}
+	if len(users) > f.maxInvites {
+		return createPlan{}, fmt.Errorf("at most %d explicit invitations are allowed per temporary voice room", f.maxInvites)
+	}
+	f.mu.Lock()
+	creating := f.creating[c.Actor]
+	f.mu.Unlock()
+	if creating {
+		return createPlan{}, errors.New("a temporary voice room is already being created")
+	}
+	if existing, ok, err := f.getRecord(ctx, c.Actor); err != nil {
+		return createPlan{}, err
+	} else if ok {
+		return createPlan{}, f.alreadyOwnsError(existing)
+	}
+	records, err := f.listRecords(ctx)
+	if err != nil {
+		return createPlan{}, err
+	}
+	if len(records) >= maxActiveRoomsTotal {
+		return createPlan{}, errors.New("temporary voice-room capacity is currently exhausted; please try again later")
+	}
+	inSpace := 0
+	for _, rec := range records {
+		if rec.SpaceID == string(reqCtx.SpaceID) {
+			inSpace++
+		}
+	}
+	if inSpace >= maxActiveRoomsPerSpace {
+		return createPlan{}, errors.New("this Space has reached the temporary voice-room capacity; please try again later")
+	}
+	if err := f.validateSpaceMemberUsers(ctx, reqCtx.SpaceID, users); err != nil {
+		return createPlan{}, err
+	}
+	return createPlan{
+		request: reqCtx, destination: destID, destinationName: destName,
+		visibility: visibility, public: visibility == "public", users: users,
+	}, nil
+}
+
+func (f *Feature) preflightCreate(ctx context.Context, c *framework.CommandContext) error {
+	subspaceArg, usersRaw := createArgs(c)
+	_, err := f.planCreate(ctx, c, subspaceArg, usersRaw)
+	return err
+}
+
+func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw string) (framework.Response, error) {
+	if !f.allowReply(c.Actor) {
+		return framework.Response{}, nil
+	}
+	plan, err := f.planCreate(ctx, c, subspaceArg, usersRaw)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	if len(users) > f.maxInvites {
-		return framework.Response{}, fmt.Errorf("at most %d explicit invitations are allowed per temporary voice room", f.maxInvites)
-	}
+	reqCtx := plan.request
 	f.mu.Lock()
 	if f.creating[c.Actor] {
 		f.mu.Unlock()
@@ -258,44 +321,20 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		delete(f.creating, c.Actor)
 		f.mu.Unlock()
 	}()
-	if existing, ok, err := f.getRecord(ctx, c.Actor); err != nil {
-		return framework.Response{}, err
-	} else if ok {
-		return framework.Response{}, f.alreadyOwnsError(existing)
-	}
 	if !f.createUserLimit.Allow(string(c.Actor)) {
 		return framework.Response{}, errors.New("you are creating temporary voice rooms too quickly; please wait")
 	}
 	if !f.createSpaceLimit.Allow(string(reqCtx.SpaceID)) || !f.createGlobalLimit.Allow("global") {
 		return framework.Response{}, errors.New("temporary voice-room creation is busy; please try again shortly")
 	}
-	records, err := f.listRecords(ctx)
-	if err != nil {
-		return framework.Response{}, err
-	}
-	if len(records) >= maxActiveRoomsTotal {
-		return framework.Response{}, errors.New("temporary voice-room capacity is currently exhausted; please try again later")
-	}
-	inSpace := 0
-	for _, rec := range records {
-		if rec.SpaceID == string(reqCtx.SpaceID) {
-			inSpace++
-		}
-	}
-	if inSpace >= maxActiveRoomsPerSpace {
-		return framework.Response{}, errors.New("this Space has reached the temporary voice-room capacity; please try again later")
-	}
-	if err := f.validateSpaceMemberUsers(ctx, reqCtx.SpaceID, users); err != nil {
-		return framework.Response{}, err
-	}
 	roomName := f.buildRoomName(reqCtx.Config.Prefix, c.Actor, c.SourceRoom, reqCtx.SpaceID)
 	marker := roomMarker{
 		Version: markerVersion, Owner: string(c.Actor), SpaceID: string(reqCtx.SpaceID),
-		DestinationID: string(destID), Visibility: visibility,
+		DestinationID: string(plan.destination), Visibility: plan.visibility,
 	}
 	joinRule := framework.JoinRuleInvite
 	var allowed []id.RoomID
-	if public {
+	if plan.public {
 		joinRule = framework.JoinRuleRestricted
 		allowed = []id.RoomID{reqCtx.SpaceID}
 	}
@@ -311,35 +350,35 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("create temporary voice room: %w", err)
 	}
-	if err := f.host.Actions().AddSpaceChild(ctx, destID, roomID); err != nil {
+	if err := f.host.Actions().AddSpaceChild(ctx, plan.destination, roomID); err != nil {
 		f.abortCreatedRoom(ctx, roomID, "failed to add voice room to Space")
 		return framework.Response{}, fmt.Errorf("link temporary voice room into Space: %w", err)
 	}
 	now := f.now().UTC()
-	managed := make([]string, 0, len(users))
-	for _, userID := range users {
+	managed := make([]string, 0, len(plan.users))
+	for _, userID := range plan.users {
 		managed = append(managed, string(userID))
 	}
 	rec := RoomRecord{
 		RoomID:         string(roomID),
 		Owner:          string(c.Actor),
 		SpaceID:        string(reqCtx.SpaceID),
-		DestinationID:  string(destID),
-		Public:         public,
+		DestinationID:  string(plan.destination),
+		Public:         plan.public,
 		EmptySince:     &now,
 		ManagedInvites: managed,
 	}
 	if err := f.putRecord(ctx, rec); err != nil {
 		f.abortCreatedRoom(ctx, roomID, "failed to persist voice room record")
-		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
+		_ = f.host.Actions().RemoveSpaceLink(ctx, plan.destination, roomID)
 		return framework.Response{}, fmt.Errorf("save temporary voice room: %w", err)
 	}
 	f.mu.Lock()
 	f.refreshed[roomID] = true
 	f.mu.Unlock()
-	queued, queueErr := f.enqueueInvites(ctx, rec, users)
+	queued, queueErr := f.enqueueInvites(ctx, rec, plan.users)
 	f.Wake()
-	text := fmt.Sprintf("Created the %s temporary voice room %q in %s.", visibility, roomName, destName)
+	text := fmt.Sprintf("Created the %s temporary voice room %q in %s.", plan.visibility, roomName, plan.destinationName)
 	if queued > 0 {
 		text += fmt.Sprintf(" Queued %d invitation(s).", queued)
 	}
@@ -509,6 +548,6 @@ func (f *Feature) cmdMine(ctx context.Context, c *framework.CommandContext) (fra
 	if rec.Closing {
 		state = "closing"
 	}
-	return framework.Response{Text: fmt.Sprintf("Your temporary voice room: %s\nSub-Space: %s\nVisibility: %s\nState: %s\nBot-managed invitations: %d",
+	return framework.Response{Text: fmt.Sprintf("Your temporary voice room: %s\nSpace: %s\nVisibility: %s\nState: %s\nBot-managed invitations: %d",
 		f.recordLabel(rec), f.spaceLabel(id.RoomID(rec.DestinationID)), rec.visibility(), state, len(rec.ManagedInvites))}, nil
 }

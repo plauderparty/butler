@@ -16,7 +16,7 @@ import (
 )
 
 // RequestChannelConfig maps one request room to either all configured
-// destination sub-Spaces (SubspaceID empty) or one specific sub-Space.
+// destination Spaces (SubspaceID empty) or one specific destination Space.
 type RequestChannelConfig struct {
 	RoomID     string `json:"room_id"`
 	SubspaceID string `json:"subspace_id,omitempty"`

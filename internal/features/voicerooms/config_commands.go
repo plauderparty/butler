@@ -14,40 +14,69 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 )
 
+func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandContext) (framework.Node, framework.Node, error) {
+	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+		return framework.Node{}, framework.Node{}, err
+	}
+	destArg := strings.TrimSpace(c.Arguments.String("subspace"))
+	var destNode framework.Node
+	var err error
+	if destArg == "" {
+		destNode, err = f.findTreeNode(ctx, c.Target.ID, c.Target.ID, true)
+	} else {
+		destNode, err = f.resolveSpaceNode(ctx, c.Target.ID, destArg, true)
+	}
+	if err != nil {
+		return framework.Node{}, framework.Node{}, err
+	}
+	if err := f.validateDestinationNode(destNode); err != nil {
+		return framework.Node{}, framework.Node{}, err
+	}
+	roomArg := strings.TrimSpace(c.Arguments.String("room"))
+	var channelNode framework.Node
+	switch {
+	case roomArg != "":
+		channelNode, err = f.resolveSpaceNode(ctx, c.Target.ID, roomArg, false)
+		if err != nil {
+			return framework.Node{}, framework.Node{}, fmt.Errorf("resolve request channel: %w", err)
+		}
+	case c.InDM || c.SourceRoom == "":
+		return framework.Node{}, framework.Node{}, errors.New("name the request channel in direct chats, for example with its name, #alias:server or room ID")
+	default:
+		channelNode, err = f.findTreeNode(ctx, c.Target.ID, c.SourceRoom, false)
+		if err != nil {
+			return framework.Node{}, framework.Node{}, fmt.Errorf("this channel must belong to the Space: %w", err)
+		}
+	}
+	if err := f.validateSpaceNode(channelNode, c.Target.ID, false); err != nil {
+		return framework.Node{}, framework.Node{}, err
+	}
+	records, _ := f.listRecords(ctx)
+	if _, managed := recordByRoom(records, channelNode.RoomID); managed {
+		return framework.Node{}, framework.Node{}, errors.New("a temporary voice room cannot be used as a request channel")
+	}
+	claimedBy, err := f.channelClaimedElsewhere(string(channelNode.RoomID), string(c.Target.ID))
+	if err != nil {
+		return framework.Node{}, framework.Node{}, err
+	}
+	if claimedBy != "" {
+		return framework.Node{}, framework.Node{}, fmt.Errorf("request channel %s is already configured for Space %s", f.roomLabel(channelNode.RoomID), f.spaceLabel(id.RoomID(claimedBy)))
+	}
+	return destNode, channelNode, nil
+}
+
+func (f *Feature) preflightSetup(ctx context.Context, c *framework.CommandContext) error {
+	_, _, err := f.resolveSetupTargets(ctx, c)
+	return err
+}
+
 func (f *Feature) cmdSetup(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
-		return framework.Response{}, err
-	}
-	if c.InDM || c.SourceRoom == "" {
-		return framework.Response{}, errors.New("run setup in the channel that should accept voice-room requests")
-	}
-	destNode, err := f.resolveSpaceNode(ctx, c.Target.ID, c.Arguments.String("subspace"), true)
+	destNode, channelNode, err := f.resolveSetupTargets(ctx, c)
 	if err != nil {
 		return framework.Response{}, err
-	}
-	if err := f.validateDestinationNode(destNode); err != nil {
-		return framework.Response{}, err
-	}
-	channelNode, err := f.findTreeNode(ctx, c.Target.ID, c.SourceRoom, false)
-	if err != nil {
-		return framework.Response{}, fmt.Errorf("this channel must belong to the Space: %w", err)
-	}
-	if err := f.validateSpaceNode(channelNode, c.Target.ID, false); err != nil {
-		return framework.Response{}, err
-	}
-	records, _ := f.listRecords(ctx)
-	if _, managed := recordByRoom(records, channelNode.RoomID); managed {
-		return framework.Response{}, errors.New("a temporary voice room cannot be used as a request channel")
-	}
-	claimedBy, err := f.channelClaimedElsewhere(string(channelNode.RoomID), string(c.Target.ID))
-	if err != nil {
-		return framework.Response{}, err
-	}
-	if claimedBy != "" {
-		return framework.Response{}, fmt.Errorf("request channel %s is already configured for Space %s", f.roomLabel(channelNode.RoomID), f.spaceLabel(id.RoomID(claimedBy)))
 	}
 	f.configMu.Lock()
 	defer f.configMu.Unlock()
@@ -70,24 +99,39 @@ func (f *Feature) cmdSetup(ctx context.Context, c *framework.CommandContext) (fr
 		f.host.TargetLabel(c.Target), framework.RoomLabel(channelNode.Info), framework.RoomLabel(destNode.Info), cfg.Prefix)}, nil
 }
 
+func (f *Feature) preflightEnable(ctx context.Context, c *framework.CommandContext) error {
+	_, err := f.resolveEnableConfig(ctx, c)
+	return err
+}
+
+// resolveEnableConfig is the single validation path for enabling voice rooms,
+// shared by preflight and the handler.
+func (f *Feature) resolveEnableConfig(ctx context.Context, c *framework.CommandContext) (SpaceConfig, error) {
+	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+		return SpaceConfig{}, err
+	}
+	setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
+	if err != nil {
+		return SpaceConfig{}, err
+	}
+	cfg := setting.Config
+	if !exists || len(cfg.Destinations) == 0 {
+		return SpaceConfig{}, errors.New("configure a destination Space first, for example with voice-rooms setup")
+	}
+	if err := f.validateConfig(ctx, c.Target.ID, &cfg); err != nil {
+		return SpaceConfig{}, err
+	}
+	return cfg, nil
+}
+
 func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
-		return framework.Response{}, err
-	}
 	f.configMu.Lock()
 	defer f.configMu.Unlock()
-	setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
+	cfg, err := f.resolveEnableConfig(ctx, c)
 	if err != nil {
-		return framework.Response{}, err
-	}
-	cfg := setting.Config
-	if !exists || len(cfg.Destinations) == 0 {
-		return framework.Response{}, errors.New("configure at least one destination sub-Space before enabling")
-	}
-	if err := f.validateConfig(ctx, c.Target.ID, &cfg); err != nil {
 		return framework.Response{}, err
 	}
 	if err := f.saveSpaceConfig(ctx, c.Target.ID, c.Actor, cfg, true); err != nil {
@@ -131,7 +175,7 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 	for _, ch := range cfg.RequestChannels {
 		scope := "global"
 		if ch.SubspaceID != "" {
-			scope = "sub-Space " + f.spaceLabel(id.RoomID(ch.SubspaceID))
+			scope = "Space " + f.spaceLabel(id.RoomID(ch.SubspaceID))
 		}
 		channels = append(channels, fmt.Sprintf("%s -> %s", f.roomLabel(id.RoomID(ch.RoomID)), scope))
 	}
@@ -149,7 +193,11 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 	next := "Voice rooms are ready."
 	switch {
 	case len(cfg.Destinations) == 0:
-		next = "Next: run setup in a request channel or add a destination sub-Space."
+		if c.InDM {
+			next = "Next: run setup and name the request channel."
+		} else {
+			next = "Next: run setup in a request channel or add a destination Space."
+		}
 	case !enabled:
 		next = "Next: enable voice rooms for this Space."
 	case len(cfg.RequestChannels) == 0:
@@ -186,7 +234,7 @@ func (f *Feature) cmdDestinationAdd(ctx context.Context, c *framework.CommandCon
 	if err := f.saveSpaceConfig(ctx, c.Target.ID, c.Actor, cfg, setting.Enabled); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Added destination sub-Space %s to %s.", framework.RoomLabel(node.Info), f.host.TargetLabel(c.Target))}, nil
+	return framework.Response{Text: fmt.Sprintf("Added destination Space %s to %s.", framework.RoomLabel(node.Info), f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) cmdDestinationRemove(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -203,7 +251,7 @@ func (f *Feature) cmdDestinationRemove(ctx context.Context, c *framework.Command
 		return framework.Response{}, err
 	}
 	if !exists {
-		return framework.Response{}, errors.New("no destination sub-Spaces are configured")
+		return framework.Response{}, errors.New("no destination Spaces are configured")
 	}
 	cfg := setting.Config
 	dest, err := f.matchConfiguredDestination(ctx, cfg, c.Arguments.String("subspace"))
@@ -214,7 +262,7 @@ func (f *Feature) cmdDestinationRemove(ctx context.Context, c *framework.Command
 	if err := f.saveSpaceConfig(ctx, c.Target.ID, c.Actor, cfg, setting.Enabled); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Removed destination sub-Space %s from %s. Active rooms keep their existing placement until closed or moved.", f.spaceLabel(dest), f.host.TargetLabel(c.Target))}, nil
+	return framework.Response{Text: fmt.Sprintf("Removed destination Space %s from %s. Active rooms keep their existing placement until closed or moved.", f.spaceLabel(dest), f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) cmdRequestChannelSet(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -241,14 +289,14 @@ func (f *Feature) cmdRequestChannelSet(ctx context.Context, c *framework.Command
 	cfg := setting.Config
 	subspaceArg := strings.TrimSpace(c.Arguments.String("subspace"))
 	subspaceID := ""
-	scopeText := "any configured destination sub-Space"
+	scopeText := "any configured destination Space"
 	if subspaceArg != "" {
 		resolved, resolvedName, err := f.resolveConfiguredDestination(ctx, c.Target.ID, cfg, subspaceArg)
 		if err != nil {
 			return framework.Response{}, err
 		}
 		subspaceID = string(resolved)
-		scopeText = "sub-Space " + resolvedName
+		scopeText = "Space " + resolvedName
 	}
 	claimedBy, err := f.channelClaimedElsewhere(string(channelNode.RoomID), string(c.Target.ID))
 	if err != nil {
@@ -320,7 +368,7 @@ func (f *Feature) cmdPrefixSet(ctx context.Context, c *framework.CommandContext)
 func (f *Feature) validateConfig(parent context.Context, spaceID id.RoomID, cfg *SpaceConfig) error {
 	cfg.normalize()
 	if len(cfg.Destinations) == 0 {
-		return errors.New("no destination sub-Space is configured")
+		return errors.New("no destination Space is configured")
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
@@ -339,12 +387,12 @@ func (f *Feature) validateConfig(parent context.Context, spaceID id.RoomID, cfg 
 			return err
 		}
 		if ch.SubspaceID != "" && !cfg.hasDestination(ch.SubspaceID) {
-			return fmt.Errorf("request channel %s references unconfigured sub-Space %s", f.roomLabel(id.RoomID(ch.RoomID)), f.spaceLabel(id.RoomID(ch.SubspaceID)))
+			return fmt.Errorf("request channel %s references unconfigured Space %s", f.roomLabel(id.RoomID(ch.RoomID)), f.spaceLabel(id.RoomID(ch.SubspaceID)))
 		}
 		if other, exists := seenScope[ch.SubspaceID]; exists {
 			scope := "global"
 			if ch.SubspaceID != "" {
-				scope = "sub-Space " + f.spaceLabel(id.RoomID(ch.SubspaceID))
+				scope = "Space " + f.spaceLabel(id.RoomID(ch.SubspaceID))
 			}
 			return fmt.Errorf("request channel scope %s is used by both %s and %s", scope, f.roomLabel(id.RoomID(other)), f.roomLabel(id.RoomID(ch.RoomID)))
 		}

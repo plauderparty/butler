@@ -203,7 +203,7 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 
 	// A global channel with multiple destinations requires a sub-Space choice.
 	if _, err := fx.create(t, fx.alice, fx.global, map[string]string{"visibility": "private"}); err == nil {
-		t.Fatal("expected missing sub-Space selection to fail")
+		t.Fatal("expected missing destination selection to fail")
 	}
 	if len(fx.hs.CreatedRooms()) != 0 {
 		t.Fatal("room was created despite invalid request")
@@ -294,7 +294,7 @@ func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "voice-")
 
-	// The bound channel creates rooms in Gaming without naming a sub-Space.
+	// The bound channel creates rooms in Gaming without naming a destination.
 	if _, err := fx.create(t, fx.alice, fx.subReq, map[string]string{"visibility": "private"}); err != nil {
 		t.Fatalf("create in bound channel: %v", err)
 	}
@@ -302,10 +302,10 @@ func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 	if rec, _, _ := fx.f.getRecord(context.Background(), fx.alice); rec.DestinationID != string(fx.sub1) {
 		t.Fatalf("bound room destination = %q, want Gaming", rec.DestinationID)
 	}
-	// Requesting a different sub-Space from a bound channel is rejected.
+	// Requesting a different destination from a bound channel is rejected.
 	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
 		"visibility": "public", "subspace": "Music",
-	})); err == nil || !strings.Contains(err.Error(), "bound to sub-Space") {
+	})); err == nil || !strings.Contains(err.Error(), "bound to Space") {
 		t.Fatalf("bound mismatch error = %v", err)
 	}
 
@@ -321,10 +321,10 @@ func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 	sub2Info, _ := fx.fx.Bot.RoomInfo(fx.sub2)
 	roomInfo, _ := fx.fx.Bot.RoomInfo(roomID)
 	if _, ok := sub1Info.SpaceChildren[roomID]; ok {
-		t.Fatal("old sub-Space link still present after move")
+		t.Fatal("old Space link still present after move")
 	}
 	if _, ok := sub2Info.SpaceChildren[roomID]; !ok {
-		t.Fatal("new sub-Space child link missing after move")
+		t.Fatal("new Space child link missing after move")
 	}
 	if _, ok := roomInfo.SpaceParents[fx.sub1]; ok {
 		t.Fatal("old m.space.parent still present after move")
@@ -686,13 +686,13 @@ func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
-		t.Fatalf("ambiguous sub-Space error = %v", err)
+		t.Fatalf("ambiguous Space error = %v", err)
 	}
 	// Selecting by room ID remains unambiguous.
 	if _, err := createForTest(fx.f, context.Background(), userCtx(fx.alice, fx.global, map[string]string{
 		"visibility": "private", "subspace": string(fx.sub1),
 	})); err != nil {
-		t.Fatalf("create by sub-Space ID: %v", err)
+		t.Fatalf("create by Space ID: %v", err)
 	}
 }
 
@@ -706,5 +706,191 @@ func TestMarkerRoundTrip(t *testing.T) {
 	}
 	if _, ok := parseMarker("!room:test", map[string]any{"version": 2}); ok {
 		t.Fatal("unsupported marker version accepted")
+	}
+}
+
+func TestSetupAllowsConfiguredSpaceItselfAsDestination(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.hs.SetMemberState(fx.sub1, fx.alice, event.MembershipJoin)
+	fx.hs.SetMemberState(fx.sub1, fx.bob, event.MembershipJoin)
+	ctx := context.Background()
+	setupCtx := &framework.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: framework.Owner,
+		SourceRoom: fx.subReq,
+		Target:     framework.Target{Kind: framework.KindSpace, ID: fx.sub1},
+		Arguments:  framework.Arguments{"subspace": "Gaming"},
+	}
+	if _, err := fx.f.cmdSetup(ctx, setupCtx); err != nil {
+		t.Fatalf("setup with request channel inside destination Space: %v", err)
+	}
+	setting, ok, err := fx.f.loadSpaceConfig(ctx, fx.sub1)
+	if err != nil || !ok || !setting.Enabled || len(setting.Config.Destinations) != 1 || setting.Config.Destinations[0] != string(fx.sub1) {
+		t.Fatalf("saved destination config = %+v ok=%v err=%v", setting, ok, err)
+	}
+	channel, ok := setting.Config.channelForRoom(string(fx.subReq))
+	if !ok || channel.SubspaceID != "" {
+		t.Fatalf("saved request channel = %+v ok=%v", channel, ok)
+	}
+	// The single configured destination is resolved automatically by the model view.
+	params, err := fx.f.modelCreateParameters(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.subReq})
+	if err != nil {
+		t.Fatalf("model create parameters: %v", err)
+	}
+	for _, p := range params {
+		if p.Name == "destination" {
+			t.Fatalf("single-destination create exposed a model destination choice: %+v", params)
+		}
+	}
+
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.subReq, map[string]string{"visibility": "private"})); err != nil {
+		t.Fatalf("create in configured root destination: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	subInfo, _ := fx.fx.Bot.RoomInfo(fx.sub1)
+	if _, ok := subInfo.SpaceChildren[roomID]; !ok {
+		t.Fatal("room was not linked directly under the configured Space")
+	}
+	rec, ok, err := fx.f.getRecord(ctx, fx.alice)
+	if err != nil || !ok || rec.DestinationID != string(fx.sub1) || rec.SpaceID != string(fx.sub1) {
+		t.Fatalf("room record = %+v ok=%v err=%v", rec, ok, err)
+	}
+
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.bob, fx.subReq, map[string]string{"visibility": "public"})); err != nil {
+		t.Fatalf("public create in configured root destination: %v", err)
+	}
+	publicID := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	publicInfo, _ := fx.fx.Bot.RoomInfo(publicID)
+	if publicInfo.JoinRules.Rule != event.JoinRuleRestricted || len(publicInfo.JoinRules.Allows) != 1 || publicInfo.JoinRules.Allows[0] != fx.sub1 {
+		t.Fatalf("public join rules = %+v, want restricted to configured Space", publicInfo.JoinRules)
+	}
+}
+
+func TestModelParametersExposeOnlyConfiguredDestinationPhrases(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	fx.fx.Bot.UpdateRoomMeta(fx.sub2, func(info *matrix.RoomInfo) { info.Name = "Voice Channel" })
+	ctx := context.Background()
+
+	params, err := fx.f.modelCreateParameters(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("model create parameters: %v", err)
+	}
+	var destination *framework.Parameter
+	for i := range params {
+		if params[i].Name == "destination" {
+			destination = &params[i]
+		}
+	}
+	if destination == nil || !destination.Required || !destination.Phrases || destination.Type != framework.ParameterEnum {
+		t.Fatalf("multi-destination model parameter = %+v (all=%+v)", destination, params)
+	}
+	if strings.Join(destination.Values, "|") != "Gaming|Voice Channel" {
+		t.Fatalf("destination choices = %v", destination.Values)
+	}
+	spec := framework.CommandSpec{Parameters: params}
+	if _, err := spec.ValidateArguments(map[string]string{"destination": "Voice Channel"}); err != nil {
+		t.Fatalf("phrase destination rejected: %v", err)
+	}
+	if _, err := spec.ValidateArguments(map[string]string{"destination": "Invented Room"}); err == nil {
+		t.Fatal("unconfigured destination passed model argument validation")
+	}
+
+	bound, err := fx.f.modelCreateParameters(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.subReq})
+	if err != nil {
+		t.Fatalf("bound model create parameters: %v", err)
+	}
+	for _, p := range bound {
+		if p.Name == "destination" {
+			t.Fatalf("bound request channel exposed destination choice: %+v", bound)
+		}
+	}
+
+	move, err := fx.f.modelMoveParameters(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("model move parameters: %v", err)
+	}
+	if len(move) != 1 || move[0].Name != "subspace" || strings.Join(move[0].Values, "|") != "Gaming|Voice Channel" {
+		t.Fatalf("move choices = %+v", move)
+	}
+}
+
+func TestCreatePreflightRejectsInvalidDestinationAndInviteeBeforeCreation(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	ctx := context.Background()
+	unknown := userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "destination": "Ghost", "users": "bob"})
+	if err := fx.f.preflightCreate(ctx, unknown); err == nil || !strings.Contains(err.Error(), "unknown destination") {
+		t.Fatalf("unknown destination preflight error = %v", err)
+	}
+	outsider := userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "destination": "Gaming", "users": "outsider"})
+	if err := fx.f.preflightCreate(ctx, outsider); err == nil || !strings.Contains(err.Error(), "not a member") {
+		t.Fatalf("outsider preflight error = %v", err)
+	}
+	if len(fx.hs.CreatedRooms()) != 0 {
+		t.Fatal("preflight created rooms")
+	}
+}
+
+func TestVoiceCreateSkipsAssistantConfirmationOnly(t *testing.T) {
+	f := New(12)
+	for _, spec := range f.commands() {
+		switch spec.Name {
+		case "create":
+			if !spec.SkipConfirmation || spec.Preflight == nil || spec.ModelParameters == nil {
+				t.Fatalf("create spec lacks direct/preflight/model resolver metadata: %+v", spec)
+			}
+		default:
+			if spec.SkipConfirmation {
+				t.Fatalf("command %s unexpectedly skips confirmation", spec.Name)
+			}
+		}
+	}
+}
+
+func TestSetupAndEnableWorkFromDirectMessage(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.hs.SetMemberState(fx.sub1, fx.alice, event.MembershipJoin)
+	ctx := context.Background()
+	dmCtx := func(args map[string]string) *framework.CommandContext {
+		return &framework.CommandContext{
+			Feature: Key, Actor: fx.owner, Role: framework.Owner, InDM: true,
+			SourceRoom: id.RoomID("!dm:test"),
+			Target:     framework.Target{Kind: framework.KindSpace, ID: fx.sub1},
+			Arguments:  framework.Arguments(args),
+		}
+	}
+	// Enabling an unconfigured Space fails in preflight, before confirmation.
+	enableCtx := dmCtx(nil)
+	if err := fx.f.preflightEnable(ctx, enableCtx); err == nil || !strings.Contains(err.Error(), "configure a destination Space") {
+		t.Fatalf("enable preflight without destination = %v", err)
+	}
+	// A direct-chat setup without a request channel asks for it.
+	if err := fx.f.preflightSetup(ctx, dmCtx(nil)); err == nil || !strings.Contains(err.Error(), "name the request channel") {
+		t.Fatalf("DM setup without room = %v", err)
+	}
+	// Omitting the destination uses the selected Space itself; the request
+	// channel is named explicitly from the DM.
+	setupCtx := dmCtx(map[string]string{"room": "Gaming Requests"})
+	if err := fx.f.preflightSetup(ctx, setupCtx); err != nil {
+		t.Fatalf("DM setup preflight: %v", err)
+	}
+	resp, err := fx.f.cmdSetup(ctx, setupCtx)
+	if err != nil || !strings.Contains(resp.Text, "Temporary voice rooms are ready") {
+		t.Fatalf("DM setup response=%q err=%v", resp.Text, err)
+	}
+	setting, ok, err := fx.f.loadSpaceConfig(ctx, fx.sub1)
+	if err != nil || !ok || !setting.Enabled || len(setting.Config.Destinations) != 1 || setting.Config.Destinations[0] != string(fx.sub1) {
+		t.Fatalf("DM setup config = %+v ok=%v err=%v", setting, ok, err)
+	}
+	channel, ok := setting.Config.channelForRoom(string(fx.subReq))
+	if !ok || channel.SubspaceID != "" {
+		t.Fatalf("DM setup request channel = %+v ok=%v", channel, ok)
+	}
+	params, err := fx.f.modelSetupParameters(ctx, framework.TargetQuery{Actor: fx.owner, SourceRoom: "!dm:test", InDM: true})
+	if err != nil || len(params) != 2 || params[1].Name != "room" || !params[1].Required {
+		t.Fatalf("DM model setup parameters = %+v err=%v", params, err)
+	}
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.subReq, map[string]string{"visibility": "private"})); err != nil {
+		t.Fatalf("create after DM setup: %v", err)
 	}
 }

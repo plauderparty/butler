@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package voicerooms implements Space-scoped temporary MatrixRTC voice rooms.
-// Space owners configure destination sub-Spaces and request channels; members
+// Space owners configure destination Spaces and request channels; members
 // request temporary rooms owned by them, with optional bot-managed invitations.
 // Rooms are cleaned up one minute after their last call participant leaves or
 // when closed explicitly. All Matrix operations go through framework APIs.
@@ -89,7 +89,7 @@ func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
 		Key:         Key,
 		Name:        "Temporary voice rooms",
-		Description: "Let Space members request temporary voice rooms owned by them, with optional bot-managed invitations, sub-Space placement and automatic cleanup after calls end.",
+		Description: "Let Space members request temporary voice rooms owned by them, with optional bot-managed invitations, destination Space placement and automatic cleanup after calls end.",
 		Role:        framework.Owner,
 		Chat:        true,
 	}

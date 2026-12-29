@@ -70,11 +70,8 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 	label := framework.RoomLabel(node.Info)
 	rootLabel := f.spaceLabel(rootID)
 	if wantSpace {
-		if node.RoomID == rootID {
-			return errors.New("the root Space itself cannot be a destination sub-Space")
-		}
 		if node.Kind != framework.KindSpace || !node.Joined {
-			return fmt.Errorf("%s is not a joined sub-Space of %s", label, rootLabel)
+			return fmt.Errorf("%s is not a joined Space in %s", label, rootLabel)
 		}
 		if f.host.Rooms().Protected(node.RoomID) {
 			return fmt.Errorf("%s is reserved for server administration", label)
@@ -96,7 +93,7 @@ func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantS
 func (f *Feature) validateDestinationNode(node framework.Node) error {
 	label := framework.RoomLabel(node.Info)
 	if node.Kind != framework.KindSpace || !node.Joined {
-		return fmt.Errorf("%s is not a joined sub-Space", label)
+		return fmt.Errorf("%s is not a joined Space", label)
 	}
 	info, ok := f.host.Rooms().Info(node.RoomID)
 	if !ok || !framework.CanSendEvent(info, f.host.UserID(), event.StateSpaceChild) {
@@ -116,7 +113,7 @@ func (f *Feature) findTreeNode(ctx context.Context, rootID, roomID id.RoomID, wa
 		return node, nil
 	}
 	if wantSpace {
-		return framework.Node{}, fmt.Errorf("%s is not a sub-Space of %s", f.spaceLabel(roomID), f.spaceLabel(rootID))
+		return framework.Node{}, fmt.Errorf("%s is not a Space in %s", f.spaceLabel(roomID), f.spaceLabel(rootID))
 	}
 	return framework.Node{}, fmt.Errorf("%s is not a channel of %s", f.roomLabel(roomID), f.spaceLabel(rootID))
 }
@@ -132,7 +129,7 @@ func roomMatchesRef(info framework.RoomInfo, raw string) bool {
 func (f *Feature) resolveSpaceNode(ctx context.Context, spaceID id.RoomID, raw string, wantSpace bool) (framework.Node, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return framework.Node{}, errors.New("room or sub-Space is required")
+		return framework.Node{}, errors.New("room or Space is required")
 	}
 	if roomID, ok, err := f.parseRoomRef(ctx, raw); err != nil {
 		return framework.Node{}, err
@@ -141,7 +138,7 @@ func (f *Feature) resolveSpaceNode(ctx context.Context, spaceID id.RoomID, raw s
 	}
 	var matches []framework.Node
 	for _, node := range f.host.Spaces().Tree(ctx, framework.KindSpace, spaceID) {
-		if node.RoomID == spaceID || !nodeMatchesKind(node, wantSpace) || !roomMatchesRef(node.Info, raw) {
+		if (!wantSpace && node.RoomID == spaceID) || !nodeMatchesKind(node, wantSpace) || !roomMatchesRef(node.Info, raw) {
 			continue
 		}
 		if err := f.validateSpaceNode(node, spaceID, wantSpace); err != nil {
@@ -155,7 +152,7 @@ func (f *Feature) resolveSpaceNode(ctx context.Context, spaceID id.RoomID, raw s
 	if len(matches) == 0 {
 		kind := "channel"
 		if wantSpace {
-			kind = "sub-Space"
+			kind = "Space"
 		}
 		return framework.Node{}, fmt.Errorf("no %s named %q found inside Space %s", kind, raw, f.spaceLabel(spaceID))
 	}
@@ -194,7 +191,7 @@ func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []st
 }
 
 func (f *Feature) matchConfiguredDestination(ctx context.Context, cfg SpaceConfig, raw string) (id.RoomID, error) {
-	return f.matchConfiguredRooms(ctx, raw, cfg.Destinations, "destination sub-Space")
+	return f.matchConfiguredRooms(ctx, raw, cfg.Destinations, "destination Space")
 }
 
 func (f *Feature) matchConfiguredChannel(ctx context.Context, cfg SpaceConfig, raw string) (id.RoomID, error) {
@@ -207,11 +204,11 @@ func (f *Feature) matchConfiguredChannel(ctx context.Context, cfg SpaceConfig, r
 
 func (f *Feature) resolveConfiguredDestination(ctx context.Context, spaceID id.RoomID, cfg SpaceConfig, raw string) (id.RoomID, string, error) {
 	if len(cfg.Destinations) == 0 {
-		return "", "", errors.New("no destination sub-Space is configured")
+		return "", "", errors.New("no destination Space is configured")
 	}
 	if strings.TrimSpace(raw) == "" {
 		if len(cfg.Destinations) != 1 {
-			return "", "", fmt.Errorf("choose a sub-Space: %s", f.destinationList(cfg))
+			return "", "", fmt.Errorf("choose a destination Space: %s", f.destinationList(cfg))
 		}
 		raw = cfg.Destinations[0]
 	}
@@ -232,7 +229,7 @@ func (f *Feature) resolveConfiguredDestination(ctx context.Context, spaceID id.R
 func (f *Feature) destinationList(cfg SpaceConfig) string {
 	names := make([]string, 0, len(cfg.Destinations))
 	for _, dest := range cfg.Destinations {
-		label := "Unnamed sub-Space"
+		label := "Unnamed Space"
 		if info, ok := f.host.Rooms().Info(id.RoomID(dest)); ok {
 			label = framework.RoomLabel(info)
 		}
