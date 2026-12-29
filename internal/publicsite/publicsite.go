@@ -47,10 +47,7 @@ type Entry struct {
 	ActivePeople int
 	Slug         string
 	Anchor       string
-	ParentID     id.RoomID
-	Listed       bool
 	Public       bool
-	Manual       bool
 	Children     []*Entry
 	MatrixURL    string
 	IconClass    string
@@ -317,7 +314,10 @@ func (s *Service) Current() *Snapshot {
 	s.mu.RUnlock()
 	if snap == nil || !snap.Available {
 		s.Trigger()
-		return &Snapshot{Available: false, Error: firstNonEmpty(lastError, "public directory is warming up")}
+		if lastError == "" {
+			lastError = "public directory is warming up"
+		}
+		return &Snapshot{Available: false, Error: lastError}
 	}
 	age := time.Since(lastSuccess)
 	if age > time.Duration(settings.DirectoryStaleSeconds)*time.Second {
@@ -352,19 +352,19 @@ type Status struct {
 	LastSuccess time.Time
 }
 
-// Slug is the stable opaque token for a room. It remains accepted for every
-// Space so links keep working regardless of later names or aliases.
-func Slug(roomID id.RoomID) string {
+// OpaqueID is the stable room token used for anchors and accepted alongside
+// readable community slugs without changing when names or aliases change.
+func OpaqueID(roomID id.RoomID) string {
 	sum := sha256.Sum256([]byte(roomID))
 	return hex.EncodeToString(sum[:6])
 }
 
-func Enrich(e *Entry) {
+func enrichEntry(e *Entry) {
 	if e == nil {
 		return
 	}
 	e.MatrixURL = "https://matrix.to/#/" + string(e.RoomID)
-	e.Anchor = Slug(e.RoomID)
+	e.Anchor = OpaqueID(e.RoomID)
 	e.Initial = initial(e.Name)
 	switch e.Kind {
 	case pb.RoomTypeSpace:
@@ -395,16 +395,16 @@ func SortAndIndex(snap *Snapshot) {
 		if space == nil {
 			continue
 		}
-		base := readableSlug(space)
+		base := readableOpaqueID(space)
 		slug := base
 		if _, exists := used[slug]; exists {
-			slug = base + "-" + Slug(space.RoomID)
+			slug = base + "-" + OpaqueID(space.RoomID)
 		}
 		for {
 			if _, exists := used[slug]; !exists {
 				break
 			}
-			slug += "-" + Slug(space.RoomID)
+			slug += "-" + OpaqueID(space.RoomID)
 		}
 		used[slug] = struct{}{}
 		space.Slug = slug
@@ -418,14 +418,14 @@ func SortAndIndex(snap *Snapshot) {
 		seen := make(map[id.RoomID]struct{})
 		var index func(*Entry, *Entry)
 		index = func(e *Entry, root *Entry) {
-			if e == nil || !e.Listed {
+			if e == nil {
 				return
 			}
 			if _, exists := seen[e.RoomID]; exists {
 				return
 			}
 			seen[e.RoomID] = struct{}{}
-			Enrich(e)
+			enrichEntry(e)
 			if e != root {
 				e.Slug = ""
 			}
@@ -433,14 +433,13 @@ func SortAndIndex(snap *Snapshot) {
 			snap.indexTarget(e, Target{Community: root, Entry: e})
 			sortEntries(e.Children)
 			for _, child := range e.Children {
-				if child != nil && child.Listed {
-					child.ParentID = e.RoomID
+				if child != nil {
 					index(child, root)
 				}
 			}
 			e.ChannelCount = 0
 			for _, child := range e.Children {
-				if child == nil || !child.Listed {
+				if child == nil {
 					continue
 				}
 				if child.Kind == pb.RoomTypeSpace {
@@ -484,14 +483,14 @@ func (s *Snapshot) indexTarget(e *Entry, target Target) {
 		if _, exists := s.byAlias[lower]; !exists {
 			s.byAlias[lower] = target
 		}
-		local := normalizedSlug(aliasLocalpart(string(alias)))
+		local := normalizedOpaqueID(aliasLocalpart(string(alias)))
 		if local != "" {
 			if _, exists := s.byAlias[local]; !exists {
 				s.byAlias[local] = target
 			}
 		}
 	}
-	nameSlug := normalizedSlug(e.Name)
+	nameSlug := normalizedOpaqueID(e.Name)
 	if nameSlug != "" {
 		if _, exists := s.byName[nameSlug]; !exists {
 			s.byName[nameSlug] = target
@@ -528,22 +527,22 @@ func Resolve(snap *Snapshot, identifier string) (Target, bool) {
 			return target, true
 		}
 	}
-	if target, ok := snap.byName[normalizedSlug(identifier)]; ok {
+	if target, ok := snap.byName[normalizedOpaqueID(identifier)]; ok {
 		return target, true
 	}
 	return Target{}, false
 }
 
-func readableSlug(e *Entry) string {
+func readableOpaqueID(e *Entry) string {
 	for _, alias := range e.Aliases {
-		if slug := normalizedSlug(aliasLocalpart(string(alias))); slug != "" {
+		if slug := normalizedOpaqueID(aliasLocalpart(string(alias))); slug != "" {
 			return slug
 		}
 	}
-	if slug := normalizedSlug(e.Name); slug != "" {
+	if slug := normalizedOpaqueID(e.Name); slug != "" {
 		return slug
 	}
-	return Slug(e.RoomID)
+	return OpaqueID(e.RoomID)
 }
 
 func aliasLocalpart(alias string) string {
@@ -555,7 +554,7 @@ func aliasLocalpart(alias string) string {
 	return value
 }
 
-func normalizedSlug(value string) string {
+func normalizedOpaqueID(value string) string {
 	var out strings.Builder
 	dash := false
 	for _, r := range norm.NFC.String(strings.TrimSpace(value)) {
@@ -570,15 +569,6 @@ func normalizedSlug(value string) string {
 		dash = out.Len() > 0
 	}
 	return strings.Trim(out.String(), "-")
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 func initial(value string) string {

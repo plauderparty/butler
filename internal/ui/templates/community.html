@@ -52,7 +52,7 @@
               <span class="min-w-0 truncate text-sm font-medium text-foreground">{{ .Name }}</span>
               {{ if .Participants }}<span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary-light px-2 py-0.5 text-[11px] font-medium text-primary"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" (len .Participants) }}</span>{{ end }}
               <span class="hidden shrink-0 text-xs text-muted sm:inline">{{ P "community.memberCount" .MemberCount }}</span>
-              {{ if .Manual }}<span class="hidden shrink-0 text-xs text-muted md:inline">{{ T "community.manual" }}</span>{{ end }}
+              {{ if not .Public }}<span class="hidden shrink-0 text-xs text-muted md:inline">{{ T "community.listed" }}</span>{{ end }}
             </span>
             <a class="channel-open" href="{{ .MatrixURL }}" rel="noopener noreferrer">
               <span>{{ T "community.openInMatrix" }}</span>

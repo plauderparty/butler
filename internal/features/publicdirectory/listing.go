@@ -11,13 +11,6 @@ import (
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
-// listingDecision is the single directory-visibility policy shared by snapshot
-// building and owner commands.
-type listingDecision struct {
-	Listed bool
-	Manual bool
-}
-
 // listingSettings indexes explicit feature settings once so automatic public
 // visibility and owner overrides can be evaluated consistently.
 type listingSettings struct {
@@ -46,9 +39,6 @@ func loadListingSettings(host *feature.Host) (*listingSettings, error) {
 }
 
 func (s *listingSettings) get(kind spaces.Kind, roomID id.RoomID) (feature.Setting, bool) {
-	if s == nil {
-		return feature.Setting{}, false
-	}
 	if kind == spaces.KindSpace {
 		st, ok := s.spaces[roomID]
 		return st, ok
@@ -57,30 +47,30 @@ func (s *listingSettings) get(kind spaces.Kind, roomID id.RoomID) (feature.Setti
 	return st, ok
 }
 
-// decide applies the tri-state rule: public entries list automatically,
+// listed applies the tri-state rule: public entries list automatically,
 // explicit list opts in non-public entries, and explicit unlist hides anything.
 // Room opt-ins are scoped to one top-level community via config.space_id.
-func (s *listingSettings) decide(kind spaces.Kind, roomID, rootID id.RoomID, public bool) (listingDecision, error) {
+func (s *listingSettings) listed(kind spaces.Kind, roomID, rootID id.RoomID, public bool) (bool, error) {
 	st, explicit := s.get(kind, roomID)
 	if !explicit {
-		return listingDecision{Listed: public}, nil
+		return public, nil
 	}
 	if !st.Enabled {
-		return listingDecision{}, nil
+		return false, nil
 	}
 	if kind == spaces.KindSpace {
-		return listingDecision{Listed: true, Manual: !public}, nil
+		return true, nil
 	}
 	var cfg struct {
 		SpaceID string `json:"space_id"`
 	}
 	if err := st.DecodeConfig(&cfg); err != nil {
-		return listingDecision{}, err
+		return false, err
 	}
 	if cfg.SpaceID == "" || cfg.SpaceID == string(rootID) {
-		return listingDecision{Listed: true, Manual: !public}, nil
+		return true, nil
 	}
-	return listingDecision{Listed: public}, nil
+	return public, nil
 }
 
 // joinRuleCache resolves effective join rules from cached room metadata plus

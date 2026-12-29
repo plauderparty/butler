@@ -13,11 +13,11 @@ import (
 )
 
 func TestSortAndIndexSortsNestedChildren(t *testing.T) {
-	space := &Entry{RoomID: "!space:test", Name: "Space", Kind: "space", Listed: true}
-	sub := &Entry{RoomID: "!sub:test", Name: "Sub", Kind: "space", Listed: true, ParentID: space.RoomID}
+	space := &Entry{RoomID: "!space:test", Name: "Space", Kind: "space"}
+	sub := &Entry{RoomID: "!sub:test", Name: "Sub", Kind: "space"}
 	sub.Children = []*Entry{
-		{RoomID: "!b:test", Name: "Beta", Kind: "room", Listed: true, ParentID: sub.RoomID},
-		{RoomID: "!a:test", Name: "Alpha", Kind: "room", Listed: true, ParentID: sub.RoomID},
+		{RoomID: "!b:test", Name: "Beta", Kind: "room"},
+		{RoomID: "!a:test", Name: "Alpha", Kind: "room"},
 	}
 	space.Children = []*Entry{sub}
 	snap := &Snapshot{Communities: []*Entry{space}, Available: true}
@@ -31,10 +31,10 @@ func TestSortAndIndexSortsNestedChildren(t *testing.T) {
 }
 
 func TestLimitSnapshotCapsEntries(t *testing.T) {
-	space := &Entry{RoomID: "!space:test", Name: "Space", Kind: "space", Listed: true}
+	space := &Entry{RoomID: "!space:test", Name: "Space", Kind: "space"}
 	space.Children = []*Entry{
-		{RoomID: "!one:test", Name: "One", Listed: true},
-		{RoomID: "!two:test", Name: "Two", Listed: true},
+		{RoomID: "!one:test", Name: "One"},
+		{RoomID: "!two:test", Name: "Two"},
 	}
 	snap := &Snapshot{Communities: []*Entry{space}}
 	limitSnapshot(snap, 2)
@@ -49,11 +49,11 @@ func TestLimitSnapshotCapsEntries(t *testing.T) {
 
 func TestReadableSlugUsesFirstAdvertisedAliasThenName(t *testing.T) {
 	aliased := &Entry{
-		RoomID: "!aliased:test", Name: "Display Name", Kind: "space", Listed: true,
+		RoomID: "!aliased:test", Name: "Display Name", Kind: "space",
 		Aliases: []id.RoomAlias{"#Kandru:test", "#other:test"},
 	}
-	named := &Entry{RoomID: "!named:test", Name: "Grüne  Community!", Kind: "space", Listed: true}
-	opaque := &Entry{RoomID: "!opaque:test", Kind: "space", Listed: true}
+	named := &Entry{RoomID: "!named:test", Name: "Grüne  Community!", Kind: "space"}
+	opaque := &Entry{RoomID: "!opaque:test", Kind: "space"}
 	snap := &Snapshot{Communities: []*Entry{aliased, named, opaque}, Available: true}
 	SortAndIndex(snap)
 	if aliased.Slug != "kandru" {
@@ -62,20 +62,20 @@ func TestReadableSlugUsesFirstAdvertisedAliasThenName(t *testing.T) {
 	if named.Slug != "grüne-community" {
 		t.Fatalf("name slug = %q", named.Slug)
 	}
-	if opaque.Slug != Slug(opaque.RoomID) {
+	if opaque.Slug != OpaqueID(opaque.RoomID) {
 		t.Fatalf("opaque slug = %q", opaque.Slug)
 	}
 }
 
 func TestDuplicateReadableNamesGetDeterministicSuffix(t *testing.T) {
-	first := &Entry{RoomID: "!a:test", Name: "Garden", Kind: "space", Listed: true}
-	second := &Entry{RoomID: "!b:test", Name: "Garden", Kind: "space", Listed: true}
+	first := &Entry{RoomID: "!a:test", Name: "Garden", Kind: "space"}
+	second := &Entry{RoomID: "!b:test", Name: "Garden", Kind: "space"}
 	snap := &Snapshot{Communities: []*Entry{second, first}, Available: true}
 	SortAndIndex(snap)
 	if first.Slug != "garden" {
 		t.Fatalf("first slug = %q", first.Slug)
 	}
-	if second.Slug != "garden-"+Slug(second.RoomID) {
+	if second.Slug != "garden-"+OpaqueID(second.RoomID) {
 		t.Fatalf("second slug = %q", second.Slug)
 	}
 }
@@ -99,26 +99,26 @@ func (*staticProvider) Build(context.Context) (*Snapshot, error) { return &Snaps
 
 func TestResolveIDsAliasesNamesAndSubspaces(t *testing.T) {
 	root := &Entry{
-		RoomID: "!root:test", Name: "Root", Kind: "space", Listed: true,
+		RoomID: "!root:test", Name: "Root", Kind: "space",
 		Aliases: []id.RoomAlias{"#kandru:test", "#alternate:test"},
 	}
 	sub := &Entry{
-		RoomID: "!sub:test", Name: "Nested Space", Kind: "space", Listed: true, ParentID: root.RoomID,
+		RoomID: "!sub:test", Name: "Nested Space", Kind: "space",
 		Aliases: []id.RoomAlias{"#nested:test"},
 	}
-	channel := &Entry{RoomID: "!channel:test", Name: "General", Kind: "room", Listed: true, ParentID: sub.RoomID}
+	channel := &Entry{RoomID: "!channel:test", Name: "General", Kind: "room"}
 	sub.Children = []*Entry{channel}
 	root.Children = []*Entry{sub}
 	snap := &Snapshot{Communities: []*Entry{root}, Available: true}
 	SortAndIndex(snap)
 
-	for _, identifier := range []string{"kandru", "Kandru", "#kandru:test", string(root.RoomID), Slug(root.RoomID), "Root"} {
+	for _, identifier := range []string{"kandru", "Kandru", "#kandru:test", string(root.RoomID), OpaqueID(root.RoomID), "Root"} {
 		target, ok := Resolve(snap, identifier)
 		if !ok || target.Community != root || target.Entry != root {
 			t.Errorf("Resolve(%q) = %+v, %v", identifier, target, ok)
 		}
 	}
-	for _, identifier := range []string{"nested", "#nested:test", string(sub.RoomID), Slug(sub.RoomID), "Nested Space"} {
+	for _, identifier := range []string{"nested", "#nested:test", string(sub.RoomID), OpaqueID(sub.RoomID), "Nested Space"} {
 		target, ok := Resolve(snap, identifier)
 		if !ok || target.Community != root || target.Entry != sub {
 			t.Errorf("Resolve subspace %q = %+v, %v", identifier, target, ok)

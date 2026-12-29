@@ -97,7 +97,7 @@ var (
 
 			"space.topicFallback":          "A published Matrix Space.",
 			"community.noChannels":         "No channels are currently listed.",
-			"community.manual":             "listed",
+			"community.listed":             "listed",
 			"community.openInMatrix":       "Open in Matrix",
 			"community.participantsLabel":  "People in call",
 			"community.unnamedParticipant": "Unnamed participant",
@@ -166,7 +166,7 @@ var (
 
 			"space.topicFallback":          "Ein veröffentlichter Matrix-Space.",
 			"community.noChannels":         "Derzeit sind keine Kanäle gelistet.",
-			"community.manual":             "gelistet",
+			"community.listed":             "gelistet",
 			"community.openInMatrix":       "In Matrix öffnen",
 			"community.participantsLabel":  "Personen im Gespräch",
 			"community.unnamedParticipant": "Unbenannte Person",

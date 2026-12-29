@@ -163,11 +163,11 @@ func (f *Feature) listedCommunityFor(roomID id.RoomID) (id.RoomID, bool, error) 
 		if !ok || !info.IsSpace() || !f.host.Bot().RoomMetadataFresh(root) {
 			continue
 		}
-		decision, err := settings.decide(spaces.KindSpace, root, root, rules.isPublicRoom(root))
+		listed, err := settings.listed(spaces.KindSpace, root, root, rules.isPublicRoom(root))
 		if err != nil {
 			return "", false, err
 		}
-		if decision.Listed {
+		if listed {
 			return root, true, nil
 		}
 	}
@@ -233,20 +233,18 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 			continue
 		}
 		public := build.rules.isPublic(roomID, spaces.JoinRuleStateFromRoomInfo(info))
-		decision, err := build.settings.decide(spaces.KindSpace, roomID, roomID, public)
+		listed, err := build.settings.listed(spaces.KindSpace, roomID, roomID, public)
 		if err != nil {
 			return nil, err
 		}
-		if !decision.Listed {
+		if !listed {
 			continue
 		}
 		build.rootID = roomID
 		build.users = make(map[*publicsite.Entry][]id.UserID)
 		seen := make(map[id.RoomID]bool)
 		entry := build.entryFromInfo(info)
-		entry.Listed = true
 		entry.Public = public
-		entry.Manual = decision.Manual
 		if err := build.appendChildren(roomID, entry, seen, 0); err != nil {
 			return nil, err
 		}
@@ -321,25 +319,22 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 	if info.IsSpace() {
 		kind = spaces.KindSpace
 	}
-	decision, err := d.settings.decide(kind, info.RoomID, d.rootID, public)
+	listed, err := d.settings.listed(kind, info.RoomID, d.rootID, public)
 	if err != nil {
 		return nil, err
 	}
-	if !decision.Listed {
+	if !listed {
 		return nil, nil
 	}
 	// Publicly joinable rooms are public metadata even without a reciprocal
-	// parent link. Manual listings require verification so an unrelated Space
-	// cannot expose a private room.
-	if !verified && (decision.Manual || !public) {
+	// parent link. Non-public listings require verification so an unrelated
+	// Space cannot expose a private room.
+	if !verified && !public {
 		return nil, nil
 	}
 	seen[info.RoomID] = true
 	entry := d.entryFromInfo(info)
-	entry.Listed = true
 	entry.Public = public
-	entry.Manual = decision.Manual
-	entry.ParentID = parentID
 	parent.Children = append(parent.Children, entry)
 	return entry, nil
 }

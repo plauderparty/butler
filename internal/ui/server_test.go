@@ -93,12 +93,12 @@ func (f *websiteFixture) get(t *testing.T, target string, headers ...string) *ht
 func testSpace(roomID, name, topic string, members, calls, channels int) *publicsite.Entry {
 	space := &publicsite.Entry{
 		RoomID: id.RoomID(roomID), Name: name, Topic: topic, Kind: pb.RoomTypeSpace,
-		Listed: true, Public: true, MemberCount: members, ActivePeople: calls,
+		Public: true, MemberCount: members, ActivePeople: calls,
 	}
 	for i := 0; i < channels; i++ {
 		space.Children = append(space.Children, &publicsite.Entry{
 			RoomID: id.RoomID(roomID + "-" + string(rune('a'+i))), Name: name + " channel",
-			Kind: pb.RoomTypeRoom, Listed: true, Public: true, ParentID: space.RoomID,
+			Kind: pb.RoomTypeRoom, Public: true,
 		})
 	}
 	return space
@@ -293,7 +293,6 @@ func TestHomeListsActiveCommunitiesAndFooterTopThree(t *testing.T) {
 		testSpace("!large:test", "Large", "Largest", 30, 2, 2),
 		testSpace("!medium:test", "Medium", "Middle", 20, 3, 0),
 		testSpace("!rising:test", "Rising", "Calls", 10, 9, 1),
-		{RoomID: "!hidden:test", Name: "Hidden", Kind: pb.RoomTypeSpace, Listed: false},
 	}
 	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: spaces}, true, nil)
 
@@ -377,10 +376,10 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	channel.Participants = []publicsite.Participant{{Name: "Alice"}, {Name: ""}}
 	space.Children = append(space.Children, &publicsite.Entry{
 		RoomID: "!sub:test", Name: "Nested Space", Aliases: []id.RoomAlias{"#nested:test"},
-		Kind: pb.RoomTypeSpace, Listed: true, Public: true, ParentID: space.RoomID,
+		Kind: pb.RoomTypeSpace, Public: true,
 		Children: []*publicsite.Entry{{
 			RoomID: "!nested-channel:test", Name: "Nested Lounge", Kind: pb.RoomTypeRoom,
-			Listed: true, Public: true, ParentID: "!sub:test",
+			Public: true,
 		}},
 	})
 	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
@@ -397,7 +396,7 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	)
 	assertNotContains(t, body, "Zurück zu Community", "Öffentlicher Kanal", string(space.RoomID)+`"`)
 
-	legacy := f.get(t, "/de/c/"+publicsite.Slug(space.RoomID)+"?from=old")
+	legacy := f.get(t, "/de/c/"+publicsite.OpaqueID(space.RoomID)+"?from=old")
 	if legacy.Code != http.StatusFound {
 		t.Fatalf("opaque ID status = %d", legacy.Code)
 	}
@@ -408,7 +407,7 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	if alias.Code != http.StatusFound || alias.Header().Get("Location") != "/en/c/community" {
 		t.Errorf("alternate alias = %d %q", alias.Code, alias.Header().Get("Location"))
 	}
-	unprefixed := f.get(t, "/c/"+publicsite.Slug(space.RoomID), "Accept-Language", "de")
+	unprefixed := f.get(t, "/c/"+publicsite.OpaqueID(space.RoomID), "Accept-Language", "de")
 	if unprefixed.Code != http.StatusFound || unprefixed.Header().Get("Location") != "/c/community" {
 		t.Errorf("unprefixed redirect = %d %q", unprefixed.Code, unprefixed.Header().Get("Location"))
 	}
@@ -420,10 +419,10 @@ func TestCommunityPageIsTheOnlyPageAndHasCompactNestedTree(t *testing.T) {
 	if namespace.Code != http.StatusFound {
 		t.Fatalf("sub-Space identifier status = %d", namespace.Code)
 	}
-	if got := namespace.Header().Get("Location"); got != "/de/c/community#space-"+publicsite.Slug("!sub:test") {
+	if got := namespace.Header().Get("Location"); got != "/de/c/community#space-"+publicsite.OpaqueID("!sub:test") {
 		t.Errorf("sub-Space redirect = %q", got)
 	}
-	roomPage := f.get(t, "/de/r/"+publicsite.Slug(channel.RoomID))
+	roomPage := f.get(t, "/de/r/"+publicsite.OpaqueID(channel.RoomID))
 	if roomPage.Code != http.StatusNotFound {
 		t.Errorf("channel page route still exists: %d", roomPage.Code)
 	}

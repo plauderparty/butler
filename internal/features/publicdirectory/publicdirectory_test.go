@@ -101,7 +101,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 	if len(snap.Communities) != 1 {
 		t.Fatalf("spaces = %d", len(snap.Communities))
 	}
-	if e := child(snap, fx.pub); e == nil || !e.Listed || !e.Public || e.Manual {
+	if e := child(snap, fx.pub); e == nil || !e.Public {
 		t.Fatalf("public channel = %+v", e)
 	}
 	if e := child(snap, fx.private); e != nil {
@@ -115,7 +115,7 @@ func TestPublicListedPrivateHiddenAndManualOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	publicsite.SortAndIndex(snap)
-	if e := child(snap, fx.private); e == nil || !e.Listed || e.Public || !e.Manual {
+	if e := child(snap, fx.private); e == nil || e.Public {
 		t.Fatalf("manually listed private channel = %+v", e)
 	}
 	if err := fx.f.host.SetEnabled(spaces.KindRoom, fx.pub, false, nil, fx.owner); err != nil {
@@ -159,7 +159,7 @@ func TestManualListingIsScopedToItsPublishedSpace(t *testing.T) {
 	}
 	foundManual := false
 	for _, child := range rootEntry.Children {
-		if child.RoomID == fx.private && child.Listed && child.Manual {
+		if child.RoomID == fx.private && !child.Public {
 			foundManual = true
 		}
 	}
@@ -223,7 +223,7 @@ func TestRestrictedAndKnockRestrictedChannelsInPublicSpace(t *testing.T) {
 	snap := buildSnapshot(t, fx.f)
 	for _, room := range []id.RoomID{restricted, knockRestricted} {
 		entry := child(snap, room)
-		if entry == nil || !entry.Listed || !entry.Public || entry.Manual {
+		if entry == nil || !entry.Public {
 			t.Fatalf("publicly joinable restricted channel %s = %+v", room, entry)
 		}
 	}
@@ -237,7 +237,7 @@ func TestRestrictedAndKnockRestrictedChannelsInPublicSpace(t *testing.T) {
 	}
 	snap = buildSnapshot(t, fx.f)
 	entry := child(snap, knock)
-	if entry == nil || !entry.Listed || entry.Public || !entry.Manual {
+	if entry == nil || entry.Public {
 		t.Fatalf("manually listed knock channel = %+v", entry)
 	}
 }
@@ -301,7 +301,7 @@ func TestPublicSpaceRecursionAndUnsafeAllowReferences(t *testing.T) {
 	snap := buildSnapshot(t, fx.f)
 	for _, room := range []id.RoomID{sub, deep} {
 		entry := child(snap, room)
-		if entry == nil || !entry.Listed || !entry.Public {
+		if entry == nil || !entry.Public {
 			t.Fatalf("recursive publicly joinable room %s = %+v", room, entry)
 		}
 	}
@@ -323,7 +323,7 @@ func TestJoinRuleEventsUpdateListing(t *testing.T) {
 	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleRestricted, fx.root)
 	testsupport.Child(t, fx.fx.Bot, fx.root, channel, true)
 
-	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed {
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil {
 		t.Fatalf("restricted channel not listed initially: %+v", entry)
 	}
 	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleInvite)
@@ -331,7 +331,7 @@ func TestJoinRuleEventsUpdateListing(t *testing.T) {
 		t.Fatalf("invite-only channel still listed: %+v", entry)
 	}
 	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleKnockRestricted, fx.root)
-	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed || !entry.Public {
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Public {
 		t.Fatalf("knock_restricted channel not listed after update: %+v", entry)
 	}
 	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRuleInvite)
@@ -339,7 +339,7 @@ func TestJoinRuleEventsUpdateListing(t *testing.T) {
 		t.Fatalf("channel remained listed after parent Space became invite-only: %+v", entry)
 	}
 	testsupport.JoinRule(t, fx.fx.Bot, fx.root, event.JoinRulePublic)
-	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || !entry.Listed {
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil {
 		t.Fatalf("channel not relisted after parent Space became public: %+v", entry)
 	}
 }
@@ -382,7 +382,7 @@ func TestHierarchyChildrenUseEffectiveJoinRules(t *testing.T) {
 	snap := buildSnapshot(t, fx.f)
 	for _, room := range []id.RoomID{restricted, siblingRestricted, siblingSpace, subSpace, grand} {
 		entry := child(snap, room)
-		if entry == nil || !entry.Listed || !entry.Public {
+		if entry == nil || !entry.Public {
 			t.Fatalf("hierarchy room %s = %+v", room, entry)
 		}
 	}
@@ -458,7 +458,7 @@ func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), failing); err != nil {
 		t.Fatal(err)
 	}
-	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil || !entry.Listed {
+	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil {
 		t.Fatalf("recovered room not listed after metadata refresh: %+v", entry)
 	}
 }
@@ -526,10 +526,10 @@ func TestSubSpaceSharesTopLevelRulesAndNeverBecomesCommunity(t *testing.T) {
 		t.Fatalf("sub-Space became a top-level community: %+v", snap.Communities)
 	}
 	subEntry := child(snap, sub)
-	if subEntry == nil || !subEntry.Listed || !subEntry.Manual {
+	if subEntry == nil || subEntry.Public {
 		t.Fatalf("explicitly listed sub-Space = %+v", subEntry)
 	}
-	if deepEntry := child(snap, deep); deepEntry == nil || !deepEntry.Listed || !deepEntry.Manual {
+	if deepEntry := child(snap, deep); deepEntry == nil || deepEntry.Public {
 		t.Fatalf("channel inside listed sub-Space = %+v", deepEntry)
 	}
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, sub, false, nil, fx.owner); err != nil {
@@ -591,7 +591,7 @@ func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 		t.Fatalf("canonical slug = %q, want kandru", root.Slug)
 	}
 	entry := child(snap, privateChannel)
-	if entry == nil || !entry.Listed || !entry.Manual || len(entry.Participants) != 2 {
+	if entry == nil || entry.Public || len(entry.Participants) != 2 {
 		t.Fatalf("manually listed channel presence = %+v", entry)
 	}
 	if len(entry.Participants) != 2 || entry.Participants[0].Name != "Alice" || entry.Participants[1].Name != "Bob" {
@@ -636,7 +636,7 @@ func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
 	if _, err := fx.f.cmdList(context.Background(), roomCtx); err != nil {
 		t.Fatal(err)
 	}
-	if entry := child(buildSnapshot(t, fx.f), fx.private); entry == nil || !entry.Manual {
+	if entry := child(buildSnapshot(t, fx.f), fx.private); entry == nil || entry.Public {
 		t.Fatalf("list command did not expose private channel: %+v", entry)
 	}
 	if _, err := fx.f.cmdUnlist(context.Background(), roomCtx); err != nil {

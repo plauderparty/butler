@@ -108,7 +108,7 @@ type templateData struct {
 	NoticeKey     string
 }
 
-// activeSpaces returns listed Spaces from an available snapshot, ordered from
+// activeSpaces returns communities from an available snapshot, ordered from
 // most to least active. The public snapshot has no message activity, so member
 // count is the primary signal, followed by current calls and listed channels.
 func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
@@ -117,7 +117,7 @@ func activeSpaces(snap *publicsite.Snapshot) []*publicsite.Entry {
 	}
 	entries := make([]*publicsite.Entry, 0, len(snap.Communities))
 	for _, space := range snap.Communities {
-		if space != nil && space.Listed {
+		if space != nil {
 			entries = append(entries, space)
 		}
 	}
