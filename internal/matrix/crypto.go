@@ -122,7 +122,7 @@ func (b *Bot) saveCryptoStatus(ctx context.Context, helper *cryptohelper.CryptoH
 func (b *Bot) IsEncrypted(roomID id.RoomID) bool {
 	b.roomsMu.RLock()
 	info, known := b.rooms[roomID]
-	encrypted := known && info != nil && (info.Encrypted || isHydrationBlocked(*info))
+	encrypted := known && info != nil && (info.Encrypted || IsHydrationBlocked(*info))
 	b.roomsMu.RUnlock()
 	if encrypted {
 		return true

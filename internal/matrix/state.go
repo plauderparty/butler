@@ -55,7 +55,7 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 			}
 			info.Creator = evt.Sender
 			info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
-			if isHydrationBlocked(*info) {
+			if IsHydrationBlocked(*info) {
 				info.BlockedReason = ""
 			}
 			if content.Predecessor != nil {

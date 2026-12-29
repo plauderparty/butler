@@ -5,6 +5,7 @@ package botfollow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
@@ -120,6 +121,159 @@ func TestPrivateChannelNeedsInviteWithoutCapability(t *testing.T) {
 	}
 	if rec.GetBool(pb.FieldFollowClaimed) {
 		t.Fatal("room Butler did not join as managed must not be claimed")
+	}
+}
+
+func TestUnknownPublicChildJoinsThroughQueue(t *testing.T) {
+	fx := newFixture(t, false)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!public:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child)
+	fx.hs.SetRoomState(child, fakeRoomState("Public", "room", event.JoinRulePublic, fx.owner, []id.RoomID{root}, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.fx.Bot.RunJoinQueueForTest(t.Context())
+	fx.f.reconcile(context.Background())
+	waitFor(t, func() bool { return fx.hs.Joins(child) == 1 })
+	waitFor(t, func() bool {
+		info, ok := fx.fx.Bot.RoomInfo(child)
+		return ok && info.Membership == event.MembershipJoin
+	})
+	fx.f.reconcile(context.Background())
+	rec, ok := fx.f.record(root, child)
+	if !ok || !rec.claimed {
+		t.Fatalf("joined public child not claimed: %+v %v", rec, ok)
+	}
+	if fx.hs.AdminJoins() != 0 {
+		t.Fatalf("forced joins used without capability: %d", fx.hs.AdminJoins())
+	}
+}
+
+func TestUnknownNestedSpacesAndChannelsAreDiscovered(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	sub1 := id.RoomID("!sub1:test")
+	sub2 := id.RoomID("!sub2:test")
+	ch1 := id.RoomID("!ch1:test")
+	ch2 := id.RoomID("!ch2:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, sub1)
+	fx.hs.SetRoomState(sub1, fakeRoomState("Sub 1", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{ch1, sub2})...)
+	fx.hs.SetRoomState(ch1, fakeRoomState("Channel 1", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub1}, nil)...)
+	fx.hs.SetRoomState(sub2, fakeRoomState("Sub 2", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{sub1}, []id.RoomID{ch2, sub1})...)
+	fx.hs.SetRoomState(ch2, fakeRoomState("Channel 2", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub2}, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	for _, roomID := range []id.RoomID{sub1, ch1, sub2, ch2} {
+		rec, ok := fx.f.record(root, roomID)
+		if !ok || !rec.claimed {
+			t.Fatalf("nested room %s not claimed: %+v %v", roomID, rec, ok)
+		}
+	}
+	if got := fx.hs.AdminJoins(); got != 4 {
+		t.Fatalf("forced join count = %d, want 4", got)
+	}
+	if got := fx.hs.Leaves(ch1) + fx.hs.Leaves(ch2); got != 0 {
+		t.Fatalf("nested channels were left: %d", got)
+	}
+	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(sub1), map[string]any{})
+	fx.f.reconcile(context.Background())
+	for _, roomID := range []id.RoomID{sub1, ch1, sub2, ch2} {
+		if got := fx.hs.Leaves(roomID); got != 1 {
+			t.Fatalf("removed nested room %s leaves = %d, want 1", roomID, got)
+		}
+		if _, ok := fx.f.record(root, roomID); ok {
+			t.Fatalf("removed nested room %s record still present", roomID)
+		}
+	}
+}
+
+func TestNonReciprocalSubSpaceIsLeftAndNotTraversed(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	rogue := id.RoomID("!rogue:test")
+	victim := id.RoomID("!victim:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, rogue)
+	fx.hs.SetRoomState(rogue, fakeRoomState("Rogue", "space", event.JoinRuleInvite, fx.owner, nil, []id.RoomID{victim})...)
+	fx.hs.SetRoomState(victim, fakeRoomState("Victim", "room", event.JoinRulePublic, fx.owner, []id.RoomID{rogue}, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	if got := fx.hs.Leaves(rogue); got != 1 {
+		t.Fatalf("non-reciprocal sub-Space leaves = %d, want 1", got)
+	}
+	if got := fx.hs.AdminJoins(); got != 1 {
+		t.Fatalf("non-reciprocal subtree was traversed: forced joins = %d, want 1", got)
+	}
+	if _, ok := fx.f.record(root, rogue); ok {
+		t.Fatal("non-reciprocal sub-Space must not be recorded")
+	}
+}
+
+func TestUnknownPrivateChildWithoutCapabilityStaysUnclaimed(t *testing.T) {
+	fx := newFixture(t, false)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!private:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, child)
+	fx.hs.SetRoomState(child, fakeRoomState("Private", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	rec, ok := fx.f.record(root, child)
+	if !ok || rec.claimed {
+		t.Fatalf("unjoined private child must be recorded unclaimed: %+v %v", rec, ok)
+	}
+	if fx.hs.AdminJoins() != 0 {
+		t.Fatalf("forced joins used without capability: %d", fx.hs.AdminJoins())
+	}
+}
+
+func addChildRef(t *testing.T, bot *matrix.Bot, parent, child id.RoomID) {
+	t.Helper()
+	testsupport.State(t, bot, parent, event.StateSpaceChild, string(child), map[string]any{"via": []string{"test"}})
+}
+
+func fakeRoomState(name, kind string, joinRule event.JoinRule, owner id.UserID, parents, children []id.RoomID) []testsupport.FakeStateEvent {
+	create := map[string]any{"room_version": "10"}
+	if kind == "space" {
+		create["type"] = "m.space"
+	}
+	events := []testsupport.FakeStateEvent{
+		{Type: event.StateCreate.Type, Sender: owner, Content: create},
+		{Type: event.StateRoomName.Type, Sender: owner, Content: map[string]any{"name": name}},
+		{Type: event.StateJoinRules.Type, Sender: owner, Content: map[string]any{"join_rule": string(joinRule)}},
+	}
+	for _, parent := range parents {
+		events = append(events, testsupport.FakeStateEvent{
+			Type: event.StateSpaceParent.Type, StateKey: string(parent), Sender: owner,
+			Content: map[string]any{"via": []string{"test"}},
+		})
+	}
+	for _, child := range children {
+		events = append(events, testsupport.FakeStateEvent{
+			Type: event.StateSpaceChild.Type, StateKey: string(child), Sender: owner,
+			Content: map[string]any{"via": []string{"test"}},
+		})
+	}
+	return events
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met before timeout")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

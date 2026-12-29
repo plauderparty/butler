@@ -24,18 +24,20 @@ import (
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/recordutil"
+	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
 const Key = "bot-follow"
 
 type Feature struct {
-	host *feature.Host
-	wake chan struct{}
-	log  zerolog.Logger
+	host    *feature.Host
+	wake    chan struct{}
+	log     zerolog.Logger
+	retries *retryTracker
 }
 
-func New() *Feature { return &Feature{} }
+func New() *Feature { return &Feature{retries: newRetryTracker()} }
 
 func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
@@ -49,6 +51,9 @@ func (f *Feature) Manifest() feature.Manifest {
 func (f *Feature) Register(host *feature.Host) error {
 	f.host = host
 	f.wake = make(chan struct{}, 1)
+	if f.retries == nil {
+		f.retries = newRetryTracker()
+	}
 	f.log = host.Bot().Log().With().Str("component", "feature.bot_follow").Logger()
 	host.Subscribe(events.Subscription{
 		Name:    Key,
@@ -152,119 +157,54 @@ func (f *Feature) reconcile(ctx context.Context) {
 		if st.TargetType != spaces.KindSpace || ctx.Err() != nil {
 			continue
 		}
-		f.reconcileSpace(ctx, st.TargetID, available)
+		available = f.reconcileSpace(ctx, st.TargetID, available)
 	}
 }
 
-func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedAvailable bool) {
+func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedAvailable bool) bool {
 	info, ok := f.host.Bot().RoomInfo(spaceID)
 	if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked {
-		return
+		return forcedAvailable
 	}
 	existing, err := f.recordsForSpace(spaceID)
 	if err != nil {
 		f.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("failed to load bot-follow records")
-		return
+		return forcedAvailable
 	}
 	records := make(map[id.RoomID]followRecord, len(existing))
 	for _, rec := range existing {
 		records[rec.roomID] = rec
 	}
-	seen := make(map[id.RoomID]bool)
-	complete := true
-	type item struct {
-		id    id.RoomID
-		depth int
-	}
-	queue := []item{{id: spaceID}}
-	visited := map[id.RoomID]bool{spaceID: true}
 	maxDepth := f.host.Bot().Settings().SpaceMaxDepth
-	for len(queue) > 0 {
-		if ctx.Err() != nil {
-			return
-		}
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.depth >= maxDepth {
-			continue
-		}
-		parent, ok := f.host.Bot().RoomInfo(cur.id)
-		if !ok || parent.Membership != event.MembershipJoin || !parent.IsSpace() {
-			continue
-		}
-		for _, ref := range f.host.Spaces().Children(cur.id) {
-			childID := ref.RoomID
-			if visited[childID] {
-				continue
-			}
-			visited[childID] = true
-			seen[childID] = true
-			child := ref.Info
-			known := ref.Known
-			reciprocal := ref.Reciprocal
-			rec := records[childID]
-			if known && child.Membership == event.MembershipJoin {
-				if child.IsSpace() && !reciprocal {
-					complete = false
-				}
-				if !reciprocal && (child.IsSpace() || (child.JoinRule != event.JoinRulePublic && child.JoinRule != event.JoinRuleRestricted)) {
-					// Privileged management of non-public rooms and sub-Spaces
-					// requires a reciprocal link so a Space cannot claim an
-					// unrelated room.
-					if rec.claimed {
-						f.leaveManaged(ctx, spaceID, childID)
-					} else {
-						f.deleteRecord(rec)
-					}
-					continue
-				}
-				claimed := rec.claimed || child.JoinSource == matrix.JoinSourceFeatureBotFollow
-				f.upsertRecord(spaceID, childID, claimed)
-				if child.IsSpace() {
-					queue = append(queue, item{id: childID, depth: cur.depth + 1})
-				}
-				continue
-			}
-			if child.OwnerKicked {
-				continue
-			}
-			if child.UpgradedTo != "" {
-				if rec.claimed {
-					f.leaveManaged(ctx, spaceID, childID)
-				}
-				continue
-			}
-			if child.IsSpace() && !reciprocal {
-				complete = false
-			}
-			if joinableRule(child.JoinRule) && (!child.IsSpace() || reciprocal) {
-				f.upsertRecord(spaceID, childID, rec.claimed)
-				f.host.Bot().EnqueueJoin(matrix.JoinRequest{RoomID: childID, Via: ref.Via, Reason: "bot space follow", Source: matrix.JoinSourceFeatureBotFollow})
-			} else if forcedAvailable && reciprocal && f.forcedJoinBot(ctx, childID) {
-				if refreshed, ok := f.host.Bot().RoomInfo(childID); ok && refreshed.Membership == event.MembershipJoin {
-					f.upsertRecord(spaceID, childID, true)
-					if refreshed.IsSpace() {
-						queue = append(queue, item{id: childID, depth: cur.depth + 1})
-					}
-				}
-			} else {
-				if child.IsSpace() {
-					complete = false
-				}
-				f.upsertRecord(spaceID, childID, rec.claimed)
-			}
-		}
+	if maxDepth <= 0 {
+		maxDepth = f.host.Bot().Config().Matrix.SpaceMaxDepth
+	}
+	walk := &spaceWalker{
+		f:               f,
+		ctx:             ctx,
+		spaceID:         spaceID,
+		forcedAvailable: forcedAvailable,
+		maxDepth:        maxDepth,
+		records:         records,
+		seen:            make(map[id.RoomID]bool),
+		visited:         map[id.RoomID]bool{spaceID: true},
+		complete:        true,
+		queue:           []walkItem{{id: spaceID}},
+	}
+	walk.run()
+	if ctx.Err() != nil {
+		return walk.forcedAvailable
 	}
 	// Cleanup records whose child link disappeared or whose room was tombstoned.
 	for roomID, rec := range records {
-		if seen[roomID] {
+		if walk.seen[roomID] {
 			child, ok := f.host.Bot().RoomInfo(roomID)
 			if ok && child.UpgradedTo != "" && rec.claimed {
 				f.leaveManaged(ctx, spaceID, roomID)
 			}
 			continue
 		}
-		if !complete {
+		if !walk.complete {
 			// An incomplete tree walk (for example a temporarily unjoined
 			// sub-Space) must never be interpreted as deletion.
 			continue
@@ -273,21 +213,224 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			f.leaveManaged(ctx, spaceID, roomID)
 		} else {
 			f.deleteRecord(rec)
+			f.retries.Clear(retryKey{spaceID: spaceID, roomID: roomID})
+		}
+	}
+	return walk.forcedAvailable
+}
+
+type walkItem struct {
+	id    id.RoomID
+	depth int
+}
+
+// spaceWalker reconciles one enabled Space and its complete nested subtree.
+// Unknown children are joined first; their resulting state is then verified
+// before they are claimed or traversed as sub-Spaces.
+type spaceWalker struct {
+	f               *Feature
+	ctx             context.Context
+	spaceID         id.RoomID
+	forcedAvailable bool
+	maxDepth        int
+	records         map[id.RoomID]followRecord
+	seen            map[id.RoomID]bool
+	visited         map[id.RoomID]bool
+	complete        bool
+	queue           []walkItem
+}
+
+func (w *spaceWalker) run() {
+	for len(w.queue) > 0 {
+		if w.ctx.Err() != nil {
+			return
+		}
+		cur := w.queue[0]
+		w.queue = w.queue[1:]
+		parent, ok := w.f.host.Bot().RoomInfo(cur.id)
+		if !ok || parent.Membership != event.MembershipJoin || !parent.IsSpace() {
+			continue
+		}
+		if cur.depth >= w.maxDepth {
+			if len(parent.SpaceChildren) > 0 {
+				w.complete = false
+			}
+			continue
+		}
+		for _, child := range w.f.host.Spaces().Children(cur.id) {
+			if w.visited[child.RoomID] {
+				continue
+			}
+			w.visited[child.RoomID] = true
+			w.seen[child.RoomID] = true
+			if w.followChild(cur.id, child) {
+				w.queue = append(w.queue, walkItem{id: child.RoomID, depth: cur.depth + 1})
+			}
 		}
 	}
 }
 
-func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) bool {
+// followChild returns true when child is a verified joined sub-Space whose
+// children should be traversed.
+func (w *spaceWalker) followChild(parentID id.RoomID, child spaces.Child) bool {
+	if !child.Known {
+		return w.followUnknown(parentID, child)
+	}
+	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
+	if matrix.IsHydrationBlocked(child.Info) {
+		return w.retryHydration(parentID, child, key)
+	}
+	if child.Info.Membership == event.MembershipJoin {
+		w.f.retries.Clear(key)
+		return w.followJoined(parentID, child)
+	}
+	return w.followNotJoined(parentID, child, key)
+}
+
+func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool {
+	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
+	rec := w.records[child.RoomID]
+	if !w.f.retries.Ready(key) {
+		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+		return false
+	}
+	if w.forcedAvailable {
+		if err := w.forceJoin(child.RoomID); err == nil {
+			w.f.retries.Clear(key)
+			w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join completed for discovered Space child")
+			if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
+				return w.followChild(parentID, refreshed)
+			}
+			w.f.retries.Defer(key)
+			w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+			return false
+		} else {
+			w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join failed for discovered Space child")
+		}
+	}
+	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+	if w.queueJoin(child) {
+		return false
+	}
+	// A failed forced join must also back off before retrying.
+	if w.f.retries.Ready(key) {
+		w.f.retries.Defer(key)
+	}
+	return false
+}
+
+func (w *spaceWalker) followJoined(parentID id.RoomID, child spaces.Child) bool {
+	info := child.Info
+	rec := w.records[child.RoomID]
+	if !child.Reciprocal && (info.IsSpace() || !joinableRule(info.JoinRule)) {
+		// Privileged management of non-public rooms and sub-Spaces requires
+		// a reciprocal link so a Space cannot claim an unrelated room.
+		if rec.claimed || info.JoinSource == matrix.JoinSourceFeatureBotFollow {
+			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID)
+		} else {
+			w.f.deleteRecord(rec)
+		}
+		return false
+	}
+	claimed := rec.claimed || info.JoinSource == matrix.JoinSourceFeatureBotFollow
+	if claimed && !rec.claimed {
+		w.f.log.Info().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Str("join_source", info.JoinSource).Msg("bot is following room")
+	}
+	w.f.upsertRecord(w.spaceID, child.RoomID, claimed)
+	return info.IsSpace()
+}
+
+func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, key retryKey) bool {
+	info := child.Info
+	rec := w.records[child.RoomID]
+	if info.OwnerKicked {
+		return false
+	}
+	if info.UpgradedTo != "" {
+		if rec.claimed {
+			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID)
+		}
+		return false
+	}
+	if joinableRule(info.JoinRule) && (!info.IsSpace() || child.Reciprocal) {
+		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+		w.queueJoin(child)
+		return false
+	}
+	if w.forcedAvailable && child.Reciprocal && w.f.retries.Ready(key) {
+		if err := w.forceJoin(child.RoomID); err == nil {
+			w.f.retries.Clear(key)
+			w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join completed for Space child")
+			if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
+				return w.followChild(parentID, refreshed)
+			}
+			w.f.retries.Defer(key)
+		} else {
+			w.f.retries.Defer(key)
+			w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("forced join failed for Space child")
+		}
+	}
+	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+	if info.IsSpace() && child.Reciprocal {
+		w.complete = false
+	}
+	return false
+}
+
+func (w *spaceWalker) retryHydration(parentID id.RoomID, child spaces.Child, key retryKey) bool {
+	w.complete = false
+	if !w.f.retries.Ready(key) {
+		return false
+	}
+	if err := w.f.host.Bot().RefreshRoomState(w.ctx, child.RoomID, ""); err != nil {
+		w.f.retries.Defer(key)
+		w.f.log.Debug().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("failed to refresh joined Space child state")
+		return false
+	}
+	w.f.retries.Clear(key)
+	if refreshed, ok := w.f.host.Spaces().Child(parentID, child.RoomID); ok && refreshed.Known {
+		return w.followChild(parentID, refreshed)
+	}
+	return false
+}
+
+func (w *spaceWalker) queueJoin(child spaces.Child) bool {
+	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
+	if !w.f.retries.Ready(key) {
+		return false
+	}
+	if !w.f.host.Bot().EnqueueJoin(matrix.JoinRequest{
+		RoomID: child.RoomID,
+		Via:    child.Via,
+		Reason: "bot space follow",
+		Source: matrix.JoinSourceFeatureBotFollow,
+	}) {
+		return false
+	}
+	w.f.retries.Defer(key)
+	w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("queued join for Space child")
+	return true
+}
+
+func (w *spaceWalker) forceJoin(roomID id.RoomID) error {
+	err := w.f.forcedJoinBot(w.ctx, roomID)
+	if err != nil && forcedjoin.IsCapabilityError(err) {
+		w.forcedAvailable = false
+		w.f.host.ForcedJoin().Invalidate()
+	}
+	return err
+}
+
+func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) error {
 	botID := f.host.Bot().UserID()
 	if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, botID); err != nil {
-		f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("forced bot join failed")
-		return false
+		return err
 	}
 	if err := f.host.Bot().RefreshRoomState(ctx, roomID, matrix.JoinSourceFeatureBotFollow); err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to refresh state after forced bot join")
-		return false
+		return err
 	}
-	return true
+	return nil
 }
 
 func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID) {
@@ -304,6 +447,7 @@ func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID) {
 	if rec, ok := f.record(spaceID, roomID); ok {
 		f.deleteRecord(rec)
 	}
+	f.retries.Clear(retryKey{spaceID: spaceID, roomID: roomID})
 }
 
 func (f *Feature) referencedByAnotherSpace(excludeSpace, roomID id.RoomID) bool {

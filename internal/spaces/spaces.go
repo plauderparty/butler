@@ -91,19 +91,36 @@ func (s *Service) Children(parentID id.RoomID) []Child {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	out := make([]Child, 0, len(ids))
 	for _, childID := range ids {
-		ref := parent.SpaceChildren[childID]
-		via := append([]string(nil), ref.Via...)
-		if len(via) == 0 {
-			via = []string{matrixid.ServerName(string(childID))}
-		}
-		childInfo, known := s.bot.RoomInfo(childID)
-		child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}
-		if known {
-			child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
-		}
-		out = append(out, child)
+		out = append(out, s.child(parentID, parent, childID))
 	}
 	return out
+}
+
+// Child resolves one direct m.space.child reference of parentID. It is used
+// after a join refreshes room state without having to re-enumerate siblings.
+func (s *Service) Child(parentID, childID id.RoomID) (Child, bool) {
+	parent, ok := s.bot.RoomInfo(parentID)
+	if !ok {
+		return Child{}, false
+	}
+	if _, ok := parent.SpaceChildren[childID]; !ok {
+		return Child{}, false
+	}
+	return s.child(parentID, parent, childID), true
+}
+
+func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.RoomID) Child {
+	ref := parent.SpaceChildren[childID]
+	via := append([]string(nil), ref.Via...)
+	if len(via) == 0 {
+		via = []string{matrixid.ServerName(string(childID))}
+	}
+	childInfo, known := s.bot.RoomInfo(childID)
+	child := Child{RoomID: childID, Via: via, Info: childInfo, Known: known}
+	if known {
+		child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
+	}
+	return child
 }
 
 func reciprocal(childID id.RoomID, child matrix.RoomInfo, parentID id.RoomID, parent matrix.RoomInfo) bool {

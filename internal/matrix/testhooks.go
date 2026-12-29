@@ -15,3 +15,6 @@ func (b *Bot) AttachClientForTest(cli *mautrix.Client) { b.setClient(cli) }
 
 // RecordEvent feeds a synthetic event into the normal handler for tests.
 func (b *Bot) RecordEvent(ctx context.Context, evt *event.Event) { b.handleEvent(ctx, evt) }
+
+// RunJoinQueueForTest starts the rate-limited join worker used by features.
+func (b *Bot) RunJoinQueueForTest(ctx context.Context) { go b.joins.Run(ctx) }

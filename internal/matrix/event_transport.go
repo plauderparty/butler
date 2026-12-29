@@ -214,7 +214,9 @@ func HydrationBlockedReason(err error) string {
 	return hydrationBlockedPrefix + ": " + err.Error()
 }
 
-func isHydrationBlocked(info RoomInfo) bool {
+// IsHydrationBlocked reports whether a joined room still lacks fetched state
+// and must be treated as fail-closed until a full state stream clears it.
+func IsHydrationBlocked(info RoomInfo) bool {
 	return strings.HasPrefix(info.BlockedReason, hydrationBlockedPrefix)
 }
 
@@ -249,7 +251,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 		b.processor.Dispatch(stateCtx, evt)
 	}
 	b.mutateRoom(roomID, func(info *RoomInfo) {
-		if isHydrationBlocked(*info) {
+		if IsHydrationBlocked(*info) {
 			info.BlockedReason = ""
 		}
 	})

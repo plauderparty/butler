@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -146,6 +147,14 @@ func AttachFakeClient(t *testing.T, bot *matrix.Bot, homeserverURL string) {
 	bot.AttachClientForTest(cli)
 }
 
+// FakeStateEvent describes one state event served by GET /rooms/{id}/state.
+type FakeStateEvent struct {
+	Type     string
+	StateKey string
+	Sender   id.UserID
+	Content  map[string]any
+}
+
 // FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
 // feature tests. It records joins, invitations, forced joins and leaves.
 type FakeHomeserver struct {
@@ -158,6 +167,7 @@ type FakeHomeserver struct {
 	leaves     map[id.RoomID]int
 	invites    map[id.RoomID]int
 	aliases    map[id.RoomAlias]id.RoomID
+	state      map[id.RoomID][]FakeStateEvent
 	adminJoins int
 }
 
@@ -165,7 +175,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	t.Helper()
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
-		aliases: map[id.RoomAlias]id.RoomID{},
+		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -219,7 +229,26 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
 		case strings.HasSuffix(path, "/state"):
-			_, _ = w.Write([]byte(`[]`))
+			room := roomBetween(path, "/rooms/", "/state")
+			f.mu.Lock()
+			events := append([]FakeStateEvent(nil), f.state[room]...)
+			f.mu.Unlock()
+			out := make([]map[string]any, 0, len(events))
+			for i, evt := range events {
+				sender := evt.Sender
+				if sender == "" {
+					sender = "@seed:test"
+				}
+				out = append(out, map[string]any{
+					"event_id":         "$fake-" + string(room) + "-" + strconv.Itoa(i),
+					"type":             evt.Type,
+					"state_key":        evt.StateKey,
+					"sender":           sender,
+					"origin_server_ts": time.Now().UnixMilli(),
+					"content":          evt.Content,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(out)
 		default:
 			_, _ = w.Write([]byte(`{}`))
 		}
@@ -259,6 +288,26 @@ func (f *FakeHomeserver) SetAlias(alias id.RoomAlias, room id.RoomID) {
 	f.mu.Lock()
 	f.aliases[alias] = room
 	f.mu.Unlock()
+}
+
+// SetRoomState configures the state returned after joining a room.
+func (f *FakeHomeserver) SetRoomState(room id.RoomID, events ...FakeStateEvent) {
+	f.mu.Lock()
+	f.state[room] = append([]FakeStateEvent(nil), events...)
+	f.mu.Unlock()
+}
+
+func roomBetween(path, prefix, suffix string) id.RoomID {
+	start := strings.Index(path, prefix)
+	if start < 0 {
+		return ""
+	}
+	rest := path[start+len(prefix):]
+	end := strings.LastIndex(rest, suffix)
+	if end < 0 {
+		return ""
+	}
+	return id.RoomID(rest[:end])
 }
 
 func roomFromPath(path, marker string) id.RoomID {
