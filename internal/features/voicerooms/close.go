@@ -23,9 +23,6 @@ func (f *Feature) resolveCloseRecord(ctx context.Context, c *framework.CommandCo
 		return RoomRecord{}, err
 	}
 	ref := strings.TrimSpace(c.Arguments.String("room"))
-	if ref == "" && c.Target.ID != "" && c.Target.ID != c.SourceRoom {
-		ref = string(c.Target.ID)
-	}
 	if ref == "" {
 		for _, rec := range records {
 			if rec.Owner == string(c.Actor) && f.closeableManagedRoom(rec) {

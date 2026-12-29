@@ -136,9 +136,13 @@ func adminCtx(actor id.UserID, spaceID id.RoomID, args map[string]string) *frame
 }
 
 func closeCtx(actor id.UserID, source, target id.RoomID) *framework.CommandContext {
+	args := framework.Arguments{}
+	if target != source {
+		args["room"] = string(target)
+	}
 	return &framework.CommandContext{
 		Feature: Key, Actor: actor, Role: framework.Member, SourceRoom: source,
-		Target: framework.Target{Kind: framework.KindRoom, ID: target}, Arguments: framework.Arguments{},
+		Target: framework.Target{Kind: framework.KindRoom, ID: source}, Arguments: args,
 	}
 }
 
