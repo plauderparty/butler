@@ -158,9 +158,8 @@ type FakeStateEvent struct {
 // FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
 // feature tests. It records joins, invitations, forced joins and leaves.
 type FakeHomeserver struct {
-	Server          *httptest.Server
-	ForceAvailable  bool
-	AdminJoinStatus int
+	Server         *httptest.Server
+	ForceAvailable bool
 
 	mu              sync.Mutex
 	joins           map[id.RoomID]int
@@ -207,7 +206,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			f.adminJoins++
 			status := f.adminJoinStatus[room]
 			if status == 0 {
-				status = f.AdminJoinStatus
+				status = f.adminJoinStatus[""]
 			}
 			f.mu.Unlock()
 			if status != 0 {
@@ -286,7 +285,7 @@ func (f *FakeHomeserver) AdminJoins() int {
 
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
 	f.mu.Lock()
-	f.AdminJoinStatus = status
+	f.adminJoinStatus[""] = status
 	f.mu.Unlock()
 }
 

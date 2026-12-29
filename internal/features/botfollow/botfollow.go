@@ -51,9 +51,6 @@ func (f *Feature) Manifest() feature.Manifest {
 func (f *Feature) Register(host *feature.Host) error {
 	f.host = host
 	f.wake = make(chan struct{}, 1)
-	if f.retries == nil {
-		f.retries = newRetryTracker()
-	}
 	f.log = host.Bot().Log().With().Str("component", "feature.bot_follow").Logger()
 	host.Subscribe(events.Subscription{
 		Name:    Key,
@@ -282,7 +279,7 @@ func (w *spaceWalker) followChild(parentID id.RoomID, child spaces.Child) bool {
 	}
 	if child.Info.Membership == event.MembershipJoin {
 		w.f.retries.Clear(key)
-		return w.followJoined(parentID, child)
+		return w.followJoined(child)
 	}
 	return w.followNotJoined(parentID, child, key)
 }
@@ -300,14 +297,11 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 		}
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
-	if w.queueJoin(child) {
-		return false
-	}
-	w.f.retries.Defer(key)
+	w.queueJoin(child)
 	return false
 }
 
-func (w *spaceWalker) followJoined(parentID id.RoomID, child spaces.Child) bool {
+func (w *spaceWalker) followJoined(child spaces.Child) bool {
 	info := child.Info
 	rec := w.records[child.RoomID]
 	if !child.Reciprocal && (info.IsSpace() || !joinableRule(info.JoinRule)) {
@@ -345,6 +339,7 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 		w.queueJoin(child)
 		return false
 	}
+
 	if w.forcedAvailable && child.Reciprocal && w.f.retries.Ready(key) {
 		if refreshed, err := w.forcedJoinChild(parentID, child.RoomID, key); err == nil {
 			return w.followChild(parentID, refreshed)
@@ -375,27 +370,25 @@ func (w *spaceWalker) retryHydration(parentID id.RoomID, child spaces.Child, key
 	return false
 }
 
-func (w *spaceWalker) queueJoin(child spaces.Child) bool {
+func (w *spaceWalker) queueJoin(child spaces.Child) {
 	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
 	if !w.f.retries.Ready(key) {
-		return false
+		return
 	}
 	if len(child.Via) == 0 {
 		w.f.log.Warn().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("cannot queue join for Space child without via servers")
 		w.f.retries.Defer(key)
-		return false
+		return
 	}
-	if !w.f.host.Bot().EnqueueJoin(matrix.JoinRequest{
+	if w.f.host.Bot().EnqueueJoin(matrix.JoinRequest{
 		RoomID: child.RoomID,
 		Via:    child.Via,
 		Reason: "bot space follow",
 		Source: matrix.JoinSourceFeatureBotFollow,
 	}) {
-		return false
+		w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("queued join for Space child")
 	}
 	w.f.retries.Defer(key)
-	w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("queued join for Space child")
-	return true
 }
 
 func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) (spaces.Child, error) {
