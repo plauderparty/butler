@@ -150,6 +150,9 @@ func ValidateRegistration(reg *appservice.Registration, serverName string) error
 	if !foundExclusive {
 		return fmt.Errorf("registration users namespaces do not exclusively include %s", botUserID)
 	}
+	if !reg.MSC4190 {
+		return errors.New("registration must enable application-service device management with io.element.msc4190: true (regenerate it with `butler appservice registration`)")
+	}
 	return nil
 }
 
@@ -207,6 +210,9 @@ func GeneratedRegistration(opts GenerateOptions) (*appservice.Registration, erro
 		AppToken:        appToken,
 		ServerToken:     serverToken,
 		SenderLocalpart: localpart,
+		// Device management lets the appservice token replace stale E2EE
+		// device identities after a local crypto reset.
+		MSC4190: true,
 	}
 	rateLimited := false
 	reg.RateLimited = &rateLimited

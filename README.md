@@ -41,7 +41,7 @@ The website at `/` always shows Butler's Overview, with the directory state and 
 ## Run and deploy
 
 - Config: `.env.example`, `internal/config/config.go`. Set `MATRIX_SERVER_NAME`; generate `MATRIX_CRYPTO_PICKLE_KEY` with `openssl rand -base64 32`; runtime MXID `@<sender_localpart>:<MATRIX_SERVER_NAME>`. Never change `MATRIX_DEVICE_ID` or pickle key after first start.
-- Registration: `make registration` (or `butler appservice registration`); share YAML with the homeserver; tokens preserved on regeneration.
+- Registration: `make registration` (or `butler appservice registration`); share YAML with the homeserver; tokens preserved on regeneration. Regenerations include `io.element.msc4190: true` for appservice device management; reload the homeserver after regenerating an older registration.
 - Make targets: `make help`; runtime `make env dev up down logs ps backup restore`; checks/build in [AGENTS.md](AGENTS.md#checks); `make ui-css` for CSS; release targets below.
 - Ansible: see `deploy/ansible/playbook.yml`, `deploy/ansible/inventory.example.yml` and `deploy/Caddyfile`; supply domain/vault secrets via inventory/vault and allow TCP 80/443 for ACME.
 - Compose examples: `examples/compose/http` and `examples/compose/unix`. From the example dir: `cp .env.example .env; chmod 600 .env`; edit `.env` and `tuwunel.toml`; create dirs:

@@ -3,6 +3,7 @@
 package appservice_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -86,8 +87,25 @@ func TestWriteRegistrationPreservesTokensAndValidatesIdentity(t *testing.T) {
 	if loaded.Namespaces.UserIDs[0].Regex != `^@concierge:example\.org$` {
 		t.Fatalf("namespace regex = %q", loaded.Namespaces.UserIDs[0].Regex)
 	}
+	if !loaded.MSC4190 {
+		t.Fatal("generated registration must enable io.element.msc4190 device management")
+	}
 	if _, err := appservice.LoadRegistration(path, "other.example.org"); err == nil {
 		t.Fatal("mismatched bot identity must be rejected")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutDeviceManagement := bytes.Replace(raw, []byte("io.element.msc4190: true\n"), nil, 1)
+	if bytes.Equal(withoutDeviceManagement, raw) {
+		t.Fatalf("generated registration is missing io.element.msc4190: true:\n%s", raw)
+	}
+	if err := os.WriteFile(path, withoutDeviceManagement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appservice.LoadRegistration(path, "example.org"); err == nil {
+		t.Fatal("registration without io.element.msc4190 must be rejected")
 	}
 }
 
