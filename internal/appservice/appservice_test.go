@@ -4,22 +4,12 @@ package appservice_test
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
-	"time"
-
-	"ganigeorgiev.com/pocketbase/pocketbase/tests"
-	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/appservice"
-	"github.com/plauderparty/butler/internal/pbutil"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -142,89 +132,5 @@ func TestWriteRegistrationModes(t *testing.T) {
 		Mode:      0o644,
 	}); err == nil {
 		t.Fatal("world-readable registration must be rejected")
-	}
-}
-
-func TestServiceLoginDeviceUsesAppserviceToken(t *testing.T) {
-	var requests atomic.Int32
-	var expectedToken string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if r.URL.Path != "/_matrix/client/v3/login" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer "+expectedToken {
-			t.Errorf("Authorization = %q, want as_token", got)
-		}
-		if got := r.URL.Query().Get("user_id"); got != "@butler:test" {
-			t.Errorf("user_id query = %q", got)
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		if body["type"] != "m.login.application_service" {
-			t.Errorf("login type = %v", body["type"])
-		}
-		if body["device_id"] != "BUTLER" {
-			t.Errorf("device_id = %v", body["device_id"])
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"user_id":"@butler:test","device_id":"BUTLER","access_token":"device-token"}`))
-	}))
-	defer server.Close()
-
-	app, err := tests.NewTestApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Cleanup)
-	mdb, err := pbutil.Open(app.DataDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mdb.Close() })
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "registration.yaml")
-	if _, err := appservice.WriteRegistration(appservice.GenerateOptions{
-		Path: path, ID: "butler", BotUserID: "@butler:test",
-		URL: "unix://" + filepath.Join(dir, "as.sock"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	svc, err := appservice.NewService(appservice.Config{
-		RegistrationPath: path,
-		HomeserverURL:    server.URL,
-		ServerName:       "test",
-		SocketMode:       0o600,
-	}, mdb.Database(), zerolog.Nop())
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := svc.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Stop()
-
-	expectedToken = svc.Registration().AppToken
-	cli := svc.NewClient(5 * time.Second)
-	if cli.AccessToken != svc.Registration().AppToken {
-		t.Fatal("new client must start with the as_token")
-	}
-	cli.AccessToken = "rejected-device-token"
-	if err := svc.LoginDevice(ctx, cli, "BUTLER", "Butler"); err != nil {
-		t.Fatal(err)
-	}
-	if cli.AccessToken != "device-token" || cli.DeviceID != "BUTLER" {
-		t.Fatalf("credentials after relogin: token=%q device=%q", cli.AccessToken, cli.DeviceID)
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("login requests = %d, want 1", requests.Load())
-	}
-	if !svc.Status().ListenerReady {
-		t.Fatal("appservice listener should be ready")
 	}
 }

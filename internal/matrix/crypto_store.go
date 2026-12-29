@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix"
@@ -73,127 +72,49 @@ func (b *Bot) prepareCryptoDevice(
 	b.log.Warn().
 		Str("device_id", configured.String()).
 		Msg("local E2EE state is missing or incomplete; old encrypted messages cannot be decrypted, replacing device identity")
-	if err := b.resetCryptoDevice(ctx, cli, store, configured); err != nil {
+	if err := b.resetCryptoDevice(ctx, cli, configured); err != nil {
 		return true, err
 	}
 	return true, nil
 }
 
-// activateCryptoDevice selects how the appservice client identifies as its
-// device. MSC4326 device masquerading is preferred because homeservers with
-// MSC4190 device management reject appservice login; older homeservers fall
-// back to an appservice login for the same device.
+// activateCryptoDevice selects the configured device using MSC4326 device
+// masquerading. The appservice token remains the only credential source.
 func (b *Bot) activateCryptoDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID) error {
 	cli.DeviceID = deviceID
 	cli.SetAppServiceDeviceID = true
 	resp, err := cli.Whoami(ctx)
-	if err == nil && resp != nil && resp.UserID == b.service.BotUserID() && resp.DeviceID == deviceID {
-		return nil
+	if err != nil {
+		return fmt.Errorf("MSC4326 device masquerading failed: %w", err)
 	}
-	cli.SetAppServiceDeviceID = false
-	return b.service.LoginDevice(ctx, cli, deviceID, b.cfg.Matrix.DeviceName)
+	if resp == nil {
+		return errors.New("MSC4326 device masquerading returned an empty whoami response")
+	}
+	if resp.UserID != b.service.BotUserID() || resp.DeviceID != deviceID {
+		return fmt.Errorf("MSC4326 device masquerading returned user %q device %q, want %q/%q",
+			resp.UserID, resp.DeviceID, b.service.BotUserID(), deviceID)
+	}
+	return nil
 }
 
-// resetCryptoDevice replaces the configured E2EE device. MSC4190 device
-// management allows deleting and recreating the device directly with the
-// appservice token. Older homeservers fall back to appservice login and
-// uploading replacement device keys in place.
+// resetCryptoDevice replaces the configured E2EE device using MSC4190 device
+// management. A failed delete or create is returned directly: there is no
+// secondary login credential path to hide a homeserver incompatibility.
 func (b *Bot) resetCryptoDevice(
 	ctx context.Context,
 	cli *mautrix.Client,
-	store *crypto.SQLCryptoStore,
 	deviceID id.DeviceID,
 ) error {
 	cli.SetAppServiceDeviceID = false
 	deleteErr := cli.DeleteDevice(ctx, deviceID, &mautrix.ReqDeleteDevice[any]{})
-	if deleteErr == nil || errors.Is(deleteErr, mautrix.MNotFound) {
-		if err := cli.CreateDeviceMSC4190(ctx, deviceID, b.cfg.Matrix.DeviceName); err != nil {
-			return fmt.Errorf("create replacement E2EE device %q: %w", deviceID, err)
-		}
-		if err := b.activateCryptoDevice(ctx, cli, deviceID); err != nil {
-			return fmt.Errorf("activate replacement E2EE device %q: %w", deviceID, err)
-		}
-		return nil
+	if deleteErr != nil && !errors.Is(deleteErr, mautrix.MNotFound) {
+		return fmt.Errorf("delete stale E2EE device %q with MSC4190: %w", deviceID, deleteErr)
 	}
-	if !deviceManagementUnavailable(deleteErr) {
-		return fmt.Errorf("delete stale E2EE device %q: %w", deviceID, deleteErr)
+	if err := cli.CreateDeviceMSC4190(ctx, deviceID, b.cfg.Matrix.DeviceName); err != nil {
+		return fmt.Errorf("create replacement E2EE device %q with MSC4190: %w", deviceID, err)
 	}
-
-	if err := b.service.LoginDevice(ctx, cli, deviceID, b.cfg.Matrix.DeviceName); err != nil {
-		return fmt.Errorf("replace E2EE device %q: %v; appservice login fallback failed: %w", deviceID, deleteErr, err)
-	}
-	b.drainStaleOneTimeKeys(ctx, cli, deviceID)
-	return b.uploadReplacementCryptoKeys(ctx, cli, store)
-}
-
-func deviceManagementUnavailable(err error) bool {
-	if errors.Is(err, mautrix.MUnrecognized) {
-		return true
-	}
-	switch responseStatus(err) {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
-		return true
-	default:
-		return false
-	}
-}
-
-func responseStatus(err error) int {
-	var httpErr mautrix.HTTPError
-	if errors.As(err, &httpErr) && httpErr.Response != nil {
-		return httpErr.Response.StatusCode
-	}
-	var ptrErr *mautrix.HTTPError
-	if errors.As(err, &ptrErr) && ptrErr.Response != nil {
-		return ptrErr.Response.StatusCode
-	}
-	return 0
-}
-
-// drainStaleOneTimeKeys consumes old one-time keys so peers cannot claim keys
-// whose private halves disappeared with the previous local crypto store.
-func (b *Bot) drainStaleOneTimeKeys(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID) {
-	const maxDrain = 1000
-	userID := b.service.BotUserID()
-	req := &mautrix.ReqClaimKeys{
-		OneTimeKeys: mautrix.OneTimeKeysRequest{
-			userID: {deviceID: id.KeyAlgorithmSignedCurve25519},
-		},
-	}
-	for range maxDrain {
-		if ctx.Err() != nil {
-			return
-		}
-		resp, err := cli.ClaimKeys(ctx, req)
-		if err != nil {
-			b.log.Warn().Err(err).Str("device_id", deviceID.String()).Msg("failed to clear stale E2EE one-time keys")
-			return
-		}
-		if resp == nil || len(resp.OneTimeKeys[userID][deviceID]) == 0 {
-			return
-		}
-	}
-	b.log.Warn().Str("device_id", deviceID.String()).Msg("stopped clearing stale E2EE one-time keys at limit")
-}
-
-// uploadReplacementCryptoKeys replaces the device keys stored on the
-// homeserver when the server does not support MSC4190 device recreation.
-func (b *Bot) uploadReplacementCryptoKeys(
-	ctx context.Context,
-	cli *mautrix.Client,
-	store *crypto.SQLCryptoStore,
-) error {
-	stateStore, ok := cli.StateStore.(crypto.StateStore)
-	if !ok || stateStore == nil {
-		return errors.New("client state store does not support crypto")
-	}
-	machine := crypto.NewOlmMachine(cli, &b.log, store, stateStore)
-	defer machine.Destroy()
-	if err := machine.Load(ctx); err != nil {
-		return fmt.Errorf("load replacement Olm account: %w", err)
-	}
-	if err := machine.ShareKeys(ctx, -1); err != nil {
-		return fmt.Errorf("upload replacement E2EE device keys: %w", err)
+	if err := b.activateCryptoDevice(ctx, cli, deviceID); err != nil {
+		return fmt.Errorf("activate replacement E2EE device %q: %w", deviceID, err)
 	}
 	return nil
 }

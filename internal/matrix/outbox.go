@@ -155,12 +155,12 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	if o.bot.IsEncrypted(roomID) {
 		crypto := o.bot.Crypto()
 		if crypto == nil {
-			o.fail(ctx, rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
+			o.fail(rec, fmt.Errorf("room is encrypted but E2EE is not available; refusing to send plaintext"), true)
 			return
 		}
 		encrypted, err := crypto.Encrypt(ctx, roomID, evtType, content)
 		if err != nil {
-			o.fail(ctx, rec, fmt.Errorf("encrypt message: %w", err), false)
+			o.fail(rec, fmt.Errorf("encrypt message: %w", err), false)
 			return
 		}
 		sendType = event.EventEncrypted
@@ -172,7 +172,7 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	resp, err := cli.SendMessageEvent(sendCtx, roomID, sendType, sendContent,
 		mautrix.ReqSendEvent{TransactionID: rec.GetString(pb.FieldTxnID)})
 	if err != nil {
-		o.fail(ctx, rec, err, isPermanentSendError(err))
+		o.fail(rec, err, isPermanentSendError(err))
 		return
 	}
 
@@ -184,29 +184,7 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	}
 }
 
-func (o *Outbox) fail(ctx context.Context, rec *core.Record, err error, permanent bool) {
-	if isAuthError(err) && o.bot.cfg.Matrix.E2EE {
-		// Appservice re-authentication is automatic. Do not consume delivery
-		// attempts or dead-letter messages while the token is being replaced.
-		if cli := o.bot.Client(); cli != nil {
-			o.wg.Add(1)
-			go func() {
-				defer o.wg.Done()
-				retryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
-				if rerr := o.bot.recoverAuth(retryCtx, cli); rerr != nil {
-					o.log.Warn().Err(rerr).Msg("appservice re-authentication failed")
-				}
-			}()
-		}
-		rec.Set(pb.FieldStatus, pb.OutboxFailed)
-		rec.Set(pb.FieldLastError, "Matrix appservice authentication rejected: "+err.Error())
-		rec.Set(pb.FieldNextAttemptAt, time.Now().UTC().Add(5*time.Second))
-		if serr := o.bot.app.Save(rec); serr != nil {
-			o.log.Warn().Err(serr).Msg("failed to park outbox row during appservice re-authentication")
-		}
-		return
-	}
+func (o *Outbox) fail(rec *core.Record, err error, permanent bool) {
 	attempts := rec.GetInt(pb.FieldAttempts) + 1
 	rec.Set(pb.FieldAttempts, attempts)
 	rec.Set(pb.FieldLastError, err.Error())

@@ -172,10 +172,7 @@ func parseRTCMembership(evt *event.Event, now time.Time) (string, CallMember, bo
 			return "", CallMember{}, false
 		}
 	}
-	if membership == "join" && !validRTCSlotID(slotID, appType) {
-		return "", CallMember{}, false
-	}
-	if appType != "" && !validRTCSlotID(slotID, appType) {
+	if (membership == "join" || appType != "") && !validRTCSlotID(slotID, appType) {
 		return "", CallMember{}, false
 	}
 	expiresAt, order, ok := stickyMembershipWindow(evt, now)
@@ -231,12 +228,11 @@ func slotAllowsRTCApplication(encryptedRoom bool, slot CallSlot, member CallMemb
 }
 
 func retainCallMembers(existing map[string]CallMember, now time.Time) map[string]CallMember {
-	retained := make(map[string]CallMember)
+	retained := make(map[string]CallMember, len(existing))
 	for key, member := range existing {
-		if member.UserID != "" && member.ExpiresAt.After(now) {
-			retained[key] = member
-		}
+		retained[key] = member
 	}
+	pruneCallMembers(retained, now)
 	return retained
 }
 

@@ -52,7 +52,6 @@ type Bot struct {
 	processor         *appserviceProcessor
 	stickyDecrypt     stickyDecryptCache
 	workers           sync.Once
-	authMu            sync.Mutex
 	transactionsReady atomic.Bool
 
 	settingsMu sync.RWMutex
@@ -475,16 +474,8 @@ func (b *Bot) authenticate(ctx context.Context, cli *mautrix.Client) error {
 	return nil
 }
 
-func (b *Bot) recoverAuth(ctx context.Context, cli *mautrix.Client) error {
-	b.authMu.Lock()
-	defer b.authMu.Unlock()
-	if !b.cfg.Matrix.E2EE {
-		return errors.New("appservice as_token was rejected; update the registration and restart")
-	}
-	if err := b.service.LoginDevice(ctx, cli, b.configuredDeviceID(), b.cfg.Matrix.DeviceName); err != nil {
-		return err
-	}
-	return b.authenticate(ctx, cli)
+func (b *Bot) recoverAuth() error {
+	return errors.New("appservice as_token was rejected; update the registration and restart")
 }
 
 func isAuthError(err error) bool {
@@ -518,7 +509,7 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 			failures++
 			if isAuthError(err) {
 				b.log.Warn().Err(err).Msg("appservice authentication rejected; re-authenticating device")
-				if rerr := b.recoverAuth(ctx, cli); rerr != nil {
+				if rerr := b.recoverAuth(); rerr != nil {
 					return fmt.Errorf("sync authentication: %w", rerr)
 				}
 				b.syncErr.Store("")

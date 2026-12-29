@@ -334,43 +334,6 @@ func (s *Service) NewClient(timeout time.Duration) *mautrix.Client {
 	return cli
 }
 
-// AppserviceLoginRequest builds the m.login.application_service request used
-// to create or reuse the bot's E2EE device.
-func (s *Service) AppserviceLoginRequest(deviceID id.DeviceID, displayName string) *mautrix.ReqLogin {
-	return &mautrix.ReqLogin{
-		Type: mautrix.AuthTypeAppservice,
-		Identifier: mautrix.UserIdentifier{
-			Type: mautrix.IdentifierTypeUser,
-			User: string(s.botUserID),
-		},
-		DeviceID:                 deviceID,
-		InitialDeviceDisplayName: displayName,
-		StoreCredentials:         true,
-	}
-}
-
-// LoginDevice authenticates the bot as a specific device with the static
-// appservice as_token, creating the device if needed or reusing it.
-func (s *Service) LoginDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID, displayName string) error {
-	if cli == nil {
-		return errors.New("matrix client is nil")
-	}
-	cli.AccessToken = s.reg.AppToken
-	cli.SetAppServiceUserID = true
-	cli.DeviceID = deviceID
-	_, err := cli.Login(ctx, s.AppserviceLoginRequest(deviceID, displayName))
-	if err != nil {
-		return fmt.Errorf("appservice device login: %w", err)
-	}
-	if cli.UserID != s.botUserID {
-		return fmt.Errorf("appservice login returned user %s, expected %s", cli.UserID, s.botUserID)
-	}
-	if cli.DeviceID != deviceID {
-		return fmt.Errorf("appservice login returned device %s, expected %s", cli.DeviceID, deviceID)
-	}
-	return nil
-}
-
 // handleTransaction authenticates and (in transactions mode) synchronously
 // processes homeserver pushes before acknowledging them. In sync mode no
 // handler is installed and events are processed exactly once through /sync.

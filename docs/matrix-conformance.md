@@ -20,7 +20,8 @@ MSC4203 owns to-device delivery. Its historical unstable JSON prefix still
 contains `msc2409` because the proposal was split from MSC2409; it is not an
 MSC2409 feature. MSC3202 owns device-list and key-count transaction extensions.
 MSC4326 owns per-request device masquerading, while MSC4190 owns device
-creation and deletion.
+creation and deletion. The appservice `as_token` is the only credential path;
+Butler does not fall back to `m.login.application_service` device tokens.
 
 Butler does not publish fallback one-time keys, so it accepts MSC3202 fallback
 key usage reports but has no crypto state to update for them.

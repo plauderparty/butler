@@ -377,7 +377,7 @@ func (b *Bot) prepareSyncFilter(ctx context.Context, cli *mautrix.Client) (strin
 		}
 		b.log.Warn().Err(err).Msg("cannot prepare sync filter; retrying")
 		if isAuthError(err) {
-			if rerr := b.recoverAuth(ctx, cli); rerr != nil {
+			if rerr := b.recoverAuth(); rerr != nil {
 				return "", fmt.Errorf("sync filter authentication: %w", rerr)
 			}
 			continue
@@ -413,7 +413,7 @@ func (b *Bot) catchUpSync(ctx context.Context, cli *mautrix.Client) error {
 		}
 		if err != nil {
 			if isAuthError(err) {
-				if rerr := b.recoverAuth(ctx, cli); rerr != nil {
+				if rerr := b.recoverAuth(); rerr != nil {
 					return fmt.Errorf("catch-up sync authentication: %w", rerr)
 				}
 				continue
