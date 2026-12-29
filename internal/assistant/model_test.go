@@ -15,7 +15,7 @@ import (
 	"github.com/plauderparty/butler/internal/config"
 )
 
-func TestModelClientSendsConstrainedNonStreamingRequest(t *testing.T) {
+func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -26,7 +26,7 @@ func TestModelClientSendsConstrainedNonStreamingRequest(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"action\":\"reply\",\"text\":\"ok\"}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"butler_probe_show","arguments":"{\"who\":\"kalle\"}"}}]}}]}`))
 	}))
 	defer server.Close()
 	cfg := config.Defaults().Assistant
@@ -34,20 +34,54 @@ func TestModelClientSendsConstrainedNonStreamingRequest(t *testing.T) {
 	cfg.Timeout = 2 * time.Second
 	cfg.MaxTokens = 111
 	client := newModelClient(cfg)
-	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, json.RawMessage(`{"anyOf":[]}`))
-	if err != nil || got != `{"action":"reply","text":"ok"}` {
-		t.Fatalf("Complete = %q, %v", got, err)
+	tools := []modelTool{{
+		Name: "butler_probe_show", Description: "Show state",
+		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
+	}}
+	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, tools)
+	if err != nil || got.Call == nil || got.Call.Name != "butler_probe_show" || got.Call.Arguments["who"] != "kalle" {
+		t.Fatalf("Complete = %+v, %v", got, err)
 	}
 	if body["stream"] != false || body["temperature"] != float64(0) || body["max_tokens"] != float64(111) {
 		t.Fatalf("request options = %#v", body)
 	}
-	format := body["response_format"].(map[string]any)
-	if format["type"] != "json_schema" || format["json_schema"].(map[string]any)["name"] != "butler_action" {
-		t.Fatalf("response_format = %#v", format)
+	if _, ok := body["response_format"]; ok {
+		t.Fatalf("legacy response_format still sent: %#v", body["response_format"])
+	}
+	if body["tool_choice"] != "auto" {
+		t.Fatalf("tool_choice = %#v", body["tool_choice"])
+	}
+	wireTools, ok := body["tools"].([]any)
+	if !ok || len(wireTools) != 1 {
+		t.Fatalf("tools = %#v", body["tools"])
+	}
+	function := wireTools[0].(map[string]any)["function"].(map[string]any)
+	if function["name"] != "butler_probe_show" || function["parameters"] == nil {
+		t.Fatalf("tool schema = %#v", function)
 	}
 	kwargs := body["chat_template_kwargs"].(map[string]any)
 	if kwargs["enable_thinking"] != false {
 		t.Fatalf("chat_template_kwargs = %#v", kwargs)
+	}
+}
+
+func TestModelClientParsesTextReplyAndRejectsMultipleToolCalls(t *testing.T) {
+	response := `{"choices":[{"message":{"content":"hello"}}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(response))
+	}))
+	defer server.Close()
+	cfg := config.Defaults().Assistant
+	cfg.BaseURL = server.URL
+	cfg.Timeout = 2 * time.Second
+	client := newModelClient(cfg)
+	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil)
+	if err != nil || got.Reply != "hello" || got.Call != nil {
+		t.Fatalf("Complete = %+v, %v", got, err)
+	}
+	response = `{"choices":[{"message":{"content":null,"tool_calls":[{"type":"function","function":{"name":"a","arguments":"{}"}},{"type":"function","function":{"name":"b","arguments":"{}"}}]}}]}`
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil); err == nil {
+		t.Fatal("accepted multiple tool calls")
 	}
 }
 
@@ -66,7 +100,7 @@ func TestModelClientDoesNotFollowRedirects(t *testing.T) {
 	cfg.BaseURL = redirect.URL
 	cfg.Timeout = 2 * time.Second
 	client := newModelClient(cfg)
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, json.RawMessage(`{}`)); err == nil {
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, nil); err == nil {
 		t.Fatal("redirected model request succeeded")
 	}
 	if targetHits.Load() != 0 {

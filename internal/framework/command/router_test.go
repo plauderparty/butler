@@ -30,6 +30,8 @@ import (
 type probeFeature struct {
 	calls        []*feature.CommandContext
 	defaultCalls []*feature.CommandContext
+	spaceCalls   []*feature.CommandContext
+	spaceChanges []*feature.CommandContext
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
@@ -75,6 +77,26 @@ func (p *probeFeature) Register(h *feature.Host) error {
 		return err
 	}
 	if err := h.Command(feature.CommandSpec{
+		Name: "spaceshow", Summary: "show one Space", Effect: feature.EffectReadOnly,
+		Targets: []feature.Kind{feature.KindSpace},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.spaceCalls = append(p.spaceCalls, c)
+			return feature.Response{Text: "space show ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "spacechange", Summary: "change one Space", Effect: feature.EffectChange,
+		Targets: []feature.Kind{feature.KindSpace},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.spaceChanges = append(p.spaceChanges, c)
+			return feature.Response{Text: "space change ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
 		Name: "hidden", Summary: "hidden from chat", Effect: feature.EffectReadOnly, HiddenFromChat: true,
 		Handler: func(_ context.Context, _ *feature.CommandContext) (feature.Response, error) {
 			return feature.Response{Text: "hidden ok"}, nil
@@ -110,6 +132,7 @@ type harness struct {
 	probe *probeFeature
 	chat  *chatCapture
 	store *frameworkstore.Store
+	clock time.Time
 }
 
 func newHarness(t *testing.T) *harness {
@@ -128,7 +151,9 @@ func newHarness(t *testing.T) *harness {
 	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, store); err != nil {
 		t.Fatal(err)
 	}
-	return &harness{fx: fx, sp: sp, reg: reg, probe: probe, store: store, cmd: commands.New(fx.Bot, sp, reg, log)}
+	h := &harness{fx: fx, sp: sp, reg: reg, probe: probe, store: store, cmd: commands.New(fx.Bot, sp, reg, log), clock: time.Unix(1000, 0)}
+	h.cmd.SetNow(func() time.Time { h.clock = h.clock.Add(2 * time.Second); return h.clock })
+	return h
 }
 
 func (h *harness) enableChat() {
@@ -243,7 +268,7 @@ func TestDirectChatPromptsForTarget(t *testing.T) {
 		t.Fatal("command without target must not execute in DM")
 	}
 	prompt := h.lastReply(t, dm)
-	if !contains(prompt, "needs a target") || !contains(prompt, string(root)) {
+	if !contains(prompt, "Which Space or room") || !contains(prompt, string(root)) {
 		t.Fatalf("prompt = %q", prompt)
 	}
 	h.message(t, dm, owner, "1")
@@ -469,9 +494,14 @@ func TestChatDirectAdmissionUsesOwnerOrOperator(t *testing.T) {
 	opDM := id.RoomID("!dm-op:test")
 	testsupport.Room(t, h.fx.Bot, opDM, "DM", "room", event.JoinRuleInvite, operator, map[id.UserID]int{operator: 100})
 	h.fx.Bot.UpdateRoomMeta(opDM, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	if !h.cmd.ChatActorAllowed(opDM, operator, true) {
+		t.Fatal("global operator was not admitted to direct chat")
+	}
+	// With no concrete authorized target the operator gets no misleading
+	// command list and no model request.
 	h.message(t, opDM, operator, "hello")
-	if len(h.chat.offers) != 2 {
-		t.Fatalf("operator DM not offered: %+v", h.chat.offers)
+	if len(h.chat.offers) != 1 {
+		t.Fatalf("operator without targets was offered commands: %+v", h.chat.offers)
 	}
 }
 
@@ -487,12 +517,12 @@ func chatMsg(t *testing.T, h *harness, room id.RoomID, sender id.UserID, body st
 	return commands.ChatMessage{Event: evt, RoomID: room, Actor: sender, Body: body, Length: utf8.RuneCountInString(body), IsDM: info.IsDM(), Received: time.Now()}
 }
 
-func TestChatActionReadOnlyExecutesAndMutationConfirms(t *testing.T) {
+func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	// Add argument-bearing and mutating probe commands.
 	h := newHarness(t)
 	h.enableChat()
 	root, _, owner, _ := setupSpace(t, h)
-	resp, sent := h.cmd.SubmitChatAction(context.Background(), chatMsg(t, h, root, owner, "show"), commands.ChatAction{
+	resp, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, root, owner, "show"), commands.ToolCall{
 		Feature: "probe", Command: "show", Arguments: map[string]string{},
 	})
 	if !sent || resp != "ok" || len(h.probe.calls) != 1 {
@@ -501,8 +531,8 @@ func TestChatActionReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 
 	// Confirmation is sender-scoped and successful only for the same actor.
 	confirm := chatMsg(t, h, root, owner, "run it")
-	action := commands.ChatAction{Feature: "probe", Command: "run", Arguments: map[string]string{"who": "kalle"}}
-	preview, sent := h.cmd.SubmitChatAction(context.Background(), confirm, action)
+	action := commands.ToolCall{Feature: "probe", Command: "run", Arguments: map[string]string{"who": "kalle"}}
+	preview, sent := h.cmd.SubmitToolCall(context.Background(), confirm, action)
 	if !sent || !contains(preview, "Reply yes") || len(h.probe.defaultCalls) != 0 {
 		t.Fatalf("mutation ran before confirmation: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.defaultCalls))
 	}
@@ -524,7 +554,7 @@ func TestChatActionReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	}
 }
 
-func TestChatTargetPromptInDMAndCancellation(t *testing.T) {
+func TestToolCallTargetPromptInDMAndCancellation(t *testing.T) {
 	h := newHarness(t)
 	h.enableChat()
 	root, channel, owner, _ := setupSpace(t, h)
@@ -533,8 +563,8 @@ func TestChatTargetPromptInDMAndCancellation(t *testing.T) {
 	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
 
 	msg := chatMsg(t, h, dm, owner, "show")
-	reply, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "show"})
-	if !sent || !contains(reply, "needs a target") || len(h.probe.calls) != 0 {
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"})
+	if !sent || !contains(reply, "Which Space or room") || len(h.probe.calls) != 0 {
 		t.Fatalf("missing target prompt: sent=%v reply=%q calls=%d", sent, reply, len(h.probe.calls))
 	}
 	// Cancellation consumes the prompt without invoking the model.
@@ -543,7 +573,7 @@ func TestChatTargetPromptInDMAndCancellation(t *testing.T) {
 		t.Fatal("cancel was not consumed")
 	}
 	// A second proposal can be resolved with the room ID.
-	_, _ = h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "show"})
+	_, _ = h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"})
 	target := chatMsg(t, h, dm, owner, string(channel))
 	if !h.cmd.HandleChatFollowUp(context.Background(), target) {
 		t.Fatal("target reply was not consumed")
@@ -563,7 +593,7 @@ func TestChatConfirmationRechecksRoleBeforeExecuting(t *testing.T) {
 	testsupport.Room(t, h.fx.Bot, room, "Room", "room", event.JoinRuleInvite, founder,
 		map[id.UserID]int{founder: 100, operator: 50})
 	msg := chatMsg(t, h, room, operator, "change")
-	reply, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{Feature: "probe", Command: "run"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "run"})
 	if !sent || !contains(reply, "Reply yes") {
 		t.Fatalf("preview = %q sent=%v", reply, sent)
 	}
@@ -584,26 +614,21 @@ func TestChatConfirmationRechecksRoleBeforeExecuting(t *testing.T) {
 	}
 }
 
-func TestChatActionExplicitTargetUsesNormalResolutionAndRoleChecks(t *testing.T) {
+func TestToolCallsNeverCarryModelTargetsAndUseLocationScope(t *testing.T) {
 	h := newHarness(t)
 	h.enableChat()
-	root, channel, owner, _ := setupSpace(t, h)
-	msg := chatMsg(t, h, root, owner, "show channel")
-	_, sent := h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{
-		Feature: "probe", Command: "show", Target: &commands.ChatTarget{Kind: spaces.KindRoom, Reference: string(channel)},
-	})
-	if !sent || len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != channel {
-		t.Fatalf("explicit target failed: sent=%v calls=%+v", sent, h.probe.calls)
+	_, channel, owner, _ := setupSpace(t, h)
+	h.message(t, channel, owner, "!butler probe show")
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != channel {
+		t.Fatalf("default room target failed: %+v reply=%s", h.probe.calls, h.lastReply(t, channel))
 	}
-	before := len(h.probe.calls)
-	_, _ = h.cmd.SubmitChatAction(context.Background(), msg, commands.ChatAction{
-		Feature: "probe", Command: "show", Target: &commands.ChatTarget{Kind: spaces.KindSpace, Reference: string(channel)},
-	})
-	if len(h.probe.calls) != before {
-		t.Fatal("mismatched target kind executed")
+	// A channel belongs to its enclosing Space and current room; the chat
+	// command in a Space still resolves to that Space without a model target.
+	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, channel, owner, "show"), commands.ToolCall{Feature: "probe", Command: "show"})
+	if !sent || len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != channel {
+		t.Fatalf("unique in-scope target failed: sent=%v calls=%+v", sent, h.probe.calls)
 	}
 }
-
 func TestPerCommandAccessUsesMatrixRoleOfTargetScope(t *testing.T) {
 	h := newHarness(t)
 	root, channel, owner, _ := setupSpace(t, h)
@@ -624,8 +649,8 @@ func TestPerCommandAccessUsesMatrixRoleOfTargetScope(t *testing.T) {
 	}
 	h.message(t, channel, owner, "!butler probe owneronly --room "+string(standalone))
 	// Space owner of the channel is not owner of an unrelated standalone room.
-	if got := h.lastReply(t, channel); !contains(got, "Permission denied") {
-		t.Fatalf("unrelated Space owner ran a room-scoped command: %q", got)
+	if got := h.lastReply(t, channel); !contains(got, "outside this conversation") {
+		t.Fatalf("unrelated Space owner reached a target outside the conversation scope: %q", got)
 	}
 }
 
@@ -668,7 +693,7 @@ func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
 		t.Fatalf("chat policy allow did not offer message: %d", len(h.chat.offers))
 	}
 	view := h.cmd.ChatView(h.chat.offers[0])
-	if len(view.Commands) != 1 || view.Commands[0].Spec.Name != "show" {
+	if len(view.Commands) != 1 || view.Commands[0].Command != "show" {
 		t.Fatalf("filtered chat view leaked commands: %+v", view.Commands)
 	}
 	_ = root

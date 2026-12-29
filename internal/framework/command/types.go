@@ -9,7 +9,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	"github.com/plauderparty/butler/internal/spaces"
 )
 
 type pendingKey struct {
@@ -18,15 +17,18 @@ type pendingKey struct {
 }
 
 type pendingCommand struct {
-	feature   string
-	command   string
-	arguments framework.Arguments
-	expires   time.Time
+	feature    string
+	command    string
+	arguments  framework.Arguments
+	candidates []targetChoice
+	expires    time.Time
 }
 
 // ChatMessage is an eligible natural-language message admitted by the router.
 // Body has mentions removed and whitespace normalised. Feature is non-empty
 // when a feature-owned chat trigger addressed that feature specifically.
+// FollowUp marks a reply to a framework-owned target or confirmation prompt;
+// follow-ups never invoke the model or consume an AI request cooldown.
 type ChatMessage struct {
 	Event        *event.Event
 	RoomID       id.RoomID
@@ -38,20 +40,16 @@ type ChatMessage struct {
 	Feature      string
 	Mode         framework.ChatMode
 	Conversation string
+	FollowUp     bool
 }
 
-// ChatTarget optionally overrides the target inferred from the source room.
-type ChatTarget struct {
-	Kind      spaces.Kind
-	Reference string
-}
-
-// ChatAction is the untrusted structured proposal returned by the assistant.
-type ChatAction struct {
+// ToolCall is an untrusted command proposal emitted by the assistant. It
+// contains no actor, role, source room or target: those come only from the
+// authenticated Matrix message that triggered the model request.
+type ToolCall struct {
 	Feature   string
 	Command   string
 	Arguments map[string]string
-	Target    *ChatTarget
 }
 
 // ChatHandler runs the optional model-backed conversation worker. The router
@@ -61,11 +59,16 @@ type ChatHandler interface {
 	RecordExchange(conversation, userText, botText string)
 }
 
-// ChatCommand is one command visible to the model for a specific message.
+// ChatCommand is one command exposed to the model for a specific message. It
+// contains no authority of its own; SubmitToolCall revalidates everything.
 type ChatCommand struct {
-	ID       string
-	Manifest framework.Manifest
-	Spec     framework.CommandSpec
+	ID         string
+	Feature    string
+	Command    string
+	Summary    string
+	Parameters []framework.Parameter
+	Effect     framework.Effect
+	Where      string
 }
 
 // ChatView is the filtered, per-message capability view given to the model.
@@ -81,16 +84,23 @@ type ChatView struct {
 }
 
 type preparedCommand struct {
-	feature    string
-	command    string
-	arguments  framework.Arguments
-	targetKind spaces.Kind
-	targetID   id.RoomID
+	feature      string
+	command      string
+	arguments    framework.Arguments
+	targetKind   framework.Kind
+	targetID     id.RoomID
+	mode         framework.ChatMode
+	conversation string
 }
 
 type pendingChatTarget struct {
-	action  ChatAction
-	expires time.Time
+	feature      string
+	command      string
+	arguments    framework.Arguments
+	candidates   []targetChoice
+	mode         framework.ChatMode
+	conversation string
+	expires      time.Time
 }
 
 type pendingChatConfirm struct {

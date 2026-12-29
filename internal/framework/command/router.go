@@ -17,14 +17,16 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	access "github.com/plauderparty/butler/internal/framework/access"
 	"github.com/plauderparty/butler/internal/framework/work"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/richtext"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
-const commandTimeout = 2 * time.Minute
+const (
+	commandTimeout  = 2 * time.Minute
+	commandCooldown = time.Second
+)
 
 type Router struct {
 	bot      *matrix.Bot
@@ -32,8 +34,9 @@ type Router struct {
 	registry *framework.Registry
 	log      zerolog.Logger
 
-	actorLimit *work.RateLimiter
-	roomLimit  *work.RateLimiter
+	actorLimit  *work.RateLimiter
+	roomLimit   *work.RateLimiter
+	commandGate *work.CooldownGate
 
 	mu             sync.Mutex
 	pending        map[pendingKey]pendingCommand
@@ -49,11 +52,21 @@ func New(bot *matrix.Bot, sp *spaces.Service, registry *framework.Registry, log 
 		log:            log.With().Str("component", "commands").Logger(),
 		actorLimit:     work.NewRateLimiter(30, 5, 2048),
 		roomLimit:      work.NewRateLimiter(60, 10, 1024),
+		commandGate:    work.NewCooldownGate(commandCooldown, 4096),
 		pending:        make(map[pendingKey]pendingCommand),
 		pendingTarget:  make(map[pendingKey]pendingChatTarget),
 		pendingConfirm: make(map[pendingKey]pendingChatConfirm),
 		now:            time.Now,
 	}
+}
+
+// SetNow controls time for pending expiry and command cooldowns. It exists for
+// deterministic tests, matching the framework RateLimiter helper.
+func (r *Router) SetNow(fn func() time.Time) {
+	r.mu.Lock()
+	r.now = fn
+	r.mu.Unlock()
+	r.commandGate.SetNow(fn)
 }
 
 // SetChat enables the optional natural-language bridge.
@@ -96,14 +109,18 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		r.handleCommand(ctx, evt, isDM, strings.TrimSpace(strings.TrimPrefix(body, "!butler")))
 		return
 	}
-	if isDM {
-		if pending, ok := r.takePending(key); ok {
-			r.resolveDMReply(ctx, evt, pending, body)
-			return
-		}
+	if pending, ok := r.takePending(key); ok {
+		r.resolvePendingReply(ctx, evt, isDM, pending, body)
+		return
 	}
 	chat := r.chatHandler()
 	if chat == nil {
+		return
+	}
+	// A pending chat target/confirmation is answered by the actor with a
+	// plain reply, including in group rooms where no new mention is needed.
+	if msg, ok := r.followUpMessage(evt, body, isDM); ok {
+		chat.Offer(msg)
 		return
 	}
 	msg, ok := r.chatMessage(evt, body, isDM)
@@ -219,92 +236,128 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.reply(ctx, evt, fmt.Sprintf("%s\nUsage: %s", err.Error(), commandUsage(featureKey, spec)))
 		return
 	}
-	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
+	o, ok := r.originForEvent(evt, isDM)
+	if !ok {
+		r.reply(ctx, evt, "I am not joined to this room, so I cannot determine a target.")
+		return
+	}
 	if explicit != nil {
-		target, err := r.resolveTarget(ctx, *explicit)
+		target, err := r.resolveExplicitTarget(ctx, o, *explicit)
 		if err != nil {
 			r.reply(ctx, evt, "Target error: "+err.Error())
 			return
 		}
-		r.execute(ctx, evt, manifest, spec, target, arguments, "command")
+		r.execute(ctx, evt, o, manifest, spec, target, arguments, "command")
+		return
+	}
+	choices := r.commandTargets(o, manifest, spec)
+	if len(choices) == 0 {
+		r.reply(ctx, evt, r.noTargetReply(o, manifest, spec))
 		return
 	}
 	if !isDM {
-		info, ok := r.bot.RoomInfo(evt.RoomID)
-		if !ok || info.Membership != event.MembershipJoin {
-			r.reply(ctx, evt, "I am not joined to this room, so I cannot determine a target. Use --space or --room explicitly.")
+		if selected, ok := currentChoice(o, choices); ok {
+			r.execute(ctx, evt, o, manifest, spec, r.targetByChoice(ctx, selected), arguments, "command")
 			return
 		}
-		target := spaces.Target{Kind: spaces.KindFor(info), ID: info.RoomID}
-		r.execute(ctx, evt, manifest, spec, r.expand(ctx, target), arguments, "command")
-		return
+		if r.currentKindAllowed(o, spec) {
+			// The current room/Space type is the default. Never fall through
+			// to a parent Space merely because the actor lacks local authority.
+			info, _ := r.bot.RoomInfo(o.RoomID)
+			_, problem := r.invocationError(o, manifest, spec, framework.Target{Kind: spaces.KindFor(info), ID: info.RoomID})
+			r.reply(ctx, evt, problem)
+			return
+		}
+		if len(choices) == 1 {
+			r.execute(ctx, evt, o, manifest, spec, r.targetByChoice(ctx, choices[0]), arguments, "command")
+			return
+		}
 	}
-	if r.setPending(key, pendingCommand{feature: featureKey, command: command, arguments: arguments, expires: r.now().Add(pendingTTL)}) {
-		r.reply(ctx, evt, r.targetPrompt(evt.Sender, manifest, spec))
+	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
+	choices = capChoices(choices)
+	if r.setPending(key, pendingCommand{
+		feature: manifest.Key, command: spec.Name, arguments: arguments,
+		candidates: choices, expires: r.now().Add(pendingTTL),
+	}) {
+		r.reply(ctx, evt, r.targetPrompt(manifest, spec, choices))
 	} else {
 		r.reply(ctx, evt, "Too many pending requests. Finish or cancel an earlier request first.")
 	}
 }
 
-func (r *Router) resolveDMReply(ctx context.Context, evt *event.Event, pending pendingCommand, text string) {
+func (r *Router) noTargetReply(o origin, manifest framework.Manifest, spec framework.CommandSpec) string {
+	if !o.IsDM {
+		for _, loc := range r.locationTargets(o.RoomID) {
+			if !r.targetAllowed(spec, loc.Kind) {
+				continue
+			}
+			_, problem := r.invocationError(o, manifest, spec, framework.Target{Kind: loc.Kind, ID: loc.ID})
+			if problem != "" {
+				return problem
+			}
+		}
+		need := "Space"
+		if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {
+			need = "room"
+		}
+		return fmt.Sprintf("This command requires a %s target, but this conversation is not inside one. Use a direct chat with Butler to choose an authorized target.", need)
+	}
+	return fmt.Sprintf("Permission denied: no authorized target is available for %s.", manifest.Name)
+}
+
+func (r *Router) resolvePendingReply(ctx context.Context, evt *event.Event, isDM bool, pending pendingCommand, text string) {
+	answer := strings.ToLower(strings.TrimSpace(text))
+	if answer == "no" || answer == "cancel" {
+		r.reply(ctx, evt, "Cancelled.")
+		return
+	}
 	spec, manifest, ok := r.registry.Command(pending.feature, pending.command)
 	if !ok {
 		r.reply(ctx, evt, "That command is no longer available.")
 		return
 	}
-	target, err := r.targetFromDMReply(ctx, evt.Sender, manifest, spec, strings.TrimSpace(text))
+	o, ok := r.originForEvent(evt, isDM)
+	if !ok {
+		r.reply(ctx, evt, "I am not joined to this room anymore.")
+		return
+	}
+	target, err := r.resolveTargetReply(ctx, o, strings.TrimSpace(text), pending.candidates)
 	if err != nil {
 		key := pendingKey{room: evt.RoomID, actor: evt.Sender}
 		pending.expires = r.now().Add(pendingTTL)
 		r.setPending(key, pending)
-		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a Space/room ID, #alias:server, or listed number.")
+		r.reply(ctx, evt, "I could not resolve that target: "+err.Error()+". Please reply with a listed number, Space/room ID, #alias:server, or cancel.")
 		return
 	}
-	r.execute(ctx, evt, manifest, spec, target, pending.arguments, "command")
+	r.execute(ctx, evt, o, manifest, spec, target, pending.arguments, "command")
 }
 
-func (r *Router) invocationError(spec framework.CommandSpec, manifest framework.Manifest, target framework.Target, actor id.UserID, sourceRoom id.RoomID, isDM bool) (access.Role, string) {
-	if !r.targetAllowed(spec, target.Kind) {
-		need := "a Space"
-		if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {
-			need = "a room"
-		}
-		return access.Member, fmt.Sprintf("This command requires %s target. Use --space <id-or-alias> or --room <id-or-alias>.", need)
-	}
-	if !isDM {
-		if ok, reason := r.channelPolicy(manifest, sourceRoom, spec.Name, false); !ok {
-			return access.Member, "Permission denied: " + reason + "."
-		}
-	}
-	required := spec.MinimumRole(manifest)
-	role := r.roleFor(actor, target.Kind, target.ID, spec)
-	if !role.AtLeast(required) {
-		return role, fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
-	}
-	return role, ""
-}
-
-func (r *Router) execute(ctx context.Context, evt *event.Event, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, origin string) (string, bool) {
-	info, _ := r.bot.RoomInfo(evt.RoomID)
-	isDM := info.IsDM()
-	role, problem := r.invocationError(spec, manifest, target, evt.Sender, evt.RoomID, isDM)
+// execute is the single command execution boundary. Every surface reaches it
+// only after resolving a target, and it revalidates scope, policy and role
+// before the per-actor command gate and feature callback.
+func (r *Router) execute(ctx context.Context, evt *event.Event, o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target, args framework.Arguments, originLabel string) (string, bool) {
+	role, problem := r.invocationError(o, manifest, spec, target)
 	if problem != "" {
-		return r.send(ctx, evt, problem, origin)
+		return r.send(ctx, evt, problem, originLabel)
 	}
+	if !r.commandGate.TryStart(string(o.Actor)) {
+		return r.send(ctx, evt, "Please wait a second before running another command.", originLabel)
+	}
+	defer r.commandGate.Finish(string(o.Actor))
 	cctx := &framework.CommandContext{
-		Feature: manifest.Key, Actor: evt.Sender, Role: role,
-		SourceRoom: evt.RoomID, InDM: isDM, Target: target, Arguments: args,
+		Feature: manifest.Key, Actor: o.Actor, Role: role,
+		SourceRoom: o.RoomID, InDM: o.IsDM, Target: target, Arguments: args,
 	}
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	resp, err := spec.Handler(runCtx, cctx)
 	if err != nil {
-		return r.send(ctx, evt, "Error: "+err.Error(), origin)
+		return r.send(ctx, evt, "Error: "+err.Error(), originLabel)
 	}
 	if strings.TrimSpace(resp.Text) == "" {
 		return "", false
 	}
-	return r.send(ctx, evt, resp.Text, origin)
+	return r.send(ctx, evt, resp.Text, originLabel)
 }
 
 func (r *Router) reply(ctx context.Context, evt *event.Event, text string) {
@@ -326,5 +379,3 @@ func (r *Router) send(ctx context.Context, evt *event.Event, text, origin string
 func (r *Router) SendChatText(ctx context.Context, evt *event.Event, text string) (string, bool) {
 	return r.send(ctx, evt, text, "assistant")
 }
-
-// SubmitChatAction validates an assistant-proposed command against the same

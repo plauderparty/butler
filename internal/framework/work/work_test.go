@@ -71,3 +71,51 @@ func TestFairQueueRotatesKeysAndEnforcesPerKeyBound(t *testing.T) {
 		t.Fatal("take on closed context returned item")
 	}
 }
+
+func TestCooldownGateEnforcesIntervalAndSingleFlight(t *testing.T) {
+	now := time.Unix(100, 0)
+	gate := NewCooldownGate(time.Second, 2)
+	gate.SetNow(func() time.Time { return now })
+	if !gate.TryStart("a") {
+		t.Fatal("initial start rejected")
+	}
+	if gate.TryStart("a") {
+		t.Fatal("concurrent start accepted")
+	}
+	now = now.Add(500 * time.Millisecond)
+	gate.Finish("a")
+	if gate.TryStart("a") {
+		t.Fatal("cooldown interval was not respected after finish")
+	}
+	if !gate.TryStart("b") {
+		t.Fatal("other key was blocked")
+	}
+	gate.Finish("b")
+	now = now.Add(500 * time.Millisecond)
+	if !gate.TryStart("a") {
+		t.Fatal("start rejected after cooldown")
+	}
+	gate.Finish("a")
+	now = now.Add(time.Second)
+	if !gate.TryStart("c") {
+		t.Fatal("freed key slot was not reusable")
+	}
+}
+
+func TestCooldownGateFailsClosedWhenFull(t *testing.T) {
+	now := time.Unix(100, 0)
+	gate := NewCooldownGate(time.Hour, 1)
+	gate.SetNow(func() time.Time { return now })
+	if !gate.TryStart("a") {
+		t.Fatal("initial key rejected")
+	}
+	if gate.TryStart("b") {
+		t.Fatal("new key accepted while map was full")
+	}
+	gate.Finish("a")
+	now = now.Add(2 * time.Hour)
+	gate.Finish("b")
+	if !gate.TryStart("b") {
+		t.Fatal("expired key did not free capacity")
+	}
+}

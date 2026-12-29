@@ -4,8 +4,10 @@ package command
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
@@ -90,4 +92,56 @@ func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, co
 		return false, "chat is disabled for this feature in this channel"
 	}
 	return true, ""
+}
+
+// invocationError verifies the trusted location scope, channel policy and
+// Matrix role for a concrete target. It is shared by typed commands, AI tool
+// calls and confirmations so no caller can widen its own authority.
+func (r *Router) invocationError(o origin, manifest framework.Manifest, spec framework.CommandSpec, target framework.Target) (access.Role, string) {
+	if !r.targetAllowed(spec, target.Kind) {
+		need := "a Space"
+		if len(spec.Targets) == 1 && spec.Targets[0] == spaces.KindRoom {
+			need = "a room"
+		}
+		return access.Member, fmt.Sprintf("This command requires %s target.", need)
+	}
+	if o.IsDM {
+		if !r.targetAvailableInDM(target.Kind, target.ID) {
+			return access.Member, fmt.Sprintf("Target error: %s is not an available target.", target.ID)
+		}
+	} else {
+		if !r.targetInSourceScope(o, target) {
+			return access.Member, fmt.Sprintf("Target error: %s is outside this conversation's scope. Use a direct chat to manage another Space.", target.ID)
+		}
+		if ok, reason := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
+			return access.Member, "Permission denied: " + reason + "."
+		}
+	}
+	required := spec.MinimumRole(manifest)
+	role := r.roleFor(o.Actor, target.Kind, target.ID, spec)
+	if !role.AtLeast(required) {
+		return role, fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
+	}
+	return role, ""
+}
+
+func (r *Router) chatTargetByID(o origin, kind spaces.Kind, roomID id.RoomID) (framework.Target, string) {
+	info, ok := r.bot.RoomInfo(roomID)
+	if !ok {
+		return framework.Target{}, fmt.Sprintf("Target error: %s is not known to Butler", roomID)
+	}
+	if info.Membership != event.MembershipJoin {
+		return framework.Target{}, fmt.Sprintf("Target error: butler is not joined to %s", roomID)
+	}
+	if spaces.KindFor(info) != kind {
+		return framework.Target{}, fmt.Sprintf("Target error: %s does not match the requested target type", roomID)
+	}
+	if o.IsDM {
+		if !r.targetAvailableInDM(kind, roomID) {
+			return framework.Target{}, fmt.Sprintf("Target error: %s is not an available target", roomID)
+		}
+	} else if !r.targetInSourceScope(o, framework.Target{Kind: kind, ID: roomID}) {
+		return framework.Target{}, fmt.Sprintf("Target error: %s is outside this conversation's scope", roomID)
+	}
+	return framework.Target{Kind: kind, ID: roomID}, ""
 }

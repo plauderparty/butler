@@ -70,11 +70,29 @@ func (p *testProbe) Register(h *feature.Host) error {
 	})
 }
 
+type fakeToolCall struct {
+	Name      string
+	Arguments string
+}
+
+type fakeResponse struct {
+	Content   string
+	ToolCalls []fakeToolCall
+}
+
+func reply(text string) fakeResponse { return fakeResponse{Content: text} }
+
+func tool(name string, args map[string]string) fakeResponse {
+	raw, _ := json.Marshal(args)
+	return fakeResponse{ToolCalls: []fakeToolCall{{Name: name, Arguments: string(raw)}}}
+}
+
 type fakeModel struct {
 	mu        sync.Mutex
 	ready     bool
-	responses []string
+	responses []fakeResponse
 	requests  [][]chatMessage
+	toolLists [][]map[string]any
 	health    int
 	inference int
 }
@@ -94,25 +112,39 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/chat/completions":
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			Messages []chatMessage `json:"messages"`
+			Messages []chatMessage    `json:"messages"`
+			Tools    []map[string]any `json:"tools"`
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		f.health++
 		f.requests = append(f.requests, req.Messages)
+		f.toolLists = append(f.toolLists, req.Tools)
 		if len(f.responses) == 0 {
 			f.inference++
 			f.mu.Unlock()
 			http.Error(w, "failed", http.StatusInternalServerError)
 			return
 		}
-		content := f.responses[0]
+		response := f.responses[0]
 		f.responses = f.responses[1:]
 		f.inference++
 		f.mu.Unlock()
+		message := map[string]any{"content": response.Content}
+		if len(response.ToolCalls) > 0 {
+			message["content"] = nil
+			calls := make([]any, 0, len(response.ToolCalls))
+			for i, call := range response.ToolCalls {
+				calls = append(calls, map[string]any{
+					"id": fmt.Sprintf("call-%d", i), "type": "function",
+					"function": map[string]any{"name": call.Name, "arguments": call.Arguments},
+				})
+			}
+			message["tool_calls"] = calls
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
+			"choices": []any{map[string]any{"message": message}},
 		})
 	default:
 		http.NotFound(w, r)
@@ -149,14 +181,14 @@ type assistantFixture struct {
 	seq    int
 }
 
-func newAssistantFixture(t *testing.T, responses ...string) *assistantFixture {
+func newAssistantFixture(t *testing.T, responses ...fakeResponse) *assistantFixture {
 	t.Helper()
 	return newAssistantFixtureMode(t, "", responses...)
 }
 
-func newAssistantFixtureMode(t *testing.T, mode feature.ChatMode, responses ...string) *assistantFixture {
+func newAssistantFixtureMode(t *testing.T, mode feature.ChatMode, responses ...fakeResponse) *assistantFixture {
 	t.Helper()
-	model := &fakeModel{ready: true, responses: append([]string(nil), responses...)}
+	model := &fakeModel{ready: true, responses: append([]fakeResponse(nil), responses...)}
 	server := httptest.NewServer(model)
 	t.Cleanup(server.Close)
 
@@ -181,6 +213,10 @@ func newAssistantFixtureMode(t *testing.T, mode feature.ChatMode, responses ...s
 	cfg.Timeout = 5 * time.Second
 	svc := New(cfg, router, log)
 	router.SetChat(svc)
+	now := time.Unix(1000, 0)
+	advance := func() time.Time { now = now.Add(2 * time.Second); return now }
+	router.SetNow(advance)
+	svc.SetNow(advance)
 	room := id.RoomID("!room:test")
 	roomB := id.RoomID("!other:test")
 	owner := id.UserID("@owner:test")
@@ -226,9 +262,9 @@ func (f *assistantFixture) process(t *testing.T, room id.RoomID, actor id.UserID
 
 func TestAssistantSharesShortRoomHistoryButIsolatesRooms(t *testing.T) {
 	f := newAssistantFixture(t,
-		`{"action":"reply","text":"Hello there"}`,
-		`{"action":"command","command":"probe.show","arguments":{}}`,
-		`{"action":"reply","text":"Other room"}`,
+		reply("Hello there"),
+		tool("butler_probe_show", map[string]string{}),
+		reply("Other room"),
 	)
 	f.process(t, f.room, f.owner, "hi")
 	if got := f.lastReply(t, f.room); got != "Hello there" {
@@ -268,7 +304,7 @@ func TestAssistantSharesShortRoomHistoryButIsolatesRooms(t *testing.T) {
 }
 
 func TestLongMessageWarningOnlyWhenReadyAndRejectedMessageNotRemembered(t *testing.T) {
-	f := newAssistantFixture(t, `{"action":"reply","text":"accepted"}`)
+	f := newAssistantFixture(t, reply("accepted"))
 	long := strings.Repeat("a", 256)
 	f.model.mu.Lock()
 	f.model.ready = false
@@ -324,7 +360,7 @@ func TestInferenceFailureIsSilent(t *testing.T) {
 }
 
 func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T) {
-	f := newAssistantFixture(t, `{"action":"command","command":"probe.change","arguments":{}}`)
+	f := newAssistantFixture(t, tool("butler_probe_change", map[string]string{}))
 	f.process(t, f.room, f.owner, "change it")
 	preview := f.lastReply(t, f.room)
 	if !strings.Contains(preview, "Reply yes to confirm") || len(f.probe.calls) != 0 {
@@ -347,7 +383,7 @@ func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T)
 }
 
 func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
-	f := newAssistantFixture(t, `{"action":"command","command":"not-a-command"}`)
+	f := newAssistantFixture(t, tool("butler_probe_missing", map[string]string{}))
 	f.process(t, f.room, f.owner, "do something")
 	if got := f.lastReply(t, f.room); !strings.Contains(got, "Use !butler help") {
 		t.Fatalf("fallback = %q", got)
@@ -376,27 +412,24 @@ func TestRoomHistoryIsBoundedByCountAndTTL(t *testing.T) {
 	}
 }
 
-func TestDecodeDecisionIsStrict(t *testing.T) {
-	catalog := map[string]commandDef{"probe.show": {id: "probe.show"}}
-	for _, bad := range []string{
-		`{"action":"command","command":"unknown"}`,
-		`{"action":"reply","text":"x","command":"probe.show"}`,
-		`{"action":"reply","text":"x","extra":1}`,
-		`{"action":"reply","text":"x"} {"action":"reply","text":"y"}`,
-		`{"action":"command","command":"probe.show","target":{"kind":"planet","reference":"x"}}`,
-	} {
-		if _, err := decodeDecision(bad, catalog); err == nil {
-			t.Fatalf("accepted invalid action %s", bad)
-		}
+func TestToolArgumentDecodingIsStrict(t *testing.T) {
+	if args, err := decodeToolArguments(""); err != nil || len(args) != 0 {
+		t.Fatalf("empty arguments = %#v, %v", args, err)
 	}
-	dec, err := decodeDecision(`{"action":"command","command":"probe.show","target":{"kind":"room","reference":"!r:test"}}`, catalog)
-	if err != nil || dec.command.Target == nil || dec.command.Target.Reference != "!r:test" {
-		t.Fatalf("valid action rejected: %+v %v", dec, err)
+	if args, err := decodeToolArguments(`{"who":"kalle"}`); err != nil || args["who"] != "kalle" {
+		t.Fatalf("valid arguments = %#v, %v", args, err)
+	}
+	for _, bad := range []string{
+		`[]`, `{"who":1}`, `{"who":"a"} {"who":"b"}`, `null trailing`, `{"who":"a"`,
+	} {
+		if _, err := decodeToolArguments(bad); err == nil {
+			t.Fatalf("accepted invalid arguments %q", bad)
+		}
 	}
 }
 
 func TestStartWorkerConsumesOfferedMessages(t *testing.T) {
-	f := newAssistantFixture(t, `{"action":"reply","text":"from worker"}`)
+	f := newAssistantFixture(t, reply("from worker"))
 	ctx, cancel := context.WithCancel(context.Background())
 	f.svc.Start(ctx)
 	msg := f.message(t, f.room, f.owner, "hello")
@@ -423,8 +456,8 @@ func TestStartWorkerConsumesOfferedMessages(t *testing.T) {
 
 func TestOriginatorChatModeIsolatesRequesterHistory(t *testing.T) {
 	f := newAssistantFixtureMode(t, feature.ChatOriginator,
-		`{"action":"reply","text":"first reply"}`,
-		`{"action":"reply","text":"second reply"}`,
+		reply("first reply"),
+		reply("second reply"),
 	)
 	f.process(t, f.room, f.owner, "first")
 	if got := f.lastReply(t, f.room); got != "first reply" {
@@ -445,20 +478,131 @@ func TestOriginatorChatModeIsolatesRequesterHistory(t *testing.T) {
 	}
 }
 
-func TestHiddenCommandsNeverEnterPromptOrSchema(t *testing.T) {
-	f := newAssistantFixture(t, `{"action":"reply","text":"ok"}`)
+func TestHiddenCommandsNeverEnterTools(t *testing.T) {
+	f := newAssistantFixture(t, reply("ok"))
 	f.process(t, f.room, f.owner, "hello")
-	requests := f.model.requestsSnapshot()
-	if len(requests) != 1 {
-		t.Fatalf("requests = %d", len(requests))
+	f.model.mu.Lock()
+	tools := fmt.Sprint(f.model.toolLists[0])
+	f.model.mu.Unlock()
+	if strings.Contains(tools, "probe_hidden") || strings.Contains(tools, "probe.hidden") {
+		t.Fatalf("hidden command leaked into tools: %s", tools)
 	}
-	for _, msg := range requests[0] {
-		if strings.Contains(msg.Content, "probe.hidden") {
-			t.Fatalf("hidden command leaked into prompt: %+v", requests[0])
-		}
-	}
-	reply, sent := f.router.SubmitChatAction(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ChatAction{Feature: "probe", Command: "hidden"})
+	reply, sent := f.router.SubmitToolCall(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ToolCall{Feature: "probe", Command: "hidden"})
 	if !sent || !strings.Contains(reply, "not available") {
 		t.Fatalf("hidden command proposal was not rejected: sent=%t reply=%q", sent, reply)
+	}
+}
+
+func TestToolSchemaHasNoTargetAndDescribesLocationAndConfirmation(t *testing.T) {
+	f := newAssistantFixture(t, reply("ok"))
+	f.process(t, f.room, f.owner, "hello")
+	f.model.mu.Lock()
+	tools := append([]map[string]any(nil), f.model.toolLists[0]...)
+	f.model.mu.Unlock()
+	var show, change map[string]any
+	for _, tool := range tools {
+		fn := tool["function"].(map[string]any)
+		switch fn["name"] {
+		case "butler_probe_show":
+			show = fn
+		case "butler_probe_change":
+			change = fn
+		}
+	}
+	if show == nil || change == nil {
+		t.Fatalf("expected show and change tools: %#v", tools)
+	}
+	for _, fn := range []map[string]any{show, change} {
+		params := fn["parameters"].(map[string]any)
+		props := params["properties"].(map[string]any)
+		if _, exists := props["target"]; exists {
+			t.Fatalf("model tool exposes a target argument: %#v", fn)
+		}
+		if !strings.Contains(fn["description"].(string), "this room") {
+			t.Fatalf("tool does not describe its location: %#v", fn["description"])
+		}
+	}
+	if !strings.Contains(change["description"].(string), "confirm") {
+		t.Fatalf("mutation does not describe confirmation: %q", change["description"])
+	}
+}
+
+func TestUnknownToolCallFallsBackWithoutExecuting(t *testing.T) {
+	f := newAssistantFixture(t, tool("butler_probe_missing", map[string]string{}))
+	f.process(t, f.room, f.owner, "do something")
+	if got := f.lastReply(t, f.room); !strings.Contains(got, "Use !butler help") {
+		t.Fatalf("fallback = %q", got)
+	}
+	if len(f.probe.calls) != 0 {
+		t.Fatal("unknown tool executed a command")
+	}
+}
+
+func TestMultipleToolCallsAreRejected(t *testing.T) {
+	response := fakeResponse{ToolCalls: []fakeToolCall{
+		{Name: "butler_probe_show", Arguments: "{}"},
+		{Name: "butler_probe_change", Arguments: "{}"},
+	}}
+	f := newAssistantFixture(t, response)
+	f.process(t, f.room, f.owner, "do both")
+	records, _ := f.fx.App.FindAllRecords(pb.CollectionOutbox)
+	if len(records) != 0 {
+		t.Fatalf("multiple tool calls produced replies: %d", len(records))
+	}
+	if len(f.probe.calls) != 0 {
+		t.Fatal("multiple tool calls executed commands")
+	}
+}
+
+func TestAssistantRequestCooldownAndSingleFlight(t *testing.T) {
+	f := newAssistantFixture(t, reply("ok"), reply("second"))
+	now := time.Unix(5000, 0)
+	f.svc.SetNow(func() time.Time { return now })
+	first := f.message(t, f.room, f.owner, "one")
+	second := f.message(t, f.roomB, f.owner, "two")
+	f.svc.Offer(first)
+	if f.svc.queue.Len() != 1 {
+		t.Fatalf("first offer not queued: %d", f.svc.queue.Len())
+	}
+	f.svc.Offer(second)
+	if f.svc.queue.Len() != 1 {
+		t.Fatalf("in-flight request was queued: %d", f.svc.queue.Len())
+	}
+	// Even after the interval, the same actor cannot queue a concurrent job.
+	now = now.Add(10 * time.Second)
+	f.svc.Offer(second)
+	if f.svc.queue.Len() != 1 {
+		t.Fatalf("concurrent request passed the single-flight gate: %d", f.svc.queue.Len())
+	}
+	// Completion releases single-flight, and the cooldown is measured from
+	// the accepted request's start, which has now elapsed.
+	f.svc.requests.Finish(string(f.owner))
+	f.svc.Offer(second)
+	if f.svc.queue.Len() != 2 {
+		t.Fatalf("request not admitted after completion: %d", f.svc.queue.Len())
+	}
+}
+
+func TestFrameworkFollowUpNeverFallsThroughToModel(t *testing.T) {
+	f := newAssistantFixture(t, tool("butler_probe_change", map[string]string{}))
+	f.process(t, f.room, f.owner, "change it")
+	if f.model.calls() != 1 || len(f.probe.calls) != 0 {
+		t.Fatalf("preview calls=%d commands=%d", f.model.calls(), len(f.probe.calls))
+	}
+	// An unrelated answer to a pending confirmation is consumed by the
+	// framework. It must not reach the model or execute the command.
+	f.process(t, f.room, f.owner, "what?")
+	if f.model.calls() != 1 {
+		t.Fatalf("confirmation reply reached the model: calls=%d", f.model.calls())
+	}
+	if got := f.lastReply(t, f.room); !strings.Contains(got, "reply yes") {
+		t.Fatalf("unexpected-answer reply = %q", got)
+	}
+	if len(f.probe.calls) != 0 {
+		t.Fatal("unexpected answer executed the command")
+	}
+	f.process(t, f.room, f.owner, "yes")
+	if f.model.calls() != 1 || len(f.probe.calls) != 1 {
+		t.Fatalf("confirmation calls=%d commands=%d", f.model.calls(), len(f.probe.calls))
 	}
 }

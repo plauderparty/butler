@@ -116,3 +116,19 @@ func (r *Router) takeChatConfirm(key pendingKey) (pendingChatConfirm, bool) {
 	}
 	return p, true
 }
+
+// hasChatFollowUp peeks without consuming. The router uses it to route a
+// plain "yes" or target number in a group before normal mention/trigger
+// parsing, because the actor is answering a prompt Butler itself sent.
+func (r *Router) hasChatFollowUp(key pendingKey) (pendingChatTarget, pendingChatConfirm, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prunePendingLocked(r.now())
+	if p, ok := r.pendingTarget[key]; ok {
+		return p, pendingChatConfirm{}, true
+	}
+	if p, ok := r.pendingConfirm[key]; ok {
+		return pendingChatTarget{}, p, true
+	}
+	return pendingChatTarget{}, pendingChatConfirm{}, false
+}
