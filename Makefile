@@ -34,7 +34,7 @@ DOCKER_GO := $(DOCKER) run --rm \
 	$(GO_IMAGE)
 
 .PHONY: help build build-bin test test-race vet fmt fmt-check lint vuln deps-check deps-update ui-css \
-	env registration dev up down restart logs ps pull backup restore version-bump release-check release-test \
+	env registration dev up down restart logs ps pull up-ai down-ai logs-ai backup restore version-bump release-check release-test \
 	prune-releases clean
 
 help: ## Show this help (default)
@@ -147,6 +147,15 @@ ps: ## Show container status
 
 pull: ## Pull the released image
 	$(COMPOSE) pull butler
+
+up-ai: env ## Start the stack with the optional local assistant overlay
+	VERSION=$(VERSION) COMMIT=$(COMMIT) BUILD_DATE=$(BUILD_DATE) $(COMPOSE) -f docker-compose.yml -f docker-compose.ai.yml up -d --build
+
+down-ai: ## Stop the stack including the assistant overlay
+	$(COMPOSE) -f docker-compose.yml -f docker-compose.ai.yml down
+
+logs-ai: ## Follow bot and assistant logs from the overlay stack
+	$(COMPOSE) -f docker-compose.yml -f docker-compose.ai.yml logs -f --tail=200 butler ai
 
 backup: ## Stop the bot and archive ./data (offline, consistent)
 	@mkdir -p backups

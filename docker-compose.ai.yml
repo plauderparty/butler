@@ -1,0 +1,65 @@
+# Optional local assistant overlay. Use it with the main stack via
+#   make up-ai
+# or source versions.env first and run:
+#   docker compose -f docker-compose.yml -f docker-compose.ai.yml up -d
+#
+# The model server is never published to the host. Butler talks to it over the
+# dedicated "ai" network; explicit !butler commands keep working if the model
+# is downloading, restarting or unavailable.
+services:
+  butler:
+    environment:
+      AI_CHAT_ENABLED: "true"
+      AI_CHAT_URL: http://ai:8080
+    networks:
+      default: {}
+      ai: {}
+
+  ai:
+    image: ghcr.io/ggml-org/llama.cpp:${LLAMA_CPP_VERSION:?LLAMA_CPP_VERSION is required (run via make up-ai or source versions.env)}
+    # The official image provides curl, sha256sum and /app/llama-server. The
+    # mounted entrypoint replaces its default entrypoint.
+    entrypoint: ["/bin/sh", "/app/butler-ai-start.sh"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 1.0
+    mem_limit: 1536m
+    pids_limit: 128
+    volumes:
+      - ./deploy/ai/start.sh:/app/butler-ai-start.sh:ro
+      - ai_models:/models
+    environment:
+      # All model variables are part of this service's config, so changing the
+      # model in .env and running `docker compose ... up -d` recreates the
+      # container. The entrypoint verifies the new file, deletes superseded
+      # models and only then execs llama-server.
+      AI_MODEL_URL: ${AI_MODEL_URL:?AI_MODEL_URL is required in .env}
+      AI_MODEL_SHA256: ${AI_MODEL_SHA256:?AI_MODEL_SHA256 is required in .env}
+      HOME: /tmp
+      TMPDIR: /tmp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    networks:
+      - ai
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  ai:
+    driver: bridge
+
+volumes:
+  ai_models:
