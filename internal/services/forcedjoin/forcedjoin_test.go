@@ -3,6 +3,8 @@
 package forcedjoin_test
 
 import (
+	"net/http"
+	"slices"
 	"testing"
 
 	"maunium.net/go/mautrix/id"
@@ -26,11 +28,63 @@ func TestJoinAuthFailureIsCapabilityFailure(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	hs := testsupport.NewFakeHomeserver(t)
 	hs.ForceAvailable = true
+	hs.SetAdminProbeStatus(http.StatusForbidden)
+	hs.SetAdminJoinStatus(http.StatusForbidden)
 	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
 	svc := forcedjoin.New(fx.Bot)
-	hs.SetAdminJoinStatus(403)
 	err := svc.JoinLocalUser(t.Context(), id.RoomID("!room:test"), fx.Bot.UserID())
 	if err == nil || !forcedjoin.IsCapabilityError(err) {
 		t.Fatalf("auth failure not classified as capability failure: %v", err)
+	}
+}
+
+func TestJoinForwardsViaServers(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = true
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	svc := forcedjoin.New(fx.Bot)
+	room := id.RoomID("!remote:remote.test")
+	err := svc.JoinLocalUser(t.Context(), room, fx.Bot.UserID(), " remote.test ", "other.test", "", "remote.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := hs.AdminJoinCalls()
+	if len(calls) != 1 {
+		t.Fatalf("admin join calls = %d, want 1", len(calls))
+	}
+	if calls[0].RoomID != room || calls[0].UserID != fx.Bot.UserID() {
+		t.Fatalf("admin join call = %+v", calls[0])
+	}
+	if want := []string{"remote.test", "other.test"}; !slices.Equal(calls[0].ServerName, want) {
+		t.Fatalf("server_name = %#v, want %#v", calls[0].ServerName, want)
+	}
+}
+
+func TestJoinRoomNotFoundIsRoomSpecificFailure(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = true
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	svc := forcedjoin.New(fx.Bot)
+	room := id.RoomID("!unknown:remote.test")
+	hs.SetAdminJoinResponseFor(room, http.StatusNotFound, "M_NOT_FOUND", "Room is unknown to this server")
+	err := svc.JoinLocalUser(t.Context(), room, fx.Bot.UserID())
+	if err == nil || forcedjoin.IsCapabilityError(err) {
+		t.Fatalf("room resolution failure classified as capability failure: %v", err)
+	}
+}
+
+func TestJoinForbiddenWithWorkingAdminIsRoomSpecificFailure(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = true
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	svc := forcedjoin.New(fx.Bot)
+	room := id.RoomID("!banned:test")
+	hs.SetAdminJoinResponseFor(room, http.StatusForbidden, "M_FORBIDDEN", "You are banned from the room.")
+	err := svc.JoinLocalUser(t.Context(), room, fx.Bot.UserID())
+	if err == nil || forcedjoin.IsCapabilityError(err) {
+		t.Fatalf("room-specific forbidden error classified as capability failure: %v", err)
 	}
 }

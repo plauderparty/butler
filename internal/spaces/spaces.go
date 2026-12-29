@@ -8,7 +8,6 @@ package spaces
 import (
 	"context"
 	"sort"
-	"strings"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/event"
@@ -112,7 +111,7 @@ func (s *Service) Child(parentID, childID id.RoomID) (Child, bool) {
 
 func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.RoomID) Child {
 	ref := parent.SpaceChildren[childID]
-	via := usableServers(ref.Via)
+	via := matrixid.UniqueServerNames(ref.Via)
 	if len(via) == 0 {
 		server := matrixid.ServerName(string(childID))
 		if server == "" {
@@ -128,23 +127,6 @@ func (s *Service) child(parentID id.RoomID, parent matrix.RoomInfo, childID id.R
 		child.Reciprocal = reciprocal(childID, childInfo, parentID, parent)
 	}
 	return child
-}
-
-func usableServers(servers []string) []string {
-	out := make([]string, 0, len(servers))
-	seen := make(map[string]struct{}, len(servers))
-	for _, server := range servers {
-		server = strings.TrimSpace(server)
-		if server == "" {
-			continue
-		}
-		if _, ok := seen[server]; ok {
-			continue
-		}
-		seen[server] = struct{}{}
-		out = append(out, server)
-	}
-	return out
 }
 
 // reciprocal checks mutual parent/child declarations. Routing metadata such
@@ -243,6 +225,22 @@ func (s *Service) hasDeclaredParent(roomID id.RoomID, info matrix.RoomInfo) bool
 		}
 	}
 	return false
+}
+
+// IsHomeserverAdminRoom reports whether roomID is this homeserver's admin
+// room (#admins:<server>). Membership in that room grants server-admin rights
+// on Tuwunel, so follow features must never enroll users into it or treat it
+// as a managed child room.
+func (s *Service) IsHomeserverAdminRoom(roomID id.RoomID) bool {
+	info, ok := s.bot.RoomInfo(roomID)
+	if !ok || info.Alias == "" {
+		return false
+	}
+	server := matrixid.ServerName(string(s.bot.UserID()))
+	if server == "" {
+		server = s.bot.Config().Matrix.ServerName
+	}
+	return server != "" && string(info.Alias) == "#admins:"+server
 }
 
 func (s *Service) joined(roomID id.RoomID, actor id.UserID) bool {

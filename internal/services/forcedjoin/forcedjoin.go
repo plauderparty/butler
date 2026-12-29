@@ -19,6 +19,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/matrixid"
 )
 
 var (
@@ -32,7 +33,7 @@ func IsCapabilityError(err error) bool {
 	return errors.Is(err, ErrNotServerAdmin) || errors.Is(err, ErrUnsupported)
 }
 
-func classifyAdminStatus(status int, err error) error {
+func classifyProbeStatus(status int, err error) error {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return fmt.Errorf("%w: %v", ErrNotServerAdmin, err)
@@ -49,6 +50,14 @@ func httpStatus(err error) int {
 		return 0
 	}
 	return httpErr.Response.StatusCode
+}
+
+func httpErrorCode(err error) string {
+	var httpErr mautrix.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.RespError == nil {
+		return ""
+	}
+	return httpErr.RespError.ErrCode
 }
 
 type Service struct {
@@ -75,12 +84,16 @@ func (s *Service) Availability(ctx context.Context) (bool, error) {
 	}
 	s.mu.Unlock()
 	ok, err := s.probe(ctx)
+	s.storeProbe(ok, err)
+	return ok, err
+}
+
+func (s *Service) storeProbe(ok bool, err error) {
 	s.mu.Lock()
 	s.checkedAt = time.Now()
 	s.available = ok
 	s.err = err
 	s.mu.Unlock()
-	return ok, err
 }
 
 func (s *Service) Invalidate() {
@@ -101,21 +114,59 @@ func (s *Service) probe(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if status := httpStatus(err); status != 0 {
-		return false, classifyAdminStatus(status, err)
+		return false, classifyProbeStatus(status, err)
 	}
 	return false, err
 }
 
+// classifyJoinError distinguishes loss of the admin capability from failures
+// that belong to one room or user, such as an unresolvable room, a ban or
+// missing invite permission. Only capability errors may disable forced joins
+// for subsequent rooms.
+func (s *Service) classifyJoinError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	status := httpStatus(err)
+	code := httpErrorCode(err)
+	switch {
+	case status == http.StatusMethodNotAllowed, code == mautrix.MUnrecognized.ErrCode:
+		return fmt.Errorf("%w: %v", ErrUnsupported, err)
+	case status == http.StatusNotFound && code == mautrix.MNotFound.ErrCode:
+		// Tuwunel reports an unknown/unresolvable room as M_NOT_FOUND. The
+		// admin endpoint itself is available.
+		return err
+	case status == http.StatusUnauthorized, status == http.StatusForbidden, status == http.StatusNotFound:
+		// The join endpoint uses the same authorization as the admin probe.
+		// Probe again to tell a missing admin capability from a room-specific
+		// rejection (for example a banned user or an invite permission error).
+		ok, probeErr := s.probe(ctx)
+		if !ok && IsCapabilityError(probeErr) {
+			s.storeProbe(false, probeErr)
+			return probeErr
+		}
+		if ok {
+			s.storeProbe(true, nil)
+		}
+		return err
+	default:
+		return err
+	}
+}
+
 // JoinLocalUser asks a Tuwunel homeserver to add a local user to a room.
-func (s *Service) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+// Optional via servers are forwarded as Tuwunel's server_name candidates so
+// the homeserver can resolve an otherwise unknown remote room.
+func (s *Service) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id.UserID, via ...string) error {
 	cli := s.bot.Client()
 	if cli == nil {
 		return errors.New("matrix client is not connected")
 	}
 	endpoint := s.adminURL("/_synapse/admin/v1/join/"+url.PathEscape(string(roomID)), "")
 	body := struct {
-		UserID string `json:"user_id"`
-	}{UserID: string(userID)}
+		UserID     string   `json:"user_id"`
+		ServerName []string `json:"server_name,omitempty"`
+	}{UserID: string(userID), ServerName: matrixid.UniqueServerNames(via)}
 	_, err := cli.MakeFullRequest(ctx, mautrix.FullRequest{
 		Method:          http.MethodPost,
 		URL:             endpoint,
@@ -126,10 +177,7 @@ func (s *Service) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID id
 	if err == nil {
 		return nil
 	}
-	if status := httpStatus(err); status != 0 {
-		return classifyAdminStatus(status, err)
-	}
-	return err
+	return s.classifyJoinError(ctx, err)
 }
 
 func (s *Service) adminURL(path, query string) string {

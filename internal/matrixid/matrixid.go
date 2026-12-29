@@ -96,6 +96,28 @@ func NormalizeUserID(raw, defaultServer string) (id.UserID, bool) {
 	return id.UserID(identifier.Raw), true
 }
 
+// UniqueServerNames returns trimmed, non-empty server names in first-seen
+// order with duplicates removed.
+func UniqueServerNames(servers []string) []string {
+	if len(servers) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(servers))
+	seen := make(map[string]struct{}, len(servers))
+	for _, server := range servers {
+		server = strings.TrimSpace(server)
+		if server == "" {
+			continue
+		}
+		if _, ok := seen[server]; ok {
+			continue
+		}
+		seen[server] = struct{}{}
+		out = append(out, server)
+	}
+	return out
+}
+
 // FromLink resolves a matrix: URI or http(s) matrix.to link to its primary
 // Matrix room alias, room ID or user ID. Event suffixes are ignored because
 // command arguments address the containing room or user.

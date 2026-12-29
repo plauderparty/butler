@@ -275,10 +275,18 @@ func (w *spaceWalker) run() {
 // followChild returns true when child is a verified joined sub-Space whose
 // children should be traversed.
 func (w *spaceWalker) followChild(parentID id.RoomID, child spaces.Child) bool {
+	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
+	if w.f.host.Spaces().IsHomeserverAdminRoom(child.RoomID) {
+		// Relinquish any previous claim without leaving: the bot may have
+		// been added to the server admin room manually to grant forced joins.
+		w.f.upsertRecord(w.spaceID, child.RoomID, false)
+		w.f.retries.Clear(key)
+		w.logSkip(child, key, "homeserver admin room is never followed")
+		return false
+	}
 	if !child.Known {
 		return w.followUnknown(parentID, child)
 	}
-	key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
 	if matrix.IsHydrationBlocked(child.Info) {
 		return w.retryHydration(parentID, child, key)
 	}
@@ -419,7 +427,7 @@ func (w *spaceWalker) queueJoin(child spaces.Child) {
 func (w *spaceWalker) forcedJoinChild(parentID id.RoomID, child spaces.Child, key retryKey) (spaces.Child, error) {
 	roomID := child.RoomID
 	w.f.reasons.Clear(key)
-	if err := w.f.forcedJoinBot(w.ctx, roomID); err != nil {
+	if err := w.f.forcedJoinBot(w.ctx, roomID, child.Via); err != nil {
 		if errors.Is(err, forcedjoin.ErrNotServerAdmin) {
 			w.forcedAvailable = false
 			w.f.host.ForcedJoin().Invalidate()
@@ -460,9 +468,9 @@ func (w *spaceWalker) logSkip(child spaces.Child, key retryKey, reason string) {
 		Msg("skipped Space child")
 }
 
-func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) error {
+func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID, via []string) error {
 	botID := f.host.Bot().UserID()
-	if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, botID); err != nil {
+	if err := f.host.ForcedJoin().JoinLocalUser(ctx, roomID, botID, via...); err != nil {
 		return err
 	}
 	if err := f.host.Bot().RefreshRoomState(ctx, roomID, matrix.JoinSourceFeatureBotFollow); err != nil {

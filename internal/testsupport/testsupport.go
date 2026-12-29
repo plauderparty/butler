@@ -155,20 +155,34 @@ type FakeStateEvent struct {
 	Content  map[string]any
 }
 
+// AdminJoinCall records one forced-join admin API request.
+type AdminJoinCall struct {
+	RoomID     id.RoomID
+	UserID     id.UserID
+	ServerName []string
+}
+
+type adminJoinResult struct {
+	status  int
+	errcode string
+	message string
+}
+
 // FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
 // feature tests. It records joins, invitations, forced joins and leaves.
 type FakeHomeserver struct {
 	Server         *httptest.Server
 	ForceAvailable bool
 
-	mu              sync.Mutex
-	joins           map[id.RoomID]int
-	leaves          map[id.RoomID]int
-	invites         map[id.RoomID]int
-	aliases         map[id.RoomAlias]id.RoomID
-	state           map[id.RoomID][]FakeStateEvent
-	adminJoinStatus map[id.RoomID]int
-	adminJoins      int
+	mu               sync.Mutex
+	joins            map[id.RoomID]int
+	leaves           map[id.RoomID]int
+	invites          map[id.RoomID]int
+	aliases          map[id.RoomAlias]id.RoomID
+	state            map[id.RoomID][]FakeStateEvent
+	probeStatus      int
+	adminJoinResults map[id.RoomID]adminJoinResult
+	adminJoinCalls   []AdminJoinCall
 }
 
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
@@ -176,7 +190,7 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	f := &FakeHomeserver{
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		aliases: map[id.RoomAlias]id.RoomID{}, state: map[id.RoomID][]FakeStateEvent{},
-		adminJoinStatus: map[id.RoomID]int{},
+		adminJoinResults: map[id.RoomID]adminJoinResult{},
 	}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -194,24 +208,38 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"room_id": room, "servers": []string{"test"}})
 		case strings.Contains(path, "/_synapse/admin/v2/users"):
-			if !f.ForceAvailable {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"errcode":"M_UNRECOGNIZED","error":"not supported"}`))
+			f.mu.Lock()
+			status := f.probeStatus
+			forceAvailable := f.ForceAvailable
+			f.mu.Unlock()
+			if status == 0 && !forceAvailable {
+				status = http.StatusNotFound
+			}
+			if status != 0 {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": fakeAdminErrCode(status), "error": "admin probe failed"})
 				return
 			}
 			_, _ = w.Write([]byte(`{"users":[]}`))
 		case strings.Contains(path, "/_synapse/admin/v1/join/"):
 			room := roomFromPath(path, "/_synapse/admin/v1/join/")
+			var body struct {
+				UserID     id.UserID `json:"user_id"`
+				ServerName []string  `json:"server_name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
-			f.adminJoins++
-			status := f.adminJoinStatus[room]
-			if status == 0 {
-				status = f.adminJoinStatus[""]
+			f.adminJoinCalls = append(f.adminJoinCalls, AdminJoinCall{
+				RoomID: room, UserID: body.UserID, ServerName: append([]string(nil), body.ServerName...),
+			})
+			result := f.adminJoinResults[room]
+			if result.status == 0 {
+				result = f.adminJoinResults[""]
 			}
 			f.mu.Unlock()
-			if status != 0 {
-				w.WriteHeader(status)
-				_, _ = w.Write([]byte(`{"errcode":"M_UNRECOGNIZED","error":"forced join unavailable"}`))
+			if result.status != 0 {
+				w.WriteHeader(result.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"errcode": result.errcode, "error": result.message})
 				return
 			}
 			_, _ = w.Write([]byte(`{}`))
@@ -280,19 +308,49 @@ func (f *FakeHomeserver) Invites(room id.RoomID) int {
 func (f *FakeHomeserver) AdminJoins() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.adminJoins
+	return len(f.adminJoinCalls)
+}
+
+func (f *FakeHomeserver) AdminJoinCalls() []AdminJoinCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]AdminJoinCall, len(f.adminJoinCalls))
+	for i, call := range f.adminJoinCalls {
+		out[i] = AdminJoinCall{
+			RoomID: call.RoomID, UserID: call.UserID,
+			ServerName: append([]string(nil), call.ServerName...),
+		}
+	}
+	return out
+}
+
+func (f *FakeHomeserver) SetAdminProbeStatus(status int) {
+	f.mu.Lock()
+	f.probeStatus = status
+	f.mu.Unlock()
 }
 
 func (f *FakeHomeserver) SetAdminJoinStatus(status int) {
+	f.SetAdminJoinResponseFor("", status, "", "forced join unavailable")
+}
+
+func (f *FakeHomeserver) SetAdminJoinResponseFor(room id.RoomID, status int, errcode, message string) {
+	if errcode == "" {
+		errcode = fakeAdminErrCode(status)
+	}
+	if message == "" {
+		message = "forced join unavailable"
+	}
 	f.mu.Lock()
-	f.adminJoinStatus[""] = status
+	f.adminJoinResults[room] = adminJoinResult{status: status, errcode: errcode, message: message}
 	f.mu.Unlock()
 }
 
-func (f *FakeHomeserver) SetAdminJoinStatusFor(room id.RoomID, status int) {
-	f.mu.Lock()
-	f.adminJoinStatus[room] = status
-	f.mu.Unlock()
+func fakeAdminErrCode(status int) string {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "M_FORBIDDEN"
+	}
+	return "M_UNRECOGNIZED"
 }
 
 func (f *FakeHomeserver) SetAlias(alias id.RoomAlias, room id.RoomID) {

@@ -2,7 +2,10 @@
 
 package matrixid
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseIdentifiers(t *testing.T) {
 	cases := []struct {
@@ -75,6 +78,16 @@ func TestNormalizeUserID(t *testing.T) {
 		if ok != tc.ok || string(got) != tc.want {
 			t.Errorf("NormalizeUserID(%q, %q) = %q, %v; want %q, %v", tc.raw, tc.server, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestUniqueServerNames(t *testing.T) {
+	got := UniqueServerNames([]string{" remote.test ", "", "other.test", "remote.test", "   "})
+	if want := []string{"remote.test", "other.test"}; !slices.Equal(got, want) {
+		t.Fatalf("UniqueServerNames() = %#v, want %#v", got, want)
+	}
+	if got := UniqueServerNames(nil); got != nil {
+		t.Fatalf("UniqueServerNames(nil) = %#v, want nil", got)
 	}
 }
 

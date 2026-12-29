@@ -266,6 +266,86 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	}
 }
 
+func TestJoinCommandExplainsRemoteUserInvite(t *testing.T) {
+	fx := newFixture(t, true)
+	remote := id.UserID("@kalle:remote.test")
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{string(remote)},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "invite (remote user; Tuwunel forced join only supports local users)") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if !contains(resp.Text, "Invited: 1") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 0 {
+		t.Fatalf("remote user used forced join: %d", fx.hs.AdminJoins())
+	}
+	if fx.hs.Invites(fx.channel) != 1 {
+		t.Fatalf("remote user invites = %d, want 1", fx.hs.Invites(fx.channel))
+	}
+}
+
+func TestJoinCommandContinuesForcingAfterRoomSpecificFailure(t *testing.T) {
+	fx := newFixture(t, true)
+	other := id.RoomID("!other:test")
+	testsupport.Room(t, fx.fx.Bot, other, "Other", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, other, true)
+	fx.hs.SetAdminJoinResponseFor(fx.channel, http.StatusNotFound, "M_NOT_FOUND", "Room is unknown to this server")
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root},
+		Args:   []string{"testuser"},
+	}
+	resp, err := fx.f.cmdJoin(context.Background(), ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(resp.Text, "Force-joined: 1") || !contains(resp.Text, "Failed: 1") || !contains(resp.Text, "Mode: forced join (Tuwunel)") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	if fx.hs.AdminJoins() != 2 {
+		t.Fatalf("admin joins = %d, want 2", fx.hs.AdminJoins())
+	}
+	if fx.hs.Invites(fx.channel)+fx.hs.Invites(other) != 0 {
+		t.Fatal("room-specific failure fell back to invites")
+	}
+}
+
+func TestHomeserverAdminRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
+	fx := newFixture(t, true)
+	admin := id.RoomID("!admin:test")
+	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Child(t, fx.fx.Bot, fx.root, admin, true)
+
+	cache := fx.f.spaceCache(context.Background(), fx.root)
+	if cache.targets[admin] {
+		t.Fatal("homeserver admin room included in member-follow targets")
+	}
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	if _, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionMemberJobs,
+		"room_id = {:r} && user_id = {:u}",
+		map[string]any{"r": string(admin), "u": string(fx.alice)}); err == nil {
+		t.Fatal("member-follow queued a job for the homeserver admin room")
+	}
+	for _, call := range fx.hs.AdminJoinCalls() {
+		if call.RoomID == admin {
+			t.Fatal("member-follow force-joined into the homeserver admin room")
+		}
+	}
+	if fx.hs.Invites(admin) != 0 {
+		t.Fatal("member-follow invited into the homeserver admin room")
+	}
+}
+
 func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 	fx := newFixture(t, false)
 	fx.f.reconcile(context.Background())

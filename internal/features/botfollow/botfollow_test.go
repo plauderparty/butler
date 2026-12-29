@@ -4,6 +4,7 @@ package botfollow
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -227,7 +228,7 @@ func TestPerRoomForcedJoinFailureDoesNotBlockSubSpace(t *testing.T) {
 	addChildRef(t, fx.fx.Bot, root, sub)
 	fx.hs.SetRoomState(sub, fakeRoomState("Sub", "space", event.JoinRuleInvite, fx.owner, []id.RoomID{root}, []id.RoomID{channel})...)
 	fx.hs.SetRoomState(channel, fakeRoomState("Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil)...)
-	fx.hs.SetAdminJoinStatusFor(bad, 404)
+	fx.hs.SetAdminJoinResponseFor(bad, 404, "M_NOT_FOUND", "Room is unknown to this server")
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +242,54 @@ func TestPerRoomForcedJoinFailureDoesNotBlockSubSpace(t *testing.T) {
 	badRec, ok := fx.f.record(root, bad)
 	if !ok || badRec.claimed {
 		t.Fatalf("failed child must be recorded unclaimed: %+v %v", badRec, ok)
+	}
+}
+
+func TestForcedJoinPassesChildViaServers(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	child := id.RoomID("!remote:remote.test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(child), map[string]any{"via": []string{"remote.test", "backup.test"}})
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 1 {
+		t.Fatalf("admin join calls = %d, want 1", len(calls))
+	}
+	if calls[0].RoomID != child {
+		t.Fatalf("admin join room = %s, want %s", calls[0].RoomID, child)
+	}
+	if want := []string{"remote.test", "backup.test"}; !slices.Equal(calls[0].ServerName, want) {
+		t.Fatalf("server_name = %#v, want %#v", calls[0].ServerName, want)
+	}
+}
+
+func TestHomeserverAdminRoomIsNeverFollowedOrManaged(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	admin := id.RoomID("!admin:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, admin, "Admins", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, admin, event.StateCanonicalAlias, "", map[string]any{"alias": "#admins:test"})
+	testsupport.Child(t, fx.fx.Bot, root, admin, true)
+	fx.fx.Bot.UpdateRoomMeta(admin, func(info *matrix.RoomInfo) { info.JoinSource = matrix.JoinSourceFeatureBotFollow })
+	fx.f.upsertRecord(root, admin, true)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	if fx.hs.AdminJoins() != 0 {
+		t.Fatalf("homeserver admin room was force-joined: %d", fx.hs.AdminJoins())
+	}
+	if fx.hs.Leaves(admin) != 0 {
+		t.Fatal("homeserver admin room was left")
+	}
+	rec, ok := fx.f.record(root, admin)
+	if !ok || rec.claimed {
+		t.Fatalf("homeserver admin room record = %+v, ok=%v", rec, ok)
 	}
 }
 

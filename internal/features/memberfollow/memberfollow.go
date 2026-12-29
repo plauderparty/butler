@@ -155,8 +155,14 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 	if len(targets) == 0 {
 		return feature.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", c.Target.ID)
 	}
-	available, capErr := f.host.ForcedJoin().Availability(ctx)
-	canForce := available && f.localUser(userID)
+	local := f.localUser(userID)
+	canForce := false
+	var capErr error
+	if local {
+		var available bool
+		available, capErr = f.host.ForcedJoin().Availability(ctx)
+		canForce = available
+	}
 	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	forcedJoined, invited, already, skipped, failed := 0, 0, 0, 0, 0
@@ -210,14 +216,13 @@ func (f *Feature) cmdJoin(ctx context.Context, c *feature.CommandContext) (featu
 		invited++
 	}
 	mode := "forced join (Tuwunel)"
-	if !canForce {
-		if capErr != nil {
-			mode = "invite fallback (" + capErr.Error() + ")"
-		} else if !f.localUser(userID) {
-			mode = "invite (remote user)"
-		} else {
-			mode = "invite fallback"
-		}
+	switch {
+	case !local:
+		mode = "invite (remote user; Tuwunel forced join only supports local users)"
+	case !canForce && capErr != nil:
+		mode = "invite fallback (" + capErr.Error() + ")"
+	case !canForce:
+		mode = "invite fallback"
 	}
 	text := fmt.Sprintf("Member-follow join for %s in %s\nMode: %s\nTargets: %d\nForce-joined: %d\nInvited: %d\nAlready joined/invited: %d\nSkipped (banned/left): %d\nFailed: %d",
 		userID, c.Target.ID, mode, len(targets), forcedJoined, invited, already, skipped, failed)
@@ -301,6 +306,9 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 	nodes := f.host.Spaces().Tree(ctx, spaces.Target{Kind: spaces.KindSpace, ID: spaceID})
 	for _, node := range nodes {
 		if !node.Verified || !node.Joined {
+			continue
+		}
+		if f.host.Spaces().IsHomeserverAdminRoom(node.RoomID) {
 			continue
 		}
 		if node.Kind == spaces.KindSpace {
