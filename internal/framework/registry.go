@@ -102,10 +102,35 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 		r.hosts[key] = host
 		r.mu.Unlock()
 	}
+	if err := validateModelCatalog(keys, r.manifests, r.commands); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	r.triggers = registeredTriggers
 	r.store = st
 	r.mu.Unlock()
+	return nil
+}
+
+// validateModelCatalog enforces handcrafted, collision-free model metadata for
+// every command exposed to chat. It runs after features register so errors
+// fail startup instead of silently exposing a bloated or ambiguous tool list.
+func validateModelCatalog(keys []string, manifests map[string]Manifest, commands map[string]map[string]CommandSpec) error {
+	owners := make(map[string]string)
+	for _, key := range keys {
+		manifest := manifests[key]
+		for name, spec := range commands[key] {
+			if manifest.Chat.Available() && !spec.HiddenFromChat {
+				if spec.Model == nil {
+					return fmt.Errorf("feature %s command %s requires a model hint for chat", key, name)
+				}
+				if owner, exists := owners[spec.Model.Name]; exists {
+					return fmt.Errorf("model tool name %q is used by %s and %s.%s", spec.Model.Name, owner, key, name)
+				}
+				owners[spec.Model.Name] = key + "." + name
+			}
+		}
+	}
 	return nil
 }
 

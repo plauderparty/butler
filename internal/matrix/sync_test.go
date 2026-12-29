@@ -89,7 +89,7 @@ func fakeSyncServer(t *testing.T) *httptest.Server {
 		path := r.URL.Path
 		switch path {
 		case "/_matrix/client/v3/account/whoami":
-			writeJSON(map[string]any{"user_id": user, "device_id": "BUTLER"})
+			writeJSON(map[string]any{"user_id": user, "device_id": string(testBotDeviceID)})
 		case "/_matrix/client/v3/joined_rooms":
 			writeJSON(map[string]any{"joined_rooms": []string{room}})
 		case "/_matrix/client/v3/user/" + user + "/filter":

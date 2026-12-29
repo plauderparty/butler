@@ -5,8 +5,10 @@ package command
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"maunium.net/go/mautrix/event"
@@ -15,6 +17,14 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/richtext"
 )
+
+const (
+	maxClarificationChars     = 512
+	maxClarificationUserRunes = 255
+	maxClarificationUsersText = 1024
+)
+
+var matrixUserIDPattern = regexp.MustCompile(`@([A-Za-z0-9._=+\-/]+):[A-Za-z0-9.\-]+(?::[0-9]+)?`)
 
 // ChatActorAllowed applies the admission gate for natural-language chat.
 // Direct chats require an operator or a verified owner of a known target.
@@ -53,7 +63,6 @@ func (r *Router) ChatActorAllowed(roomID id.RoomID, actor id.UserID, isDM bool) 
 func (r *Router) ChatView(msg ChatMessage) ChatView {
 	view := ChatView{InDM: msg.IsDM, Feature: msg.Feature, RoomID: msg.RoomID, Actor: msg.Actor}
 	seenFeatures := make(map[string]bool)
-	modes := make(map[framework.ChatMode]bool)
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
 	for _, manifest := range r.registry.Features() {
 		if msg.Feature != "" && manifest.Key != msg.Feature {
@@ -71,6 +80,10 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 			if !ok {
 				continue
 			}
+			var model framework.ModelHint
+			if spec.Model != nil {
+				model = *spec.Model
+			}
 			view.Commands = append(view.Commands, ChatCommand{
 				Feature:    manifest.Key,
 				Command:    spec.Name,
@@ -78,37 +91,24 @@ func (r *Router) ChatView(msg ChatMessage) ChatView {
 				Parameters: append([]framework.Parameter(nil), spec.Parameters...),
 				Effect:     spec.Effect,
 				Where:      r.commandAvailability(o, spec, choices),
+				Model:      model,
 			})
 			added = true
 		}
-		if added {
-			if !seenFeatures[manifest.Key] {
-				seenFeatures[manifest.Key] = true
-				view.Features = append(view.Features, manifest.Key)
-			}
-			modes[manifest.Chat.Mode] = true
+		if added && !seenFeatures[manifest.Key] {
+			seenFeatures[manifest.Key] = true
+			view.Features = append(view.Features, manifest.Key)
 		}
 	}
 	if len(view.Features) == 0 {
 		return view
-	}
-	if msg.Feature != "" {
-		if m, ok := r.registry.Manifest(msg.Feature); ok {
-			view.Mode = m.Chat.Mode
-		}
-	} else if len(modes) == 1 && modes[framework.ChatShared] {
-		view.Mode = framework.ChatShared
-	} else {
-		// Fail closed to private per-requester context whenever any eligible
-		// feature did not explicitly opt into shared room history.
-		view.Mode = framework.ChatOriginator
 	}
 	sort.Strings(view.Features)
 	return view
 }
 
 func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomID, isDM bool) bool {
-	if !manifest.Chat.Enabled() {
+	if !manifest.Chat.Available() {
 		return false
 	}
 	if isDM {
@@ -198,17 +198,17 @@ func (r *Router) chatMessage(evt *event.Event, expandedBody string, isDM bool) (
 		IsDM: isDM, Received: r.now(), Feature: featureScope,
 	}
 	view := r.ChatView(msg)
-	if len(view.Features) == 0 || view.Mode == framework.ChatDisabled {
+	if len(view.Features) == 0 {
 		return ChatMessage{}, false
 	}
-	msg.Mode = view.Mode
-	msg.Conversation = ConversationKey(msg, view.Mode)
 	return msg, true
 }
 
 // followUpMessage builds the trusted message for a plain reply to a pending
 // Butler prompt. Group replies do not need a mention because the actor is
-// answering a prompt that Butler addressed to that actor in this room.
+// answering a prompt that Butler addressed to that actor in this room. A
+// clarification reply carries a one-shot note and still runs through the model
+// gate; target/confirmation replies stay framework-settled without inference.
 func (r *Router) followUpMessage(evt *event.Event, expandedBody string, isDM bool) (ChatMessage, bool) {
 	if !r.chatActorBase(evt.RoomID, evt.Sender, isDM) {
 		return ChatMessage{}, false
@@ -227,22 +227,17 @@ func (r *Router) followUpMessage(evt *event.Event, expandedBody string, isDM boo
 	if !ok || flow.surface != surfaceAssistant {
 		return ChatMessage{}, false
 	}
-	return ChatMessage{
+	msg := ChatMessage{
 		Event: evt, RoomID: evt.RoomID, Actor: evt.Sender, Body: text, Length: length,
-		IsDM: isDM, Received: r.now(), FollowUp: true,
-		Feature: flow.feature, Mode: flow.mode, Conversation: flow.conversation,
-	}, true
-}
-
-func ConversationKey(msg ChatMessage, mode framework.ChatMode) string {
-	prefix := "actor:" + string(msg.RoomID) + ":" + string(msg.Actor)
-	if mode == framework.ChatShared {
-		prefix = "room:" + string(msg.RoomID)
+		IsDM: isDM, Received: r.now(), Feature: flow.feature,
 	}
-	if msg.Feature != "" {
-		prefix = "feature:" + msg.Feature + ":" + prefix
+	if flow.kind == pendingClarify {
+		clarification := flow.clarification
+		msg.Clarification = &clarification
+		return msg, true
 	}
-	return prefix
+	msg.FollowUp = true
+	return msg, true
 }
 
 func (r *Router) withoutMention(evt *event.Event) string {
@@ -368,7 +363,7 @@ func (r *Router) promptChatTarget(ctx context.Context, msg ChatMessage, manifest
 	if !r.setPending(key, pendingFlow{
 		kind: pendingTarget, surface: surfaceAssistant,
 		feature: manifest.Key, command: spec.Name, arguments: args, candidates: choices,
-		mode: msg.Mode, conversation: msg.Conversation, expires: r.now().Add(pendingTTL),
+		expires: r.now().Add(pendingTTL),
 	}) {
 		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
@@ -390,13 +385,116 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 		kind: pendingConfirm, surface: surfaceAssistant,
 		feature: manifest.Key, command: spec.Name, arguments: args,
 		targetKind: target.Kind, targetID: target.ID,
-		mode: msg.Mode, conversation: msg.Conversation,
 		expires: r.now().Add(pendingTTL),
 	}) {
 		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
 	preview := fmt.Sprintf("This changes state. Run: %s\nReply yes to confirm or no to cancel.", concreteUsage(manifest.Key, spec, args, target.Kind, target.ID))
 	return r.send(ctx, msg.Event, preview, surfaceAssistant.origin())
+}
+
+// AskChatQuestion sends a short assistant question and stores one bounded,
+// actor+room-scoped clarification note for the next turn. It replaces any
+// earlier pending prompt for the same actor and room. The note is untrusted
+// model output; it is never executed and never grants authority.
+func (r *Router) AskChatQuestion(ctx context.Context, msg ChatMessage, question, remember, users string) (string, bool) {
+	if _, ok := r.originForMessage(msg); !ok {
+		return "", false
+	}
+	question = cleanClarificationText(question, maxClarificationChars, false)
+	if question == "" {
+		return "", false
+	}
+	clarification := Clarification{
+		Question: question,
+		Remember: cleanClarificationText(remember, maxClarificationChars, true),
+		Users:    normalizeClarificationUsers(users),
+	}
+	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
+	if !r.setPending(key, pendingFlow{
+		kind: pendingClarify, surface: surfaceAssistant,
+		feature: msg.Feature, clarification: clarification,
+		expires: r.now().Add(pendingTTL),
+	}) {
+		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
+	}
+	reply, sent := r.send(ctx, msg.Event, question, surfaceAssistant.origin())
+	if !sent {
+		r.clearPending(key)
+	}
+	return reply, sent
+}
+
+func cleanClarificationText(text string, limit int, compactUserIDs bool) string {
+	text = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		default:
+			return r
+		}
+	}, text)
+	text = strings.Join(strings.Fields(text), " ")
+	if compactUserIDs {
+		// Keep saved notes compact: Matrix MXIDs become localpart usernames
+		// before the length bound is applied so domains do not crowd out list
+		// entries.
+		text = matrixUserIDPattern.ReplaceAllString(text, "$1")
+	}
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return text
+}
+
+// normalizeClarificationUsers keeps only compact localpart usernames. Full
+// MXIDs (@name:server), display names and duplicates never enlarge the saved
+// pending context; order is preserved and the list is bounded by the same
+// item limit as command list parameters.
+func normalizeClarificationUsers(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r) || r == ';'
+	})
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	used := 0
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		part = strings.TrimPrefix(part, "@")
+		if before, _, found := strings.Cut(part, ":"); found {
+			part = before
+		}
+		part = strings.TrimSpace(part)
+		if part == "" || utf8.RuneCountInString(part) > maxClarificationUserRunes {
+			continue
+		}
+		if strings.IndexFunc(part, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || r == '@' || r == ':' || r == ','
+		}) >= 0 {
+			continue
+		}
+		key := strings.ToLower(part)
+		if seen[key] {
+			continue
+		}
+		next := len(part)
+		if len(out) > 0 {
+			next++
+		}
+		if used+next > maxClarificationUsersText {
+			break
+		}
+		seen[key] = true
+		out = append(out, part)
+		used += next
+		if len(out) == framework.MaxListParameterItems {
+			break
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 // HandleChatFollowUp consumes a pending target selection or confirmation.
@@ -425,10 +523,7 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 				return r.recordSend(ctx, msg, "Invalid arguments: "+err.Error())
 			}
 			target := framework.Target{Kind: flow.targetKind, ID: flow.targetID}
-			reply, sent := r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
-			if sent {
-				r.record(msg, reply)
-			}
+			r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
 			return true
 		case "no", "cancel":
 			return r.recordSend(ctx, msg, "Cancelled.")
@@ -457,10 +552,7 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 		if err != nil {
 			return r.recordSend(ctx, msg, "Invalid arguments: "+err.Error())
 		}
-		reply, sent := r.submitChatTarget(ctx, msg, manifest, spec, args, target)
-		if sent {
-			r.record(msg, reply)
-		}
+		r.submitChatTarget(ctx, msg, manifest, spec, args, target)
 		return true
 	default:
 		r.setPending(key, flow)
@@ -469,19 +561,6 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 }
 
 func (r *Router) recordSend(ctx context.Context, msg ChatMessage, text string) bool {
-	reply, sent := r.send(ctx, msg.Event, text, surfaceAssistant.origin())
-	if sent {
-		r.record(msg, reply)
-	}
+	r.send(ctx, msg.Event, text, surfaceAssistant.origin())
 	return true
-}
-
-func (r *Router) record(msg ChatMessage, botText string) {
-	if chat := r.chatHandler(); chat != nil {
-		key := msg.Conversation
-		if key == "" {
-			key = string(msg.RoomID)
-		}
-		chat.RecordExchange(key, msg.Body, botText)
-	}
 }

@@ -96,13 +96,16 @@ func (c *modelClient) Ready(ctx context.Context) bool {
 func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, tools []modelTool) (modelCompletion, error) {
 	wireTools := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
+		function := map[string]any{
+			"name":        tool.Name,
+			"description": tool.Description,
+		}
+		if tool.Parameters != nil {
+			function["parameters"] = tool.Parameters
+		}
 		wireTools = append(wireTools, map[string]any{
-			"type": "function",
-			"function": map[string]any{
-				"name":        tool.Name,
-				"description": tool.Description,
-				"parameters":  tool.Parameters,
-			},
+			"type":     "function",
+			"function": function,
 		})
 	}
 	payload := map[string]any{
@@ -133,7 +136,11 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, tool
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		detail := strings.TrimSpace(string(body))
+		if detail != "" {
+			return modelCompletion{}, fmt.Errorf("model returned HTTP %d: %s", resp.StatusCode, detail)
+		}
 		return modelCompletion{}, fmt.Errorf("model returned HTTP %d", resp.StatusCode)
 	}
 	var completion struct {

@@ -26,7 +26,7 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"butler_probe_show","arguments":"{\"who\":\"kalle\"}"}}]}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"probe_show","arguments":"{\"who\":\"kalle\"}"}}]}}]}`))
 	}))
 	defer server.Close()
 	cfg := config.Defaults().Assistant
@@ -35,11 +35,11 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 	cfg.MaxTokens = 111
 	client := newModelClient(cfg)
 	tools := []modelTool{{
-		Name: "butler_probe_show", Description: "Show state",
+		Name: "probe_show", Description: "Show state",
 		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
 	}}
 	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, tools)
-	if err != nil || got.Call == nil || got.Call.Name != "butler_probe_show" || got.Call.Arguments["who"] != "kalle" {
+	if err != nil || got.Call == nil || got.Call.Name != "probe_show" || got.Call.Arguments["who"] != "kalle" {
 		t.Fatalf("Complete = %+v, %v", got, err)
 	}
 	if body["stream"] != false || body["temperature"] != float64(0) || body["max_tokens"] != float64(111) {
@@ -56,12 +56,39 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 		t.Fatalf("tools = %#v", body["tools"])
 	}
 	function := wireTools[0].(map[string]any)["function"].(map[string]any)
-	if function["name"] != "butler_probe_show" || function["parameters"] == nil {
+	if function["name"] != "probe_show" || function["parameters"] == nil {
 		t.Fatalf("tool schema = %#v", function)
 	}
 	kwargs := body["chat_template_kwargs"].(map[string]any)
 	if kwargs["enable_thinking"] != false {
 		t.Fatalf("chat_template_kwargs = %#v", kwargs)
+	}
+}
+
+func TestModelClientOmitsParametersForZeroArgToolsAndReportsErrorBody(t *testing.T) {
+	var body map[string]any
+	status := http.StatusBadRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			http.Error(w, `{"error":"context exceeded"}`, status)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	cfg := config.Defaults().Assistant
+	cfg.BaseURL = server.URL
+	cfg.Timeout = 2 * time.Second
+	client := newModelClient(cfg)
+	_, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, []modelTool{{Name: "probe_mine", Description: "Show"}})
+	if err == nil || !strings.Contains(err.Error(), "context exceeded") || !strings.Contains(err.Error(), "400") {
+		t.Fatalf("error = %v", err)
+	}
+	wireTools := body["tools"].([]any)
+	function := wireTools[0].(map[string]any)["function"].(map[string]any)
+	if _, exists := function["parameters"]; exists {
+		t.Fatalf("zero-arg tool sent parameters: %#v", function)
 	}
 }
 
@@ -128,7 +155,7 @@ func TestModelClientReadinessRequiresHTTP200(t *testing.T) {
 }
 
 func TestCleanReplyRemovesControlsAndBoundsLength(t *testing.T) {
-	got := cleanReply("  hello\n\x00world\t" + strings.Repeat("x", 500))
+	got := cleanReply("  hello\n\x00world\t" + strings.Repeat("x", 900))
 	if strings.ContainsAny(got, "\n\x00\t") || !strings.HasPrefix(got, "hello world ") {
 		t.Fatalf("cleanReply = %q", got[:20])
 	}

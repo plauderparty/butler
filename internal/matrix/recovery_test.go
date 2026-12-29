@@ -77,7 +77,7 @@ func TestStartupRecoversJoinedSpacesAndChannelsAfterDatabaseReset(t *testing.T) 
 		case path == "/_matrix/client/v3/register":
 			writeJSON(map[string]any{"user_id": butler})
 		case path == "/_matrix/client/v3/account/whoami":
-			writeJSON(map[string]any{"user_id": butler, "device_id": "BUTLER"})
+			writeJSON(map[string]any{"user_id": butler, "device_id": string(testBotDeviceID)})
 		case path == "/_matrix/client/v3/joined_rooms":
 			writeJSON(map[string]any{"joined_rooms": []string{string(spaceID), string(channelID)}})
 		case strings.HasSuffix(path, "/filter"):

@@ -35,23 +35,33 @@ func (s commandSurface) origin() string {
 	return "command"
 }
 
+// Clarification is the one-shot note attached to a reply to an assistant
+// question. Its fields are bounded, untrusted model output and never grant
+// authority.
+type Clarification struct {
+	Question string
+	Remember string
+	Users    string
+}
+
 // ChatMessage is an eligible natural-language message admitted by the router.
 // Body has mentions removed and whitespace normalised. Feature is non-empty
 // when a feature-owned chat trigger addressed that feature specifically.
 // FollowUp marks a reply to a framework-owned target or confirmation prompt;
 // follow-ups never invoke the model or consume an AI request cooldown.
+// Clarification is set when this message answers a pending assistant question;
+// such a turn does invoke the model and remains subject to normal cooldowns.
 type ChatMessage struct {
-	Event        *event.Event
-	RoomID       id.RoomID
-	Actor        id.UserID
-	Body         string
-	Length       int // visible runes before whitespace normalisation
-	IsDM         bool
-	Received     time.Time
-	Feature      string
-	Mode         framework.ChatMode
-	Conversation string
-	FollowUp     bool
+	Event         *event.Event
+	RoomID        id.RoomID
+	Actor         id.UserID
+	Body          string
+	Length        int // visible runes before whitespace normalisation
+	IsDM          bool
+	Received      time.Time
+	Feature       string
+	FollowUp      bool
+	Clarification *Clarification
 }
 
 // ToolCall is an untrusted command proposal emitted by the assistant. It
@@ -64,10 +74,10 @@ type ToolCall struct {
 }
 
 // ChatHandler runs the optional model-backed conversation worker. The router
-// gates access and owns all execution and pending-action state.
+// gates access and owns all execution and pending-action state. Offer reports
+// whether the message was admitted to the queue.
 type ChatHandler interface {
-	Offer(ChatMessage)
-	RecordExchange(conversation, userText, botText string)
+	Offer(ChatMessage) bool
 }
 
 // ChatCommand is one command exposed to the model for a specific message. It
@@ -79,6 +89,7 @@ type ChatCommand struct {
 	Parameters []framework.Parameter
 	Effect     framework.Effect
 	Where      string
+	Model      framework.ModelHint
 }
 
 // ChatView is the filtered, per-message capability view given to the model.
@@ -86,7 +97,6 @@ type ChatCommand struct {
 type ChatView struct {
 	Commands []ChatCommand
 	Features []string
-	Mode     framework.ChatMode
 	InDM     bool
 	Feature  string
 	RoomID   id.RoomID
@@ -98,20 +108,21 @@ type pendingKind uint8
 const (
 	pendingTarget pendingKind = iota + 1
 	pendingConfirm
+	pendingClarify
 )
 
 // pendingFlow is the one server-owned state machine entry for a framework
-// target prompt or confirmation, shared by typed commands and assistant tools.
+// target prompt, confirmation or assistant clarification, shared by typed
+// commands and assistant tools. Only one prompt may be pending per actor+room.
 type pendingFlow struct {
-	kind         pendingKind
-	surface      commandSurface
-	feature      string
-	command      string
-	arguments    framework.Arguments
-	candidates   []targetChoice
-	targetKind   framework.Kind
-	targetID     id.RoomID
-	mode         framework.ChatMode
-	conversation string
-	expires      time.Time
+	kind          pendingKind
+	surface       commandSurface
+	feature       string
+	command       string
+	arguments     framework.Arguments
+	candidates    []targetChoice
+	targetKind    framework.Kind
+	targetID      id.RoomID
+	clarification Clarification
+	expires       time.Time
 }

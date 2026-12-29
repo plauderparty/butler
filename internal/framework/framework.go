@@ -49,30 +49,15 @@ type Manifest struct {
 }
 
 // ChatPolicy defines a feature's AI boundary. Features choose whether they
-// participate at all and whether follow-up context is private to the
-// requesting user or shared with eligible members of the room.
+// participate in natural-language chat. Chat is stateless: no conversation
+// history is retained across turns.
 type ChatPolicy struct {
-	Mode ChatMode
+	Enabled bool
 }
 
-type ChatMode string
+func (p ChatPolicy) Available() bool { return p.Enabled }
 
-const (
-	ChatDisabled   ChatMode = ""
-	ChatOriginator ChatMode = "originator"
-	ChatShared     ChatMode = "shared"
-)
-
-func (p ChatPolicy) Enabled() bool { return p.Mode != ChatDisabled }
-
-func (p ChatPolicy) Validate() error {
-	switch p.Mode {
-	case ChatDisabled, ChatOriginator, ChatShared:
-		return nil
-	default:
-		return fmt.Errorf("invalid chat mode %q", p.Mode)
-	}
-}
+func (p ChatPolicy) Validate() error { return nil }
 
 // ChannelAccess determines the default channel-policy behavior. Channel
 // policies only narrow Matrix permissions; they never grant authority.
@@ -129,12 +114,37 @@ const (
 // carry so untrusted input cannot amplify work.
 const MaxListParameterItems = 50
 
+// Model prompt bounds. Model-facing metadata is separate from the human CLI
+// Summary fields so help text can stay expressive while the model receives
+// only short, handcrafted instructions.
+const (
+	MaxModelToolNameLength        = 64
+	MaxModelToolDescriptionLength = 160
+	MaxModelParameterHintLength   = 96
+
+	// ModelToolAskUser is the built-in assistant tool for clarifying questions.
+	// Feature commands may not claim the same model tool name.
+	ModelToolAskUser = "ask_user"
+)
+
+// ModelHint is handcrafted assistant-facing metadata for one chat-exposed
+// command. Name maps back to the feature/command server-side and grants no
+// authority of its own.
+type ModelHint struct {
+	Name        string
+	Description string
+}
+
 type Parameter struct {
 	Name     string        `json:"name"`
 	Summary  string        `json:"summary"`
 	Type     ParameterType `json:"type"`
 	Required bool          `json:"required"`
 	Values   []string      `json:"values,omitempty"`
+	// Model is an optional terse parameter hint for the assistant. It is
+	// omitted from the tool schema when empty; JSON Schema already carries
+	// required/enum constraints.
+	Model string `json:"model,omitempty"`
 }
 
 // Effect declares whether a command may be executed directly by the assistant.
@@ -172,7 +182,10 @@ type CommandSpec struct {
 	// HiddenFromChat removes the command from the filtered AI catalog even
 	// when the feature has a chat policy.
 	HiddenFromChat bool
-	Handler        CommandHandler
+	// Model is the handcrafted assistant-facing name and description. It is
+	// required for every command exposed to chat.
+	Model   *ModelHint
+	Handler CommandHandler
 }
 
 func (s CommandSpec) UsesLocalRoomAuthority() bool {
@@ -331,6 +344,11 @@ func validateCommandSpec(spec CommandSpec) error {
 			return fmt.Errorf("command %s has invalid target kind %q", spec.Name, kind)
 		}
 	}
+	if spec.Model != nil {
+		if err := validateModelHint(spec.Model); err != nil {
+			return fmt.Errorf("command %s model hint: %w", spec.Name, err)
+		}
+	}
 	seen := make(map[string]bool, len(spec.Parameters))
 	for i, p := range spec.Parameters {
 		if !validIdentifier(p.Name) || p.Summary == "" {
@@ -340,6 +358,9 @@ func validateCommandSpec(spec CommandSpec) error {
 			return fmt.Errorf("command %s has duplicate parameter %s", spec.Name, p.Name)
 		}
 		seen[p.Name] = true
+		if err := validateModelText("parameter "+p.Name+" model hint", p.Model, MaxModelParameterHintLength, true); err != nil {
+			return fmt.Errorf("command %s: %w", spec.Name, err)
+		}
 		switch p.Type {
 		case ParameterWord, ParameterUser:
 			if len(p.Values) > 0 {
@@ -366,6 +387,41 @@ func validateCommandSpec(spec CommandSpec) error {
 		default:
 			return fmt.Errorf("command %s parameter %s has invalid type %q", spec.Name, p.Name, p.Type)
 		}
+	}
+	return nil
+}
+
+func validateModelHint(hint *ModelHint) error {
+	if hint == nil || hint.Name == "" {
+		return errors.New("name is required")
+	}
+	if len(hint.Name) > MaxModelToolNameLength {
+		return fmt.Errorf("name exceeds %d characters", MaxModelToolNameLength)
+	}
+	if hint.Name == ModelToolAskUser {
+		return fmt.Errorf("name %q is reserved", hint.Name)
+	}
+	for _, r := range hint.Name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return fmt.Errorf("name %q contains unsupported characters", hint.Name)
+	}
+	return validateModelText("description", hint.Description, MaxModelToolDescriptionLength, false)
+}
+
+func validateModelText(label, value string, max int, optional bool) error {
+	if value == "" {
+		if optional {
+			return nil
+		}
+		return fmt.Errorf("%s is required", label)
+	}
+	if len([]rune(value)) > max {
+		return fmt.Errorf("%s exceeds %d characters", label, max)
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("%s contains control characters", label)
 	}
 	return nil
 }

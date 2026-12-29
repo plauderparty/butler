@@ -45,7 +45,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Bot space follow",
 		Description: "Automatically join Butler to new channels and sub-Spaces, and leave removed or deleted managed rooms.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Mode: framework.ChatOriginator},
+		Chat:        framework.ChatPolicy{Enabled: true},
 	}
 }
 
@@ -61,19 +61,25 @@ func (f *Feature) Register(host *framework.Host) error {
 	host.OnStart(f.run)
 	if err := host.Command(framework.CommandSpec{
 		Name: "enable", Summary: "Enable automatic bot membership following for a Space",
-		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange, Handler: f.cmdEnable,
+		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+		Model:   &framework.ModelHint{Name: "follow_enable", Description: "Enable automatic Butler joins for new Space rooms"},
+		Handler: f.cmdEnable,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
 		Name: "disable", Summary: "Stop following future changes (existing rooms stay joined)",
-		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange, Handler: f.cmdDisable,
+		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
+		Model:   &framework.ModelHint{Name: "follow_disable", Description: "Stop automatic Butler joins; keep current rooms"},
+		Handler: f.cmdDisable,
 	}); err != nil {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show follow state and join capability",
-		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly, Handler: f.cmdStatus,
+		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
+		Model:   &framework.ModelHint{Name: "follow_status", Description: "Show bot-follow status"},
+		Handler: f.cmdStatus,
 	})
 }
 

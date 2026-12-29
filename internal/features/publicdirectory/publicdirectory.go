@@ -36,7 +36,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Public Space directory",
 		Description: "Publish top-level Spaces and their listed channels with activity and call presence.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Mode: framework.ChatOriginator},
+		Chat:        framework.ChatPolicy{Enabled: true},
 	}
 }
 
@@ -44,19 +44,25 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	if err := host.Command(framework.CommandSpec{
 		Name: "list", Summary: "List a non-public Space or channel; public entries are listed automatically",
-		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true}, Handler: f.cmdList,
+		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
+		Model:   &framework.ModelHint{Name: "directory_list", Description: "Allow an entry in the public directory"},
+		Handler: f.cmdList,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
 		Name: "unlist", Summary: "Hide a Space or channel even when it is public",
-		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true}, Handler: f.cmdUnlist,
+		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
+		Model:   &framework.ModelHint{Name: "directory_unlist", Description: "Hide an entry from the public directory"},
+		Handler: f.cmdUnlist,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show whether an entry is automatically, explicitly or not listed",
-		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true}, Handler: f.cmdStatus,
+		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
+		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show public directory listing state"},
+		Handler: f.cmdStatus,
 	}); err != nil {
 		return err
 	}

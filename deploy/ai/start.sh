@@ -58,6 +58,8 @@ for candidate in "$MODEL_DIR"/.download-*.part; do
   rm -f -- "$candidate"
 done
 
+# 4096 leaves headroom for the compact tool catalog plus one bounded
+# clarification note; prefill speed still scales with actual prompt length.
 exec /app/llama-server \
   --model "$MODEL" \
   --host 0.0.0.0 \
@@ -65,7 +67,7 @@ exec /app/llama-server \
   --threads 1 \
   --threads-batch 1 \
   --parallel 1 \
-  --ctx-size 2048 \
+  --ctx-size 4096 \
   --batch-size 128 \
   --ubatch-size 64 \
   --cache-reuse 256 \

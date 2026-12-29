@@ -18,7 +18,7 @@ Detailed command and behaviour notes for running Butler. Code and tests are auth
 
 Matrix is authoritative: roles and capabilities come from room `m.room.power_levels` for the target scope. Space features require Space authority; directory works per Space or per single room. A verified parent Space governs channels inside it. Channel policies only narrow Matrix permissions, never grant them.
 
-Direct chats are limited to configured operators and verified target owners. Other users act in channels where Butler is present. Each feature declares its AI chat mode (`originator` = private request history, `shared` = eligible room members share context); `channel-policy` can disable commands or chat per channel. The model only sees capabilities allowed for the current actor, room and target; all proposals are rechecked by the framework and state changes require sender-bound confirmation.
+Direct chats are limited to configured operators and verified target owners. Other users act in channels where Butler is present. Each feature declares whether it participates in AI chat; `channel-policy` can disable commands or chat per channel. The model only sees capabilities allowed for the current actor, room and target; all proposals are rechecked by the framework and state changes require sender-bound confirmation.
 
 ## Commands
 
@@ -71,7 +71,7 @@ All pages render only the cached, fresh `publicsite.Snapshot`; disabled, unavail
 
 ## Assistant
 
-Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered command proposal or short reply. Explicit `!butler` commands work without the model. Chat input is limited to 255 visible characters; follow-up history is bounded, in-memory, scoped by feature mode and expires. Framework rate limits, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
+Optional, default off; see [`.env.example`](../.env.example) and [`docker-compose.ai.yml`](../docker-compose.ai.yml). It is a local llama.cpp front end, never an authority: model output is one filtered command proposal, a short reply or a clarifying question. Explicit `!butler` commands work without the model. Requests are stateless (no conversation history): the model receives a compact system prompt, handcrafted per-command tool metadata and the current message. Chat input is limited to 255 visible characters and visible replies to 512. A clarifying question stores one bounded, actor-and-room-scoped note (including compact localpart usernames only) that is consumed by the next accepted reply and expires after five minutes. Failures produce one short, generic reply without technical details; suppressed requests produce none. Framework rate limits, cooldowns, fair queues and pending limits protect the bot from request floods. See [Architecture](architecture.md) for boundaries and the security model.
 
 ## Configuration and deployment
 

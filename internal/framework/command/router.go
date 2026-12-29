@@ -115,10 +115,14 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	if chat == nil {
 		return
 	}
-	// A pending chat target/confirmation is answered by the actor with a
-	// plain reply, including in group rooms where no new mention is needed.
+	// A pending chat prompt is answered by the actor with a plain reply,
+	// including in group rooms where no new mention is needed. Clarification
+	// replies still pass through model admission and consume the pending note
+	// only once they are accepted.
 	if msg, ok := r.followUpMessage(evt, body, isDM); ok {
-		chat.Offer(msg)
+		if chat.Offer(msg) && msg.Clarification != nil {
+			r.clearClarification(key, *msg.Clarification)
+		}
 		return
 	}
 	msg, ok := r.chatMessage(evt, body, isDM)

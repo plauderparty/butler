@@ -45,3 +45,57 @@ func TestListParameterMustBeLast(t *testing.T) {
 		t.Fatal("list parameter that is not last was accepted")
 	}
 }
+
+func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
+	base := CommandSpec{
+		Name: "show", Summary: "show", Effect: EffectReadOnly,
+		Handler: func(context.Context, *CommandContext) (Response, error) { return Response{}, nil },
+	}
+	for _, hint := range []*ModelHint{
+		{Name: "", Description: "x"},
+		{Name: ModelToolAskUser, Description: "x"},
+		{Name: "bad name", Description: "x"},
+		{Name: "show", Description: ""},
+		{Name: "show", Description: strings.Repeat("x", MaxModelToolDescriptionLength+1)},
+		{Name: "show", Description: "line\nbreak"},
+	} {
+		spec := base
+		spec.Model = hint
+		if err := validateCommandSpec(spec); err == nil {
+			t.Fatalf("accepted invalid model hint %+v", hint)
+		}
+	}
+	spec := base
+	spec.Model = &ModelHint{Name: "show_state", Description: "Show state"}
+	spec.Parameters = []Parameter{{Name: "who", Summary: "user", Type: ParameterUser, Model: strings.Repeat("x", MaxModelParameterHintLength+1)}}
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("accepted oversized parameter model hint")
+	}
+	spec.Parameters[0].Model = "optional username"
+	if err := validateCommandSpec(spec); err != nil {
+		t.Fatalf("valid model hints rejected: %v", err)
+	}
+}
+
+func TestModelCatalogRequiresHintsAndUniqueNames(t *testing.T) {
+	manifest := map[string]Manifest{"probe": {Key: "probe", Name: "Probe", Chat: ChatPolicy{Enabled: true}}}
+	commands := map[string]map[string]CommandSpec{"probe": {
+		"show": {Name: "show"},
+	}}
+	if err := validateModelCatalog([]string{"probe"}, manifest, commands); err == nil {
+		t.Fatal("chat-exposed command without model hint accepted")
+	}
+	commands["probe"]["show"] = CommandSpec{Name: "show", Model: &ModelHint{Name: "probe_show", Description: "Show"}}
+	if err := validateModelCatalog([]string{"probe"}, manifest, commands); err != nil {
+		t.Fatalf("valid catalog rejected: %v", err)
+	}
+	commands["probe"]["hidden"] = CommandSpec{Name: "hidden", HiddenFromChat: true}
+	if err := validateModelCatalog([]string{"probe"}, manifest, commands); err != nil {
+		t.Fatalf("hidden command should not need model hint: %v", err)
+	}
+	manifest["other"] = Manifest{Key: "other", Name: "Other", Chat: ChatPolicy{Enabled: true}}
+	commands["other"] = map[string]CommandSpec{"dup": {Name: "dup", Model: &ModelHint{Name: "probe_show", Description: "Dup"}}}
+	if err := validateModelCatalog([]string{"probe", "other"}, manifest, commands); err == nil {
+		t.Fatal("duplicate model tool name accepted")
+	}
+}

@@ -35,13 +35,15 @@ type probeFeature struct {
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin, Chat: feature.ChatPolicy{Mode: feature.ChatShared}}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin, Chat: feature.ChatPolicy{Enabled: true}}
 }
 func (p *probeFeature) Register(h *feature.Host) error {
-	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Effect: feature.EffectReadOnly, Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-		p.calls = append(p.calls, c)
-		return feature.Response{Text: "ok"}, nil
-	}}); err != nil {
+	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Effect: feature.EffectReadOnly,
+		Model: &feature.ModelHint{Name: "probe_show", Description: "show probe"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.calls = append(p.calls, c)
+			return feature.Response{Text: "ok"}, nil
+		}}); err != nil {
 		return err
 	}
 	if err := h.ChatTrigger(feature.ChatTrigger{
@@ -57,6 +59,7 @@ func (p *probeFeature) Register(h *feature.Host) error {
 	}
 	if err := h.Command(feature.CommandSpec{
 		Name: "owneronly", Summary: "owner scoped capture", Effect: feature.EffectReadOnly,
+		Model:  &feature.ModelHint{Name: "probe_owneronly", Description: "owner probe"},
 		Access: &feature.AccessRule{Role: access.Owner},
 		Handler: func(_ context.Context, _ *feature.CommandContext) (feature.Response, error) {
 			return feature.Response{Text: "owner ok"}, nil
@@ -66,6 +69,7 @@ func (p *probeFeature) Register(h *feature.Host) error {
 	}
 	if err := h.Command(feature.CommandSpec{
 		Name: "localowner", Summary: "room-local owner capture", Effect: feature.EffectReadOnly,
+		Model:  &feature.ModelHint{Name: "probe_localowner", Description: "local owner probe"},
 		Access: &feature.AccessRule{Role: access.Owner, RoomLocal: true},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			if c.Role != access.Owner {
@@ -78,6 +82,7 @@ func (p *probeFeature) Register(h *feature.Host) error {
 	}
 	if err := h.Command(feature.CommandSpec{
 		Name: "spaceshow", Summary: "show one Space", Effect: feature.EffectReadOnly,
+		Model:   &feature.ModelHint{Name: "probe_spaceshow", Description: "show probe space"},
 		Targets: []feature.Kind{feature.KindSpace},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.spaceCalls = append(p.spaceCalls, c)
@@ -88,6 +93,7 @@ func (p *probeFeature) Register(h *feature.Host) error {
 	}
 	if err := h.Command(feature.CommandSpec{
 		Name: "spacechange", Summary: "change one Space", Effect: feature.EffectChange,
+		Model:   &feature.ModelHint{Name: "probe_spacechange", Description: "change probe space"},
 		Targets: []feature.Kind{feature.KindSpace},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.spaceChanges = append(p.spaceChanges, c)
@@ -106,6 +112,7 @@ func (p *probeFeature) Register(h *feature.Host) error {
 	}
 	return h.Command(feature.CommandSpec{
 		Name: "run", Summary: "default capture", Default: true, Effect: feature.EffectChange,
+		Model:      &feature.ModelHint{Name: "probe_run", Description: "run probe"},
 		Parameters: []feature.Parameter{{Name: "who", Summary: "optional user", Type: feature.ParameterUser}},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.defaultCalls = append(p.defaultCalls, c)
@@ -115,13 +122,12 @@ func (p *probeFeature) Register(h *feature.Host) error {
 }
 
 type chatCapture struct {
-	offers  []commands.ChatMessage
-	records []string
+	offers []commands.ChatMessage
 }
 
-func (c *chatCapture) Offer(msg commands.ChatMessage) { c.offers = append(c.offers, msg) }
-func (c *chatCapture) RecordExchange(conversation, userText, botText string) {
-	c.records = append(c.records, conversation+"|"+userText+"|"+botText)
+func (c *chatCapture) Offer(msg commands.ChatMessage) bool {
+	c.offers = append(c.offers, msg)
+	return true
 }
 
 type harness struct {
@@ -548,9 +554,6 @@ func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	}
 	if len(h.probe.defaultCalls) != 1 || h.probe.defaultCalls[0].Arguments.String("who") != "kalle" {
 		t.Fatalf("confirmed command did not execute: %+v", h.probe.defaultCalls)
-	}
-	if len(h.chat.records) == 0 || !contains(h.chat.records[len(h.chat.records)-1], "|yes|") {
-		t.Fatalf("follow-up exchange not recorded: %+v", h.chat.records)
 	}
 }
 

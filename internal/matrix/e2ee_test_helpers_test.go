@@ -27,7 +27,7 @@ import (
 const (
 	testE2EERoomID   = id.RoomID("!e2ee-test:test")
 	testBotUserID    = id.UserID("@butler:test")
-	testBotDeviceID  = id.DeviceID("BUTLER")
+	testBotDeviceID  = id.DeviceID("TESTBOTDEVICE234")
 	testPeerUserID   = id.UserID("@kalle:test")
 	testPeerDeviceID = id.DeviceID("KALLE")
 )

@@ -91,7 +91,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Temporary voice rooms",
 		Description: "Let Space members request temporary voice rooms owned by them, with optional bot-managed invitations, sub-Space placement and automatic cleanup after calls end.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Mode: framework.ChatOriginator},
+		Chat:        framework.ChatPolicy{Enabled: true},
 	}
 }
 
