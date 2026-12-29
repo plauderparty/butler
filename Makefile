@@ -195,7 +195,7 @@ release-test: ## Test release version and retention rules
 	@bash scripts/release-test.sh
 
 prune-releases: ## Show which old releases/tags/images/runs would be removed
-	@bash scripts/release.sh prune --keep 4 "$(VERSION)"
+	@bash scripts/release.sh prune "$(VERSION)"
 
 clean: ## Remove build artifacts (never touches ./data)
 	rm -rf bin .cache

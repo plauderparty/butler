@@ -169,4 +169,4 @@ jobs:
           fi
 
       - name: Retain the four newest releases and release workflow runs
-        run: bash scripts/release.sh prune --apply --keep 4 "$VERSION"
+        run: bash scripts/release.sh prune --apply "$VERSION"
