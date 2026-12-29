@@ -73,7 +73,7 @@ func (q *JoinQueue) Run(ctx context.Context) {
 		cancel()
 		q.done(req.RoomID)
 		if err != nil {
-			q.bot.log.Warn().Err(err).Str("room_id", string(req.RoomID)).Str("source", req.Source).Msg("queued join failed")
+			q.bot.log.Warn().Err(err).Str("room_id", string(req.RoomID)).Strs("via", req.Via).Str("source", req.Source).Msg("queued join failed")
 		}
 	}
 }

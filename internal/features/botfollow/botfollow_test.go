@@ -256,27 +256,71 @@ func TestPerRoomForcedJoinFailureDoesNotBlockSubSpace(t *testing.T) {
 	}
 }
 
-func TestNonReciprocalSubSpaceIsLeftAndNotTraversed(t *testing.T) {
+func TestDeclaredSubSpaceWithoutParentIsJoinedAndTraversed(t *testing.T) {
 	fx := newFixture(t, true)
 	root := id.RoomID("!space:test")
-	rogue := id.RoomID("!rogue:test")
-	victim := id.RoomID("!victim:test")
+	sub := id.RoomID("!declared-sub:test")
+	channel := id.RoomID("!declared-channel:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	addChildRef(t, fx.fx.Bot, root, sub)
+	fx.hs.SetRoomState(sub, fakeRoomState("Declared Sub", "space", event.JoinRuleInvite, fx.owner, nil, []id.RoomID{channel})...)
+	fx.hs.SetRoomState(channel, fakeRoomState("Declared Channel", "room", event.JoinRuleInvite, fx.owner, []id.RoomID{sub}, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	for _, roomID := range []id.RoomID{sub, channel} {
+		rec, ok := fx.f.record(root, roomID)
+		if !ok || !rec.claimed {
+			t.Fatalf("declared room %s not claimed: %+v %v", roomID, rec, ok)
+		}
+	}
+	if got := fx.hs.AdminJoins(); got != 2 {
+		t.Fatalf("forced joins = %d, want 2", got)
+	}
+}
+
+func TestKnownLeftDeclaredSubSpaceIsRejoined(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	sub := id.RoomID("!left-sub:test")
+	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, sub, "Left Sub", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Member(t, fx.fx.Bot, sub, fx.fx.Bot.UserID(), "leave")
+	addChildRef(t, fx.fx.Bot, root, sub)
+	fx.hs.SetRoomState(sub, fakeRoomState("Left Sub", "space", event.JoinRuleInvite, fx.owner, nil, nil)...)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	rec, ok := fx.f.record(root, sub)
+	if !ok || !rec.claimed {
+		t.Fatalf("known left declared sub-Space not rejoined: %+v %v", rec, ok)
+	}
+	if got := fx.hs.AdminJoins(); got != 1 {
+		t.Fatalf("forced joins = %d, want 1", got)
+	}
+}
+
+func TestNonReciprocalPrivateChannelIsLeft(t *testing.T) {
+	fx := newFixture(t, true)
+	root := id.RoomID("!space:test")
+	rogue := id.RoomID("!rogue-private:test")
 	testsupport.Room(t, fx.fx.Bot, root, "Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	addChildRef(t, fx.fx.Bot, root, rogue)
-	fx.hs.SetRoomState(rogue, fakeRoomState("Rogue", "space", event.JoinRuleInvite, fx.owner, nil, []id.RoomID{victim})...)
-	fx.hs.SetRoomState(victim, fakeRoomState("Victim", "room", event.JoinRulePublic, fx.owner, []id.RoomID{rogue}, nil)...)
+	fx.hs.SetRoomState(rogue, fakeRoomState("Private", "room", event.JoinRuleInvite, fx.owner, nil, nil)...)
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
 	fx.f.reconcile(context.Background())
 	if got := fx.hs.Leaves(rogue); got != 1 {
-		t.Fatalf("non-reciprocal sub-Space leaves = %d, want 1", got)
+		t.Fatalf("non-reciprocal private channel leaves = %d, want 1", got)
 	}
 	if got := fx.hs.AdminJoins(); got != 1 {
-		t.Fatalf("non-reciprocal subtree was traversed: forced joins = %d, want 1", got)
+		t.Fatalf("forced joins = %d, want 1", got)
 	}
 	if _, ok := fx.f.record(root, rogue); ok {
-		t.Fatal("non-reciprocal sub-Space must not be recorded")
+		t.Fatal("non-reciprocal private channel must not be recorded")
 	}
 }
 

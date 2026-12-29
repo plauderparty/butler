@@ -71,3 +71,30 @@ func (r *retryTracker) Clear(key retryKey) {
 	delete(r.entries, key)
 	r.mu.Unlock()
 }
+
+// reasonTracker logs a child decision only when its reason changes, avoiding
+// a warning every reconciliation cycle for the same skipped room.
+type reasonTracker struct {
+	mu      sync.Mutex
+	reasons map[retryKey]string
+}
+
+func newReasonTracker() *reasonTracker {
+	return &reasonTracker{reasons: make(map[retryKey]string)}
+}
+
+func (r *reasonTracker) Changed(key retryKey, reason string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reasons[key] == reason {
+		return false
+	}
+	r.reasons[key] = reason
+	return true
+}
+
+func (r *reasonTracker) Clear(key retryKey) {
+	r.mu.Lock()
+	delete(r.reasons, key)
+	r.mu.Unlock()
+}

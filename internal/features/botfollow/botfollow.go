@@ -35,9 +35,12 @@ type Feature struct {
 	wake    chan struct{}
 	log     zerolog.Logger
 	retries *retryTracker
+	reasons *reasonTracker
 }
 
-func New() *Feature { return &Feature{retries: newRetryTracker()} }
+func New() *Feature {
+	return &Feature{retries: newRetryTracker(), reasons: newReasonTracker()}
+}
 
 func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
@@ -210,7 +213,9 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			f.leaveManaged(ctx, spaceID, roomID, "managed room was removed from Space")
 		} else {
 			f.deleteRecord(rec)
-			f.retries.Clear(retryKey{spaceID: spaceID, roomID: roomID})
+			key := retryKey{spaceID: spaceID, roomID: roomID}
+			f.retries.Clear(key)
+			f.reasons.Clear(key)
 		}
 	}
 	return walk.forcedAvailable
@@ -279,6 +284,7 @@ func (w *spaceWalker) followChild(parentID id.RoomID, child spaces.Child) bool {
 	}
 	if child.Info.Membership == event.MembershipJoin {
 		w.f.retries.Clear(key)
+		w.f.reasons.Clear(key)
 		return w.followJoined(child)
 	}
 	return w.followNotJoined(parentID, child, key)
@@ -289,10 +295,11 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 	rec := w.records[child.RoomID]
 	if !w.f.retries.Ready(key) {
 		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
+		w.logSkip(child, key, "join backoff active")
 		return false
 	}
 	if w.forcedAvailable {
-		if refreshed, err := w.forcedJoinChild(parentID, child.RoomID, key); err == nil {
+		if refreshed, err := w.forcedJoinChild(parentID, child, key); err == nil {
 			return w.followChild(parentID, refreshed)
 		}
 	}
@@ -304,13 +311,17 @@ func (w *spaceWalker) followUnknown(parentID id.RoomID, child spaces.Child) bool
 func (w *spaceWalker) followJoined(child spaces.Child) bool {
 	info := child.Info
 	rec := w.records[child.RoomID]
-	if !child.Reciprocal && (info.IsSpace() || !joinableRule(info.JoinRule)) {
-		// Privileged management of non-public rooms and sub-Spaces requires
-		// a reciprocal link so a Space cannot claim an unrelated room.
+	if !child.Reciprocal && !info.IsSpace() && !joinableRule(info.JoinRule) {
+		// Privileged management of non-public channels requires a reciprocal
+		// link so a Space cannot claim an unrelated private room. Sub-Spaces
+		// are traversed from the followed parent's m.space.child declaration.
+		key := retryKey{spaceID: w.spaceID, roomID: child.RoomID}
+		w.logSkip(child, key, "private room lacks reciprocal Space link")
 		if rec.claimed || info.JoinSource == matrix.JoinSourceFeatureBotFollow {
 			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room is not verified by the Space")
 		} else {
 			w.f.deleteRecord(rec)
+			w.f.reasons.Clear(key)
 		}
 		return false
 	}
@@ -326,30 +337,42 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child spaces.Child, ke
 	info := child.Info
 	rec := w.records[child.RoomID]
 	if info.OwnerKicked {
+		w.logSkip(child, key, "owner kicked bot")
 		return false
 	}
 	if info.UpgradedTo != "" {
 		if rec.claimed {
 			w.f.leaveManaged(w.ctx, w.spaceID, child.RoomID, "managed room was upgraded")
 		}
+		w.logSkip(child, key, "room was upgraded")
 		return false
 	}
-	if joinableRule(info.JoinRule) && (!info.IsSpace() || child.Reciprocal) {
+	if joinableRule(info.JoinRule) {
 		w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
 		w.queueJoin(child)
 		return false
 	}
-
-	if w.forcedAvailable && child.Reciprocal && w.f.retries.Ready(key) {
-		if refreshed, err := w.forcedJoinChild(parentID, child.RoomID, key); err == nil {
+	canForce := child.Reciprocal || info.IsSpace()
+	if w.forcedAvailable && canForce && w.f.retries.Ready(key) {
+		if refreshed, err := w.forcedJoinChild(parentID, child, key); err == nil {
 			return w.followChild(parentID, refreshed)
 		}
 		w.f.retries.Defer(key)
 	}
 	w.f.upsertRecord(w.spaceID, child.RoomID, rec.claimed)
-	if info.IsSpace() && child.Reciprocal {
+	if info.IsSpace() {
 		w.complete = false
 	}
+	reason := "join not attempted"
+	switch {
+	case !w.f.retries.Ready(key):
+		reason = "join backoff active"
+	case !canForce:
+		reason = "private room lacks reciprocal Space link"
+	case !w.forcedAvailable:
+		reason = "forced joins unavailable"
+	}
+	w.logSkip(child, key, reason)
 	return false
 }
 
@@ -375,6 +398,7 @@ func (w *spaceWalker) queueJoin(child spaces.Child) {
 	if !w.f.retries.Ready(key) {
 		return
 	}
+	w.f.reasons.Clear(key)
 	if len(child.Via) == 0 {
 		w.f.log.Warn().Str("space_id", string(w.spaceID)).Str("room_id", string(child.RoomID)).Msg("cannot queue join for Space child without via servers")
 		w.f.retries.Defer(key)
@@ -391,7 +415,9 @@ func (w *spaceWalker) queueJoin(child spaces.Child) {
 	w.f.retries.Defer(key)
 }
 
-func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) (spaces.Child, error) {
+func (w *spaceWalker) forcedJoinChild(parentID id.RoomID, child spaces.Child, key retryKey) (spaces.Child, error) {
+	roomID := child.RoomID
+	w.f.reasons.Clear(key)
 	if err := w.f.forcedJoinBot(w.ctx, roomID); err != nil {
 		if errors.Is(err, forcedjoin.ErrNotServerAdmin) {
 			w.forcedAvailable = false
@@ -399,7 +425,7 @@ func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) 
 		}
 		// ErrUnsupported from a single join is not allowed to disable forced
 		// joins for sibling children: the capability probe is authoritative.
-		w.f.log.Warn().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join failed for Space child")
+		w.f.log.Warn().Err(err).Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Strs("via", child.Via).Msg("forced join failed for Space child")
 		return spaces.Child{}, err
 	}
 	refreshed, ok := w.f.host.Spaces().Child(parentID, roomID)
@@ -411,6 +437,26 @@ func (w *spaceWalker) forcedJoinChild(parentID, roomID id.RoomID, key retryKey) 
 	w.f.retries.Clear(key)
 	w.f.log.Debug().Str("space_id", string(w.spaceID)).Str("room_id", string(roomID)).Msg("forced join completed for Space child")
 	return refreshed, nil
+}
+
+func (w *spaceWalker) logSkip(child spaces.Child, key retryKey, reason string) {
+	if !w.f.reasons.Changed(key, reason) {
+		return
+	}
+	info := child.Info
+	w.f.log.Info().
+		Str("space_id", string(w.spaceID)).
+		Str("room_id", string(child.RoomID)).
+		Str("reason", reason).
+		Bool("known", child.Known).
+		Bool("reciprocal", child.Reciprocal).
+		Strs("via", child.Via).
+		Str("membership", string(info.Membership)).
+		Str("join_rule", string(info.JoinRule)).
+		Bool("is_space", info.IsSpace()).
+		Bool("owner_kicked", info.OwnerKicked).
+		Str("upgraded_to", string(info.UpgradedTo)).
+		Msg("skipped Space child")
 }
 
 func (f *Feature) forcedJoinBot(ctx context.Context, roomID id.RoomID) error {
@@ -439,7 +485,9 @@ func (f *Feature) leaveManaged(ctx context.Context, spaceID, roomID id.RoomID, r
 	if rec, ok := f.record(spaceID, roomID); ok {
 		f.deleteRecord(rec)
 	}
-	f.retries.Clear(retryKey{spaceID: spaceID, roomID: roomID})
+	key := retryKey{spaceID: spaceID, roomID: roomID}
+	f.retries.Clear(key)
+	f.reasons.Clear(key)
 }
 
 func (f *Feature) referencedByAnotherSpace(excludeSpace, roomID id.RoomID) bool {

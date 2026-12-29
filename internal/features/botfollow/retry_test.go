@@ -40,3 +40,21 @@ func TestRetryTrackerBacksOffAndResets(t *testing.T) {
 		t.Fatal("cleared key must be ready")
 	}
 }
+
+func TestReasonTrackerOnlyReportsChanges(t *testing.T) {
+	tracker := newReasonTracker()
+	key := retryKey{spaceID: id.RoomID("!space:test"), roomID: id.RoomID("!room:test")}
+	if !tracker.Changed(key, "first") {
+		t.Fatal("first reason must be reported")
+	}
+	if tracker.Changed(key, "first") {
+		t.Fatal("unchanged reason must not be reported twice")
+	}
+	if !tracker.Changed(key, "second") {
+		t.Fatal("changed reason must be reported")
+	}
+	tracker.Clear(key)
+	if !tracker.Changed(key, "second") {
+		t.Fatal("reason after clear must be reported")
+	}
+}
