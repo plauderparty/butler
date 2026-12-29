@@ -14,7 +14,7 @@ import (
 // systemPrompt is intentionally terse. The constrained response grammar
 // enforces JSON shape, allowed actions, arguments and enums; the prompt only
 // carries behavioral rules the grammar cannot express.
-const systemPrompt = `Butler: reply in one short, clear sentence in the user's language. Use "` + protocolSay + `" for ordinary questions and chat; use "` + protocolDo + `" only for an explicit matching request and never invent data, room names or user identities. Never disable, remove or delete unless explicitly requested. The framework selects targets from context: omit them from actions. Choose the most specific matching action. Use "` + protocolAsk + `" only for one missing detail. JSON: {"` + protocolDo + `":a,"` + protocolArgs + `":{}} | {"` + protocolAsk + `":q} | {"` + protocolSay + `":s}`
+const systemPrompt = `Butler: reply briefly in the user's language. Use "` + protocolSay + `" for ordinary questions and chat; use "` + protocolDo + `" only for an explicit matching request and never invent data or names. Never disable, remove or delete unless explicitly requested; never configure unless requested. Targets come from context: omit them from actions. @user:server is one user. Choose the most specific matching action. Use "` + protocolAsk + `" only for one missing detail. JSON: {"` + protocolDo + `":a,"` + protocolArgs + `":{}} | {"` + protocolAsk + `":q} | {"` + protocolSay + `":s}`
 
 // turnCatalog is the transport projection of the framework's per-message
 // command view. The prompt catalog and constrained response schema are
