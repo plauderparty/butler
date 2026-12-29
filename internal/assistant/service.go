@@ -17,7 +17,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/framework/work"
 	"github.com/plauderparty/butler/internal/plaintext"
@@ -65,7 +64,8 @@ func (s *Service) SetNow(fn func() time.Time) {
 	s.requests.SetNow(fn)
 }
 
-// Start runs the single worker matching llama.cpp's single inference slot.
+// Start runs the single serialized inference worker. llama-server keeps
+// several prompt-prefix cache slots but only one request is processed at once.
 // Offer never blocks Matrix processing.
 func (s *Service) Start(ctx context.Context) {
 	s.wg.Add(1)
@@ -143,36 +143,33 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		_, _ = s.router.SendChatText(ctx, msg.Event, TooLongMessage())
 		return
 	}
-	tools, err := buildTools(view)
+	catalog, err := buildTurnCatalog(view)
 	if err != nil {
-		s.log.Warn().Err(err).Msg("failed to build assistant tools")
+		s.log.Warn().Err(err).Msg("failed to build assistant action catalog")
 		s.fail(ctx, msg)
 		return
 	}
-	completion, err := s.client.Complete(ctx, s.messages(msg), tools.definitions)
+	content, err := s.client.Complete(ctx, s.messages(msg, catalog.prompt), catalog.schema)
 	if err != nil {
 		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant inference failed; replying with failure")
 		s.fail(ctx, msg)
 		return
 	}
-	if completion.Call != nil {
-		if completion.Call.Name == framework.ModelToolAskUser {
-			s.askUser(ctx, msg, completion.Call.Arguments)
-			return
-		}
-		selected, ok := tools.byName[completion.Call.Name]
-		if !ok {
-			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant selected an unknown tool")
-			s.fallback(ctx, msg)
-			return
-		}
-		s.router.SubmitToolCall(ctx, msg, command.ToolCall{
-			Feature: selected.Feature, Command: selected.Command,
-			Arguments: completion.Call.Arguments,
-		})
+	turn, err := parseModelTurn(content, catalog)
+	if err != nil {
+		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant response rejected; replying with failure")
+		s.fail(ctx, msg)
 		return
 	}
-	replyText := cleanReply(completion.Reply)
+	if turn.Action != nil {
+		s.router.SubmitToolCall(ctx, msg, *turn.Action)
+		return
+	}
+	if turn.Ask != nil {
+		s.askUser(ctx, msg, turn.Ask)
+		return
+	}
+	replyText := cleanReply(turn.Reply)
 	if replyText == "" {
 		s.fallback(ctx, msg)
 		return
@@ -186,21 +183,14 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 	s.router.SendChatText(ctx, msg.Event, replyText)
 }
 
-func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, args map[string]string) {
-	for key := range args {
-		if key != askArgQuestion && key != askArgRemember && key != askArgUsers {
-			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question used an unknown argument")
-			s.fail(ctx, msg)
-			return
-		}
-	}
-	question := plaintext.Normalize(args[askArgQuestion], command.MaxClarificationQuestionChars)
+func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, ask *command.Clarification) {
+	question := plaintext.Normalize(ask.Question, command.MaxClarificationQuestionChars)
 	if question == "" {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question was empty")
 		s.fail(ctx, msg)
 		return
 	}
-	if !s.router.AskChatQuestion(ctx, msg, question, args[askArgRemember], args[askArgUsers]) {
+	if !s.router.AskChatQuestion(ctx, msg, question, ask.Remember, ask.Users) {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question could not be sent")
 	}
 }
@@ -221,13 +211,13 @@ func (s *Service) fallback(ctx context.Context, msg command.ChatMessage) {
 
 // messages builds a stateless, two-message request. The only optional context
 // is the one-shot note attached to a reply to the assistant's own question.
-func (s *Service) messages(msg command.ChatMessage) []chatMessage {
+func (s *Service) messages(msg command.ChatMessage, system string) []chatMessage {
 	content := msg.Body
 	if note := clarificationNote(msg.Clarification); note != "" {
 		content = note + "\n" + content
 	}
 	return []chatMessage{
-		{Role: "system", Content: systemPrompt},
+		{Role: "system", Content: system},
 		{Role: "user", Content: content},
 	}
 }

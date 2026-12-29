@@ -316,6 +316,9 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	if !ok {
 		return r.send(ctx, msg.Event, "That command is not available.", surfaceAssistant.origin())
 	}
+	if len([]rune(strings.TrimSpace(call.TargetHint))) > framework.MaxModelTargetHintRunes {
+		return r.send(ctx, msg.Event, "I couldn't find a matching Space or room that you can use here.", surfaceAssistant.origin())
+	}
 	args, err := spec.ValidateArguments(call.Arguments)
 	if err != nil {
 		return r.send(ctx, msg.Event, "Invalid arguments: "+err.Error(), surfaceAssistant.origin())
@@ -324,7 +327,7 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	if !ok {
 		return r.send(ctx, msg.Event, "That command is not available to you here.", surfaceAssistant.origin())
 	}
-	plan := r.planTarget(o, manifest, spec, surfaceAssistant, choices)
+	plan := r.planTargetWithHint(o, manifest, spec, surfaceAssistant, choices, call.TargetHint)
 	if plan.problem != "" {
 		return r.send(ctx, msg.Event, plan.problem, surfaceAssistant.origin())
 	}

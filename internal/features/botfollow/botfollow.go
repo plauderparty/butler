@@ -62,7 +62,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "enable", Summary: "Enable automatic bot membership following for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "follow_enable", Description: "Enable automatic Butler joins for new Space rooms"},
+		Model:   &framework.ModelHint{Name: "follow_enable", Description: "Enable joining new rooms"},
 		Handler: f.cmdEnable,
 	}); err != nil {
 		return err
@@ -70,7 +70,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "disable", Summary: "Stop following future changes (existing rooms stay joined)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "follow_disable", Description: "Stop automatic Butler joins; keep current rooms"},
+		Model:   &framework.ModelHint{Name: "follow_disable", Description: "Stop joining new rooms"},
 		Handler: f.cmdDisable,
 	}); err != nil {
 		return err
@@ -78,7 +78,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	return host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show follow state and join capability",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
-		Model:   &framework.ModelHint{Name: "follow_status", Description: "Show bot-follow status"},
+		Model:   &framework.ModelHint{Name: "follow_status", Description: "Show room-join status"},
 		Handler: f.cmdStatus,
 	})
 }

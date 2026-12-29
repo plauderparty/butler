@@ -307,3 +307,61 @@ func TestToolArgumentsCannotSmuggleATarget(t *testing.T) {
 		t.Fatalf("target argument was not rejected: calls=%d reply=%q", len(h.probe.calls), h.lastReply(t, root))
 	}
 }
+
+func TestTargetHintResolvesOnlyAuthorizedPartialNames(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	owner := id.UserID("@owner:test")
+	one := id.RoomID("!one:test")
+	two := id.RoomID("!two:test")
+	secret := id.RoomID("!secret:test")
+	other := id.UserID("@other:test")
+	addSpace(t, h, one, "Space One", owner)
+	addSpace(t, h, two, "Space Two", owner)
+	addSpace(t, h, secret, "Secret Lab", other)
+	dm := id.RoomID("!dm:test")
+	addDM(t, h, dm, owner)
+	msg := chatMsg(t, h, dm, owner, "show the room")
+
+	// A unique partial name is resolved by the framework without a model or
+	// user clarification round trip.
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
+		Feature: "probe", Command: "spaceshow", TargetHint: "two",
+	}); !sent {
+		t.Fatal("partial target tool call was not answered")
+	}
+	if len(h.probe.spaceCalls) != 1 || h.probe.spaceCalls[0].Target.ID != two {
+		t.Fatalf("partial target = %+v, want %s", h.probe.spaceCalls, two)
+	}
+
+	// No authorized match fails closed, does not fall through to a default,
+	// and does not reveal an unauthorized target with a matching name.
+	before := len(h.probe.spaceCalls)
+	for _, action := range []string{"secret", "missing"} {
+		_, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
+			Feature: "probe", Command: "spaceshow", TargetHint: action,
+		})
+		if !sent {
+			continue
+		}
+		got := h.lastReply(t, dm)
+		if !contains(got, "couldn't find a matching") || contains(got, "Secret Lab") || contains(got, string(secret)) {
+			t.Fatalf("unmatched hint %q reply = %q", action, got)
+		}
+	}
+	if len(h.probe.spaceCalls) != before {
+		t.Fatal("unmatched target hint executed a command")
+	}
+
+	// An ambiguous fragment narrows the framework-owned prompt to matching
+	// authorized targets and does not execute yet.
+	prompt, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
+		Feature: "probe", Command: "spaceshow", TargetHint: "space",
+	})
+	if !sent || !contains(prompt, "Space One") || !contains(prompt, "Space Two") || contains(prompt, "Secret Lab") {
+		t.Fatalf("ambiguous hint prompt = %q", prompt)
+	}
+	if len(h.probe.spaceCalls) != before {
+		t.Fatal("ambiguous target hint executed a command")
+	}
+}

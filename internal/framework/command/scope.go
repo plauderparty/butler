@@ -212,6 +212,50 @@ type targetPlan struct {
 	problem     string
 }
 
+// planTargetWithHint applies an untrusted, user-stated name fragment only to
+// the command's already-authorized target choices. A named target never falls
+// through to the default target: no match fails closed and multiple matches
+// become a bounded framework choice prompt over matching authorized targets.
+func (r *Router) planTargetWithHint(
+	o origin,
+	manifest framework.Manifest,
+	spec framework.CommandSpec,
+	surface commandSurface,
+	choices []targetChoice,
+	hint string,
+) targetPlan {
+	if strings.TrimSpace(hint) == "" {
+		return r.planTarget(o, manifest, spec, surface, choices)
+	}
+	if !o.valid() {
+		return targetPlan{problem: "That command is not available."}
+	}
+	hint = normalizeTargetFragment(hint)
+	if hint == "" || len(choices) == 0 {
+		return targetPlan{problem: "I couldn't find a matching Space or room that you can use here."}
+	}
+	matches := make([]targetChoice, 0, len(choices))
+	for _, choice := range choices {
+		if strings.Contains(normalizeTargetFragment(choice.Label), hint) {
+			matches = append(matches, choice)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return targetPlan{problem: "I couldn't find a matching Space or room that you can use here."}
+	case 1:
+		return targetPlan{target: targetForChoice(matches[0]), hasTarget: true}
+	default:
+		return targetPlan{choices: matches, needsChoice: true}
+	}
+}
+
+func normalizeTargetFragment(value string) string {
+	value = strings.TrimSpace(strings.Trim(value, `"'`))
+	value = strings.TrimRight(value, ".!?;:,")
+	return strings.ToLower(strings.Join(strings.Fields(value), " "))
+}
+
 func (r *Router) planTarget(o origin, manifest framework.Manifest, spec framework.CommandSpec, surface commandSurface, choices []targetChoice) targetPlan {
 	if !o.valid() {
 		return targetPlan{problem: "That command is not available."}

@@ -110,13 +110,13 @@ const MaxParameterValueRunes = 255
 // Summary fields so help text can stay expressive while the model receives
 // only short, handcrafted instructions.
 const (
-	MaxModelToolNameLength        = 64
-	MaxModelToolDescriptionLength = 160
-	MaxModelParameterHintLength   = 96
+	MaxModelActionNameLength        = 64
+	MaxModelActionDescriptionLength = 160
+	MaxModelTargetHintRunes         = 80
 
-	// ModelToolAskUser is the built-in assistant tool for clarifying questions.
-	// Feature commands may not claim the same model tool name.
-	ModelToolAskUser = "ask_user"
+	// ModelPriorityCommon orders widely available actions before rarer
+	// administrative ones so permission views share a longer prompt prefix.
+	ModelPriorityCommon = -10
 )
 
 // ModelHint is handcrafted assistant-facing metadata for one chat-exposed
@@ -125,6 +125,9 @@ const (
 type ModelHint struct {
 	Name        string
 	Description string
+	// Priority orders actions in the model catalog. Lower values come first so
+	// frequently available actions form the longest shared prompt prefix.
+	Priority int
 }
 
 type Parameter struct {
@@ -133,10 +136,6 @@ type Parameter struct {
 	Type     ParameterType `json:"type"`
 	Required bool          `json:"required"`
 	Values   []string      `json:"values,omitempty"`
-	// Model is an optional terse parameter hint for the assistant. It is
-	// omitted from the tool schema when empty; JSON Schema already carries
-	// required/enum constraints.
-	Model string `json:"model,omitempty"`
 }
 
 // Effect declares whether a command may be executed directly by the assistant.
@@ -358,9 +357,6 @@ func validateCommandSpec(spec CommandSpec) error {
 			return fmt.Errorf("command %s has duplicate parameter %s", spec.Name, p.Name)
 		}
 		seen[p.Name] = true
-		if err := validateModelText("parameter "+p.Name+" model hint", p.Model, MaxModelParameterHintLength, true); err != nil {
-			return fmt.Errorf("command %s: %w", spec.Name, err)
-		}
 		switch p.Type {
 		case ParameterWord, ParameterUser:
 			if len(p.Values) > 0 {
@@ -391,23 +387,36 @@ func validateCommandSpec(spec CommandSpec) error {
 	return nil
 }
 
-func validateModelHint(hint *ModelHint) error {
-	if hint == nil || hint.Name == "" {
+// ValidateModelActionName applies the one model-action name contract shared by
+// framework registration and the assistant's per-view catalog.
+func ValidateModelActionName(name string) error {
+	if name == "" {
 		return errors.New("name is required")
 	}
-	if len(hint.Name) > MaxModelToolNameLength {
-		return fmt.Errorf("name exceeds %d characters", MaxModelToolNameLength)
+	if len(name) > MaxModelActionNameLength {
+		return fmt.Errorf("name exceeds %d characters", MaxModelActionNameLength)
 	}
-	if hint.Name == ModelToolAskUser {
-		return fmt.Errorf("name %q is reserved", hint.Name)
+	switch name {
+	case "do", "ask", "say":
+		return fmt.Errorf("name %q is reserved", name)
 	}
-	for _, r := range hint.Name {
+	for _, r := range name {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
 			continue
 		}
-		return fmt.Errorf("name %q contains unsupported characters", hint.Name)
+		return fmt.Errorf("name %q contains unsupported characters", name)
 	}
-	return validateModelText("description", hint.Description, MaxModelToolDescriptionLength, false)
+	return nil
+}
+
+func validateModelHint(hint *ModelHint) error {
+	if hint == nil {
+		return errors.New("name is required")
+	}
+	if err := ValidateModelActionName(hint.Name); err != nil {
+		return err
+	}
+	return validateModelText("description", hint.Description, MaxModelActionDescriptionLength, false)
 }
 
 func validateModelText(label, value string, max int, optional bool) error {

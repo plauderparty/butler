@@ -59,7 +59,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Targets: []framework.Kind{framework.KindSpace},
 		Effect:  framework.EffectReadOnly,
 		Default: true,
-		Model:   &framework.ModelHint{Name: "cleanup_scan", Description: "Find stale room references in this Space"},
+		Model:   &framework.ModelHint{Name: "cleanup_scan", Description: "Find stale room references"},
 		Handler: f.cmdScan,
 	}); err != nil {
 		return err
@@ -70,7 +70,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Confirm: "remove stale room references from {target}",
 		Targets: []framework.Kind{framework.KindSpace},
 		Effect:  framework.EffectDestructive,
-		Model:   &framework.ModelHint{Name: "cleanup_prune", Description: "Remove stale room references from this Space"},
+		Model:   &framework.ModelHint{Name: "cleanup_prune", Description: "Remove stale room references"},
 		Parameters: []framework.Parameter{{
 			Name: "confirm", Summary: "Must be the literal confirmation token", Type: framework.ParameterEnum,
 			Required: true, Values: []string{"confirm"},

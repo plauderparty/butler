@@ -46,7 +46,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name: "list", Summary: "List a non-public Space or channel; public entries are listed automatically",
 		Confirm: "list {target} in the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_publish", Description: "Make a Space or room visible in the public directory (list it again)"},
+		Model:   &framework.ModelHint{Name: "directory_publish", Description: "Publish in public directory"},
 		Handler: f.cmdList,
 	}); err != nil {
 		return err
@@ -55,7 +55,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name: "unlist", Summary: "Hide a Space or channel even when it is public",
 		Confirm: "hide {target} from the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_hide", Description: "Hide a Space or room from the public directory (unlist it)"},
+		Model:   &framework.ModelHint{Name: "directory_hide", Description: "Hide from public directory"},
 		Handler: f.cmdUnlist,
 	}); err != nil {
 		return err
@@ -63,7 +63,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show whether an entry is automatically, explicitly or not listed",
 		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show whether a Space or room is listed in the public directory"},
+		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show public directory status"},
 		Handler: f.cmdStatus,
 	}); err != nil {
 		return err

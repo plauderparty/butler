@@ -65,12 +65,15 @@ type ChatMessage struct {
 }
 
 // ToolCall is an untrusted command proposal emitted by the assistant. It
-// contains no actor, role, source room or target: those come only from the
-// authenticated Matrix message that triggered the model request.
+// contains no actor, role or source room: those come only from the
+// authenticated Matrix message that triggered the model request. TargetHint
+// is at most a user-stated name fragment; the router resolves it only against
+// the command's already-authorized concrete targets.
 type ToolCall struct {
-	Feature   string
-	Command   string
-	Arguments map[string]string
+	Feature    string
+	Command    string
+	Arguments  map[string]string
+	TargetHint string
 }
 
 // ChatHandler runs the optional model-backed conversation worker. The router

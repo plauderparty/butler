@@ -67,23 +67,36 @@ func (p *testProbe) Register(h *feature.Host) error {
 	})
 }
 
-type fakeToolCall struct {
-	Name      string
-	Arguments string
-}
-
 type fakeResponse struct {
-	Content   string
-	ToolCalls []fakeToolCall
-	Status    int
-	Body      string
+	Content string
+	Status  int
+	Body    string
 }
 
-func reply(text string) fakeResponse { return fakeResponse{Content: text} }
+func reply(text string) fakeResponse {
+	raw, _ := json.Marshal(map[string]any{"say": text})
+	return fakeResponse{Content: string(raw)}
+}
 
 func tool(name string, args map[string]string) fakeResponse {
-	raw, _ := json.Marshal(args)
-	return fakeResponse{ToolCalls: []fakeToolCall{{Name: name, Arguments: string(raw)}}}
+	payload := map[string]any{"do": name}
+	if len(args) > 0 {
+		payload["args"] = args
+	}
+	raw, _ := json.Marshal(payload)
+	return fakeResponse{Content: string(raw)}
+}
+
+func ask(question, remember, users string) fakeResponse {
+	payload := map[string]any{"ask": question}
+	if remember != "" {
+		payload["remember"] = remember
+	}
+	if users != "" {
+		payload["users"] = users
+	}
+	raw, _ := json.Marshal(payload)
+	return fakeResponse{Content: string(raw)}
 }
 
 type fakeModel struct {
@@ -91,7 +104,7 @@ type fakeModel struct {
 	ready     bool
 	responses []fakeResponse
 	requests  [][]chatMessage
-	toolLists [][]map[string]any
+	schemas   []map[string]any
 	health    int
 	inference int
 }
@@ -111,14 +124,19 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/chat/completions":
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			Messages []chatMessage    `json:"messages"`
-			Tools    []map[string]any `json:"tools"`
+			Messages       []chatMessage `json:"messages"`
+			ResponseFormat struct {
+				Type       string `json:"type"`
+				JSONSchema struct {
+					Schema map[string]any `json:"schema"`
+				} `json:"json_schema"`
+			} `json:"response_format"`
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		f.health++
 		f.requests = append(f.requests, req.Messages)
-		f.toolLists = append(f.toolLists, req.Tools)
+		f.schemas = append(f.schemas, req.ResponseFormat.JSONSchema.Schema)
 		if len(f.responses) == 0 {
 			f.inference++
 			f.mu.Unlock()
@@ -133,21 +151,9 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, response.Body, response.Status)
 			return
 		}
-		message := map[string]any{"content": response.Content}
-		if len(response.ToolCalls) > 0 {
-			message["content"] = nil
-			calls := make([]any, 0, len(response.ToolCalls))
-			for i, call := range response.ToolCalls {
-				calls = append(calls, map[string]any{
-					"id": fmt.Sprintf("call-%d", i), "type": "function",
-					"function": map[string]any{"name": call.Name, "arguments": call.Arguments},
-				})
-			}
-			message["tool_calls"] = calls
-		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"message": message}},
+			"choices": []any{map[string]any{"message": map[string]any{"content": response.Content}}},
 		})
 	default:
 		http.NotFound(w, r)
@@ -375,11 +381,7 @@ func TestSuppressedRequestProducesNoFailureReply(t *testing.T) {
 
 func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	f := newAssistantFixture(t,
-		tool(feature.ModelToolAskUser, map[string]string{
-			"question": "Which guests should I invite?",
-			"remember": "private room for the evening",
-			"users":    "@Alice:test, bob, alice, @carol:test, bob",
-		}),
+		ask("Which guests should I invite?", "private room for the evening", "@Alice:test, bob, alice, @carol:test, bob"),
 		reply("Very good."),
 	)
 	now := time.Unix(6000, 0)
@@ -499,27 +501,22 @@ func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T)
 func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 	f := newAssistantFixture(t, tool("probe_missing", map[string]string{}))
 	f.process(t, f.room, f.owner, "do something")
-	if got := f.lastReply(t, f.room); got != FallbackReply {
-		t.Fatalf("fallback = %q, want %q", got, FallbackReply)
+	if got := f.lastReply(t, f.room); got != FailureReply {
+		t.Fatalf("fallback = %q, want %q", got, FailureReply)
 	}
 	if len(f.probe.calls) != 0 {
 		t.Fatal("invalid command executed")
 	}
 }
 
-func TestToolArgumentDecodingIsStrict(t *testing.T) {
-	if args, err := decodeToolArguments(""); err != nil || len(args) != 0 {
-		t.Fatalf("empty arguments = %#v, %v", args, err)
+func TestTargetHintIsForwardedAndUnmatchedHintFailsClosed(t *testing.T) {
+	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_show","target":"missing"}`})
+	f.process(t, f.room, f.owner, "show the missing one")
+	if len(f.probe.calls) != 0 {
+		t.Fatal("unmatched target hint executed a command")
 	}
-	if args, err := decodeToolArguments(`{"who":"kalle"}`); err != nil || args["who"] != "kalle" {
-		t.Fatalf("valid arguments = %#v, %v", args, err)
-	}
-	for _, bad := range []string{
-		`[]`, `{"who":1}`, `{"who":"a"} {"who":"b"}`, `null trailing`, `{"who":"a"`,
-	} {
-		if _, err := decodeToolArguments(bad); err == nil {
-			t.Fatalf("accepted invalid arguments %q", bad)
-		}
+	if got := f.lastReply(t, f.room); !strings.Contains(got, "couldn't find a matching") {
+		t.Fatalf("unmatched target reply = %q", got)
 	}
 }
 
@@ -549,14 +546,17 @@ func TestStartWorkerConsumesOfferedMessages(t *testing.T) {
 	}
 }
 
-func TestHiddenCommandsNeverEnterTools(t *testing.T) {
+func TestHiddenCommandsNeverEnterPromptOrSchema(t *testing.T) {
 	f := newAssistantFixture(t, reply("ok"))
 	f.process(t, f.room, f.owner, "hello")
 	f.model.mu.Lock()
-	tools := fmt.Sprint(f.model.toolLists[0])
+	prompt := fmt.Sprint(f.model.requests[0][0].Content)
+	schema := fmt.Sprint(f.model.schemas[0])
 	f.model.mu.Unlock()
-	if strings.Contains(tools, "probe_hidden") || strings.Contains(tools, "hidden") {
-		t.Fatalf("hidden command leaked into tools: %s", tools)
+	for _, leaked := range []string{"probe_hidden", "hidden"} {
+		if strings.Contains(prompt, leaked) || strings.Contains(schema, leaked) {
+			t.Fatalf("hidden command %q leaked: prompt=%s schema=%s", leaked, prompt, schema)
+		}
 	}
 	reply, sent := f.router.SubmitToolCall(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ToolCall{Feature: "probe", Command: "hidden"})
 	if !sent || !strings.Contains(reply, "not available") {
@@ -564,62 +564,56 @@ func TestHiddenCommandsNeverEnterTools(t *testing.T) {
 	}
 }
 
-func TestToolSchemaIsCompactAndUsesHandcraftedMetadata(t *testing.T) {
+func TestPromptAndSchemaUseExecutableCompactMetadata(t *testing.T) {
 	f := newAssistantFixture(t, reply("ok"))
 	f.process(t, f.room, f.owner, "hello")
 	f.model.mu.Lock()
-	tools := append([]map[string]any(nil), f.model.toolLists[0]...)
+	prompt := f.model.requests[0][0].Content
+	encodedSchema, _ := json.Marshal(f.model.schemas[0])
+	schema := string(encodedSchema)
 	f.model.mu.Unlock()
-	var show, change, ask map[string]any
-	for _, tool := range tools {
-		fn := tool["function"].(map[string]any)
-		switch fn["name"] {
-		case "probe_show":
-			show = fn
-		case "probe_change":
-			change = fn
-		case feature.ModelToolAskUser:
-			ask = fn
+	for _, want := range []string{
+		"probe_show - Show probe state",
+		"probe_change - Change probe state",
+		`"const":"probe_show"`,
+	} {
+		if !strings.Contains(prompt+"\n"+schema, want) {
+			t.Fatalf("missing %q in prompt/schema", want)
 		}
 	}
-	if show == nil || change == nil || ask == nil {
-		t.Fatalf("expected probe_show, probe_change and ask_user tools: %#v", tools)
-	}
-	if show["description"] != "Show probe state" || change["description"] != "Change probe state" {
-		t.Fatalf("handcrafted descriptions not used: %#v %#v", show, change)
-	}
-	for _, fn := range []map[string]any{show, change} {
-		if _, exists := fn["parameters"]; exists {
-			t.Fatalf("zero-argument tool carries a parameters object: %#v", fn)
-		}
-		if _, exists := fn["description"].(string); !exists {
-			t.Fatalf("missing description: %#v", fn)
+	for _, forbidden := range []string{"Required.", "Optional.", "This changes state", "This is read-only", "long human summary", `"tools"`} {
+		if strings.Contains(prompt, forbidden) || strings.Contains(schema, forbidden) {
+			t.Fatalf("schema or prompt contains boilerplate %q", forbidden)
 		}
 	}
-	encoded, _ := json.Marshal(tools)
-	for _, forbidden := range []string{"Required.", "Optional.", "This changes state", "This is read-only", "additionalProperties", "Allowed values"} {
-		if strings.Contains(string(encoded), forbidden) {
-			t.Fatalf("schema contains boilerplate %q: %s", forbidden, encoded)
-		}
+	if strings.Contains(prompt, `"parameters"`) {
+		t.Fatalf("JSON tool schema leaked into prompt: %s", prompt)
 	}
-	// The legacy generated name prefix must not be sent.
-	if strings.Contains(string(encoded), "butler_probe") {
-		t.Fatalf("legacy generated tool name in schema: %s", encoded)
+	if _, ok := f.model.schemas[0]["oneOf"]; !ok {
+		t.Fatalf("schema missing constrained branches: %#v", f.model.schemas[0])
 	}
 }
 
-func TestMultipleToolCallsAreRejectedWithFailureReply(t *testing.T) {
-	response := fakeResponse{ToolCalls: []fakeToolCall{
-		{Name: "probe_show", Arguments: "{}"},
-		{Name: "probe_change", Arguments: "{}"},
-	}}
+func TestMultipleModesAreRejectedWithFailureReply(t *testing.T) {
+	response := fakeResponse{Content: `{"do":"probe_show","say":"hello"}`}
 	f := newAssistantFixture(t, response)
 	f.process(t, f.room, f.owner, "do both")
 	if got := f.lastReply(t, f.room); got != FailureReply {
-		t.Fatalf("multiple tool calls reply = %q, want %q", got, FailureReply)
+		t.Fatalf("multiple modes reply = %q, want %q", got, FailureReply)
 	}
 	if len(f.probe.calls) != 0 {
-		t.Fatal("multiple tool calls executed commands")
+		t.Fatal("multiple modes executed commands")
+	}
+}
+
+func TestBareActionTextIsNeverPostedOrExecuted(t *testing.T) {
+	f := newAssistantFixture(t, reply("probe_change now"))
+	f.process(t, f.room, f.owner, "change it")
+	if got := f.lastReply(t, f.room); got != FailureReply {
+		t.Fatalf("bare action reply = %q, want %q", got, FailureReply)
+	}
+	if len(f.probe.calls) != 0 {
+		t.Fatal("bare action text executed a command")
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 	"github.com/plauderparty/butler/internal/config"
 )
 
-func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
+func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -26,7 +26,7 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"probe_show","arguments":"{\"who\":\"kalle\"}"}}]}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"say\":\"hello\"}"}}]}`))
 	}))
 	defer server.Close()
 	cfg := config.Defaults().Assistant
@@ -34,30 +34,30 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 	cfg.Timeout = 2 * time.Second
 	cfg.MaxTokens = 111
 	client := newModelClient(cfg)
-	tools := []modelTool{{
-		Name: "probe_show", Description: "Show state",
-		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
-	}}
-	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, tools)
-	if err != nil || got.Call == nil || got.Call.Name != "probe_show" || got.Call.Arguments["who"] != "kalle" {
-		t.Fatalf("Complete = %+v, %v", got, err)
+	schema := map[string]any{"type": "object"}
+	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema)
+	if err != nil || got != `{"say":"hello"}` {
+		t.Fatalf("Complete = %q, %v", got, err)
 	}
 	if body["stream"] != false || body["temperature"] != float64(0) || body["max_tokens"] != float64(111) {
 		t.Fatalf("request options = %#v", body)
 	}
-	if _, ok := body["response_format"]; ok {
-		t.Fatalf("legacy response_format still sent: %#v", body["response_format"])
+	if _, ok := body["tools"]; ok {
+		t.Fatalf("legacy tools still sent: %#v", body["tools"])
 	}
-	if body["tool_choice"] != "auto" {
-		t.Fatalf("tool_choice = %#v", body["tool_choice"])
+	if _, ok := body["tool_choice"]; ok {
+		t.Fatalf("legacy tool_choice still sent: %#v", body["tool_choice"])
 	}
-	wireTools, ok := body["tools"].([]any)
-	if !ok || len(wireTools) != 1 {
-		t.Fatalf("tools = %#v", body["tools"])
+	format, ok := body["response_format"].(map[string]any)
+	if !ok || format["type"] != "json_schema" {
+		t.Fatalf("response_format = %#v", body["response_format"])
 	}
-	function := wireTools[0].(map[string]any)["function"].(map[string]any)
-	if function["name"] != "probe_show" || function["parameters"] == nil {
-		t.Fatalf("tool schema = %#v", function)
+	jsonSchema := format["json_schema"].(map[string]any)
+	if jsonSchema["name"] != "butler_turn" || jsonSchema["strict"] != true {
+		t.Fatalf("json_schema = %#v", jsonSchema)
+	}
+	if jsonSchema["schema"].(map[string]any)["type"] != "object" {
+		t.Fatalf("schema = %#v", jsonSchema["schema"])
 	}
 	kwargs := body["chat_template_kwargs"].(map[string]any)
 	if kwargs["enable_thinking"] != false {
@@ -65,13 +65,18 @@ func TestModelClientSendsToolSchemaAndParsesToolCalls(t *testing.T) {
 	}
 }
 
-func TestModelClientOmitsParametersForZeroArgToolsAndReportsErrorBody(t *testing.T) {
+func TestModelClientReportsErrorBodyAndRejectsEmptyContent(t *testing.T) {
 	var body map[string]any
 	status := http.StatusBadRequest
+	response := `{"choices":[{"message":{"content":""}}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/chat/completions" {
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			http.Error(w, `{"error":"context exceeded"}`, status)
+			if status != http.StatusOK {
+				http.Error(w, `{"error":"context exceeded"}`, status)
+				return
+			}
+			_, _ = w.Write([]byte(response))
 			return
 		}
 		http.NotFound(w, r)
@@ -81,34 +86,21 @@ func TestModelClientOmitsParametersForZeroArgToolsAndReportsErrorBody(t *testing
 	cfg.BaseURL = server.URL
 	cfg.Timeout = 2 * time.Second
 	client := newModelClient(cfg)
-	_, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, []modelTool{{Name: "probe_mine", Description: "Show"}})
+	schema := map[string]any{"type": "object"}
+	_, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema)
 	if err == nil || !strings.Contains(err.Error(), "context exceeded") || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("error = %v", err)
 	}
-	wireTools := body["tools"].([]any)
-	function := wireTools[0].(map[string]any)["function"].(map[string]any)
-	if _, exists := function["parameters"]; exists {
-		t.Fatalf("zero-arg tool sent parameters: %#v", function)
+	if _, ok := body["tools"]; ok {
+		t.Fatalf("legacy tools sent: %#v", body["tools"])
 	}
-}
-
-func TestModelClientParsesTextReplyAndRejectsMultipleToolCalls(t *testing.T) {
-	response := `{"choices":[{"message":{"content":"hello"}}]}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(response))
-	}))
-	defer server.Close()
-	cfg := config.Defaults().Assistant
-	cfg.BaseURL = server.URL
-	cfg.Timeout = 2 * time.Second
-	client := newModelClient(cfg)
-	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil)
-	if err != nil || got.Reply != "hello" || got.Call != nil {
-		t.Fatalf("Complete = %+v, %v", got, err)
+	status = http.StatusOK
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema); err == nil {
+		t.Fatal("empty content accepted")
 	}
-	response = `{"choices":[{"message":{"content":null,"tool_calls":[{"type":"function","function":{"name":"a","arguments":"{}"}},{"type":"function","function":{"name":"b","arguments":"{}"}}]}}]}`
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil); err == nil {
-		t.Fatal("accepted multiple tool calls")
+	response = `{"choices":[{"message":{"content":"{\"say\":\"hi\"}"}},{"message":{"content":"{}"}}]}`
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema); err == nil {
+		t.Fatal("multiple choices accepted")
 	}
 }
 
@@ -127,7 +119,7 @@ func TestModelClientDoesNotFollowRedirects(t *testing.T) {
 	cfg.BaseURL = redirect.URL
 	cfg.Timeout = 2 * time.Second
 	client := newModelClient(cfg)
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, nil); err == nil {
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, map[string]any{}); err == nil {
 		t.Fatal("redirected model request succeeded")
 	}
 	if targetHits.Load() != 0 {

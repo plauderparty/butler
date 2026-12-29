@@ -53,10 +53,10 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 	}
 	for _, hint := range []*ModelHint{
 		{Name: "", Description: "x"},
-		{Name: ModelToolAskUser, Description: "x"},
+		{Name: "ask", Description: "x"},
 		{Name: "bad name", Description: "x"},
 		{Name: "show", Description: ""},
-		{Name: "show", Description: strings.Repeat("x", MaxModelToolDescriptionLength+1)},
+		{Name: "show", Description: strings.Repeat("x", MaxModelActionDescriptionLength+1)},
 		{Name: "show", Description: "line\nbreak"},
 	} {
 		spec := base
@@ -67,13 +67,9 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 	}
 	spec := base
 	spec.Model = &ModelHint{Name: "show_state", Description: "Show state"}
-	spec.Parameters = []Parameter{{Name: "who", Summary: "user", Type: ParameterUser, Model: strings.Repeat("x", MaxModelParameterHintLength+1)}}
-	if err := validateCommandSpec(spec); err == nil {
-		t.Fatal("accepted oversized parameter model hint")
-	}
-	spec.Parameters[0].Model = "optional username"
+	spec.Parameters = []Parameter{{Name: "who", Summary: "user", Type: ParameterUser}}
 	if err := validateCommandSpec(spec); err != nil {
-		t.Fatalf("valid model hints rejected: %v", err)
+		t.Fatalf("valid model hint rejected: %v", err)
 	}
 }
 

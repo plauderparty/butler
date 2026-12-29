@@ -58,7 +58,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "enable", Summary: "Enable member enrollment for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "members_enable", Description: "Enable automatic enrollment for local Space members"},
+		Model:   &framework.ModelHint{Name: "members_enable", Description: "Auto-enroll local Space members"},
 		Handler: f.cmdEnable,
 	}); err != nil {
 		return err
@@ -66,7 +66,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "disable", Summary: "Stop enrolling members (existing memberships stay)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "members_disable", Description: "Disable automatic enrollment for new Space members"},
+		Model:   &framework.ModelHint{Name: "members_disable", Description: "Disable auto-enrollment"},
 		Handler: f.cmdDisable,
 	}); err != nil {
 		return err
@@ -74,8 +74,8 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "join", Summary: "Join all eligible local Space members, or one specified local user, into every verified channel and declared sub-Space",
 		Targets: []framework.Kind{framework.KindSpace}, Default: true, Effect: framework.EffectChange,
-		Model:      &framework.ModelHint{Name: "members_join", Description: "Join eligible local Space members to Space rooms"},
-		Parameters: []framework.Parameter{{Name: "user", Summary: "Optional local user ID or localpart; omit to join all eligible local Space members", Type: framework.ParameterUser, Model: "optional username"}},
+		Model:      &framework.ModelHint{Name: "members_join", Description: "Join eligible local members"},
+		Parameters: []framework.Parameter{{Name: "user", Summary: "Optional local user ID or localpart; omit to join all eligible local Space members", Type: framework.ParameterUser}},
 		Handler:    f.cmdJoin,
 	}); err != nil {
 		return err
@@ -83,7 +83,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	return host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show enrollment state and mode",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
-		Model:   &framework.ModelHint{Name: "members_status", Description: "Show member-follow status"},
+		Model:   &framework.ModelHint{Name: "members_status", Description: "Show member enrollment status"},
 		Handler: f.cmdStatus,
 	})
 }
