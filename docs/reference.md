@@ -8,7 +8,7 @@ Detailed command and behaviour notes for running Butler. Code and tests are auth
 |---|---|---|---|
 | Guard | always | Owner | Only the target Owner may invite Butler; non-owner kicks are reversed. |
 | `bot-follow` | off | Owner, Space scope | Follow channels and sub-Spaces of an enabled Space; leave removed managed rooms. |
-| `member-follow` | off | Owner, Space scope | Add local Space members to verified channels/sub-Spaces; forced join on Tuwunel, local invite fallback. |
+| `member-follow` | off | Owner, Space scope | Add local Space members to verified channels/sub-Spaces (excluding Butler-managed temporary rooms); forced join on Tuwunel, local invite fallback. |
 | `space-cleanup` | command-only | Owner, Space scope | Scan stale Space children and prune them after explicit confirmation. |
 | `channel-policy` | always | Owner, channel scope | Narrow which features/commands/chat are allowed per channel. |
 | `voice-rooms` | off | Owner config, member create/invite, Space scope | Temporary call rooms with owner permissions, destination Space placement, bot-managed invitations and timed cleanup. |
@@ -48,12 +48,12 @@ Space chats target that Space subtree; channel chats target the channel; direct 
 ## Feature notes
 
 - Invitations and kicks: only the target Owner may invite Butler. An Owner kick is honoured; a non-owner kick is reversed unless Butler was banned.
-- `member-follow` only enrolls local users, never remote users. Explicit leaves/bans are respected.
+- `member-follow` only enrolls local users, never remote users, and excludes Butler-managed temporary voice rooms while keeping ordinary channels and permanent call rooms eligible. Explicit leaves/bans are respected.
 - `bot-follow` verifies reciprocal Space links for private channels and never manages protected rooms such as the homeserver admin room.
 - `space-cleanup` fails closed when a stale child or ownership cannot be verified.
-- `voice-rooms` configures a Space context. From a channel, `setup` uses that channel as the request channel; from a direct chat with Butler, name the request channel explicitly (or run `destination-add` plus `request-channel-set`). Space owners configure destination Spaces and one global request channel plus optional per-destination request channels; the configured Space itself can also be its own destination, so a request channel inside that Space creates temporary rooms directly as its children. Members create a temporary room named from their display name and the configured prefix (default `voice-`). Each user can own only one active temporary room globally.
+- `voice-rooms` configures a Space context. From a channel, `setup` uses that channel as the request channel; from a direct chat with Butler, name the request channel explicitly when asked (or run `destination-add` plus `request-channel-set`). Space owners configure destination Spaces and one global request channel plus optional per-destination request channels; the configured Space itself can also be its own destination, so a request channel inside that Space creates temporary rooms directly as its children. Members create a temporary room named from their display name and the configured prefix (default `voice-`). Each user can own only one active temporary room globally.
   - Public rooms are restricted to the configured Space's members (so `member-follow` can enroll local members); private rooms are invite-only but remain linked in their destination Space.
-  - Butler is the Matrix creator with implicit owner power and the requesting member receives explicit owner power, so Butler joins and observes MatrixRTC call presence while the creator can invite manually.
+  - Butler is the Matrix creator with implicit owner power and the requesting member receives explicit owner power, so Butler joins and observes MatrixRTC call presence while the creator can invite manually. Temporary rooms include open standard `m.call` MatrixRTC slots at creation time so joins are visible to Butler and the public directory.
   - Chat destinations are resolved by the framework from configuration: a bound or single destination is used automatically, multiple destinations are exposed only as real configured choices (the assistant asks which one when needed), and temporary room creation executes without a separate chat confirmation after preflight.
   - Rooms expire one minute after their last call participant leaves, or immediately through `close`. Bot-managed invitations/forced joins are limited to live Space members: local users may be force-joined on Tuwunel, remote users receive normal invitations. `VOICE_ROOMS_MAX_INVITES` (default 12) caps cumulative bot-managed invitations per room; other Matrix-client invitations are unaffected.
   - Creation, moves, cleanup kicks, invitations and command replies use bounded framework rate limits.
