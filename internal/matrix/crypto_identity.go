@@ -108,34 +108,6 @@ func (b *Bot) prepareCryptoDevice(
 	return newID, true, nil
 }
 
-// legacyCryptoDeviceID was the fixed identifier used by older releases before
-// device identities became persisted random values. It is never reused; a
-// successful startup removes that stale homeserver identity without touching
-// the active random device.
-const legacyCryptoDeviceID id.DeviceID = "BUTLER"
-
-func (b *Bot) removeLegacyCryptoDevice(ctx context.Context, cli *mautrix.Client, active id.DeviceID) {
-	if b.legacyCryptoCleanupDone.Load() || cli == nil {
-		return
-	}
-	if active == legacyCryptoDeviceID {
-		b.legacyCryptoCleanupDone.Store(true)
-		return
-	}
-	existing, ok := b.listCryptoDevices(ctx, cli)
-	if !ok {
-		return
-	}
-	if _, exists := existing[legacyCryptoDeviceID]; exists {
-		if err := b.deleteCryptoDevice(ctx, cli, legacyCryptoDeviceID); err != nil {
-			b.log.Warn().Err(err).Str("device_id", string(legacyCryptoDeviceID)).Msg("failed to remove legacy E2EE device")
-			return
-		}
-		b.log.Info().Str("device_id", string(legacyCryptoDeviceID)).Msg("removed legacy E2EE device identity")
-	}
-	b.legacyCryptoCleanupDone.Store(true)
-}
-
 // cryptoDevicePublished verifies that the homeserver still publishes the
 // local account's signing and identity keys for deviceID. Query errors fail
 // startup rather than triggering an unnecessary key rotation.

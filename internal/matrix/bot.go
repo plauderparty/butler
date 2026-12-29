@@ -44,16 +44,15 @@ type Bot struct {
 	log zerolog.Logger
 	mdb *pbutil.DB
 
-	service                 *appservice.Service
-	clientMu                sync.RWMutex
-	cli                     *mautrix.Client
-	cryptoMu                sync.RWMutex
-	crypto                  *cryptohelper.CryptoHelper
-	processor               *appserviceProcessor
-	stickyDecrypt           stickyDecryptCache
-	workers                 sync.Once
-	transactionsReady       atomic.Bool
-	legacyCryptoCleanupDone atomic.Bool
+	service           *appservice.Service
+	clientMu          sync.RWMutex
+	cli               *mautrix.Client
+	cryptoMu          sync.RWMutex
+	crypto            *cryptohelper.CryptoHelper
+	processor         *appserviceProcessor
+	stickyDecrypt     stickyDecryptCache
+	workers           sync.Once
+	transactionsReady atomic.Bool
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
