@@ -61,7 +61,7 @@ Health: `GET /healthz`; `/app/butler healthcheck` (no config/DB load). Log compo
 
 `Didn't find olm session to encrypt group session` is logged by mautrix for each recipient device when a new Megolm session is shared and no Olm session exists yet. Butler then claims a one-time key, creates the Olm session and sends the room key in a second pass. The warning is therefore expected on the first share after startup or rotation and harmless when the recipient can decrypt messages. Treat it as a failure only if the recipient cannot decrypt or reports `m.room_key.withheld` with code `m.no_olm`; in that case check that the affected device still exists and has uploaded one-time keys. Never change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` to resolve key sharing.
 
-If `data.db` is deleted or the local crypto tables are lost, old encrypted history is permanently unreadable. Butler treats that as a fresh E2EE state: it ignores undecryptable old events, removes stale device keys for the configured `MATRIX_DEVICE_ID` on the homeserver, recreates the appservice device with the same ID, and uploads new keys. Do not change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` for this case.
+If `data.db` is deleted or the local crypto tables are lost, old encrypted history is permanently unreadable. Butler treats that as a fresh E2EE state: it ignores undecryptable old events and replaces the stale device identity and keys for the configured `MATRIX_DEVICE_ID` on the homeserver, keeping the same ID even when the server cannot delete devices and key replacement must happen through appservice login. Do not change `MATRIX_DEVICE_ID` or `MATRIX_CRYPTO_PICKLE_KEY` for this case.
 
 ## Release
 

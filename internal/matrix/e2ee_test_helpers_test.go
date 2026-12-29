@@ -47,25 +47,30 @@ type sentToDeviceRequest struct {
 type fakeCryptoHomeserver struct {
 	server *httptest.Server
 
-	mu            sync.Mutex
-	tokens        map[string]testDeviceIdentity
-	devices       map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
-	oneTimeKeys   map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
-	sentToDevice  []sentToDeviceRequest
-	claimRequests int
-	asToken       string
-	logins        int
-	deletes       int
-	keyUploads    int
-	failUpload    atomic.Bool
+	mu               sync.Mutex
+	tokens           map[string]testDeviceIdentity
+	devices          map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys
+	deviceExists     map[id.UserID]map[id.DeviceID]bool
+	oneTimeKeys      map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey
+	sentToDevice     []sentToDeviceRequest
+	claimRequests    int
+	asToken          string
+	logins           int
+	deletes          int
+	deviceCreates    int
+	keyUploads       int
+	deviceManagement bool
+	failUpload       atomic.Bool
 }
 
 func newFakeCryptoHomeserver(t *testing.T) *fakeCryptoHomeserver {
 	t.Helper()
 	hs := &fakeCryptoHomeserver{
-		tokens:      make(map[string]testDeviceIdentity),
-		devices:     make(map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys),
-		oneTimeKeys: make(map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey),
+		tokens:           make(map[string]testDeviceIdentity),
+		devices:          make(map[id.UserID]map[id.DeviceID]mautrix.DeviceKeys),
+		deviceExists:     make(map[id.UserID]map[id.DeviceID]bool),
+		oneTimeKeys:      make(map[id.UserID]map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey),
+		deviceManagement: true,
 	}
 	hs.server = httptest.NewServer(http.HandlerFunc(hs.handle))
 	t.Cleanup(hs.server.Close)
@@ -102,6 +107,8 @@ func (hs *fakeCryptoHomeserver) handle(w http.ResponseWriter, r *http.Request) {
 			"presence":     map[string]any{"events": []any{}},
 			"account_data": map[string]any{"events": []any{}},
 		})
+	case strings.HasPrefix(r.URL.Path, clientPrefix+"/devices/") && r.Method == http.MethodPut:
+		hs.handlePutDevice(w, r)
 	case strings.HasPrefix(r.URL.Path, clientPrefix+"/devices/") && r.Method == http.MethodDelete:
 		hs.handleDeleteDevice(w, r)
 	case strings.HasPrefix(r.URL.Path, clientPrefix+"/sendToDevice/"):
@@ -118,10 +125,24 @@ func (hs *fakeCryptoHomeserver) setAppserviceToken(token string) {
 	hs.tokens[token] = testDeviceIdentity{userID: testBotUserID}
 }
 
+func (hs *fakeCryptoHomeserver) setDeviceManagement(enabled bool) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	hs.deviceManagement = enabled
+}
+
 func (hs *fakeCryptoHomeserver) handleLogin(w http.ResponseWriter, r *http.Request) {
 	hs.mu.Lock()
 	expectedToken := hs.asToken
+	deviceManagement := hs.deviceManagement
 	hs.mu.Unlock()
+	if deviceManagement {
+		writeTestJSONStatus(w, http.StatusForbidden, map[string]any{
+			"errcode": "M_FORBIDDEN",
+			"error":   "Appservice has MSC4190 device management enabled; appservice login is unsupported.",
+		})
+		return
+	}
 	if expectedToken != "" && r.Header.Get("Authorization") != "Bearer "+expectedToken {
 		http.Error(w, "invalid appservice token", http.StatusUnauthorized)
 		return
@@ -143,6 +164,7 @@ func (hs *fakeCryptoHomeserver) handleLogin(w http.ResponseWriter, r *http.Reque
 	hs.logins++
 	token := fmt.Sprintf("device-token-%d", hs.logins)
 	hs.tokens[token] = testDeviceIdentity{userID: testBotUserID, deviceID: req.DeviceID}
+	hs.setDeviceExistsLocked(testBotUserID, req.DeviceID)
 	hs.mu.Unlock()
 	writeTestJSON(w, map[string]any{
 		"user_id":      testBotUserID,
@@ -164,45 +186,66 @@ func (hs *fakeCryptoHomeserver) handleWhoami(w http.ResponseWriter, r *http.Requ
 	writeTestJSON(w, payload)
 }
 
+func (hs *fakeCryptoHomeserver) deviceIDFromPath(r *http.Request) (id.DeviceID, error) {
+	const prefix = "/_matrix/client/v3/devices/"
+	deviceID, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, prefix))
+	if err != nil {
+		return "", err
+	}
+	return id.DeviceID(deviceID), nil
+}
+
+func (hs *fakeCryptoHomeserver) setDeviceExistsLocked(userID id.UserID, deviceID id.DeviceID) {
+	if hs.deviceExists[userID] == nil {
+		hs.deviceExists[userID] = make(map[id.DeviceID]bool)
+	}
+	hs.deviceExists[userID][deviceID] = true
+}
+
+func (hs *fakeCryptoHomeserver) handlePutDevice(w http.ResponseWriter, r *http.Request) {
+	identity, ok := hs.identityForRequest(r)
+	if !ok {
+		http.Error(w, "unknown access token", http.StatusUnauthorized)
+		return
+	}
+	devID, err := hs.deviceIDFromPath(r)
+	if err != nil {
+		http.Error(w, "invalid device id", http.StatusBadRequest)
+		return
+	}
+	hs.mu.Lock()
+	if !hs.deviceManagement {
+		hs.mu.Unlock()
+		writeTestJSONStatus(w, http.StatusNotFound, map[string]any{"errcode": "M_NOT_FOUND", "error": "Device not found."})
+		return
+	}
+	hs.deviceCreates++
+	hs.setDeviceExistsLocked(identity.userID, devID)
+	hs.mu.Unlock()
+	writeTestJSON(w, map[string]any{})
+}
+
 func (hs *fakeCryptoHomeserver) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	identity, ok := hs.identityForRequest(r)
 	if !ok {
 		http.Error(w, "unknown access token", http.StatusUnauthorized)
 		return
 	}
-	const prefix = "/_matrix/client/v3/devices/"
-	deviceID, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, prefix))
+	devID, err := hs.deviceIDFromPath(r)
 	if err != nil {
 		http.Error(w, "invalid device id", http.StatusBadRequest)
 		return
 	}
-	devID := id.DeviceID(deviceID)
 	hs.mu.Lock()
-	asToken := hs.asToken
-	hs.mu.Unlock()
-	if asToken != "" && r.Header.Get("Authorization") == "Bearer "+asToken &&
-		r.URL.Query().Get("device_id") != string(devID) {
-		http.Error(w, `{"errcode":"M_FORBIDDEN","error":"user must be authenticated and device identified"}`, http.StatusForbidden)
-		return
-	}
-	hs.mu.Lock()
-	existingToken := false
-	for _, tokenIdentity := range hs.tokens {
-		if tokenIdentity.userID == identity.userID && tokenIdentity.deviceID == devID {
-			existingToken = true
-			break
-		}
-	}
-	_, existingKeys := hs.devices[identity.userID][devID]
-	_, existingOTKs := hs.oneTimeKeys[identity.userID][devID]
-	if !existingToken && !existingKeys && !existingOTKs {
+	if !hs.deviceManagement {
 		hs.mu.Unlock()
-		writeTestJSONStatus(w, http.StatusNotFound, map[string]any{"errcode": "M_NOT_FOUND", "error": "device not found"})
+		writeTestJSONStatus(w, http.StatusUnauthorized, map[string]any{"flows": []any{}})
 		return
 	}
 	hs.deletes++
 	delete(hs.devices[identity.userID], devID)
 	delete(hs.oneTimeKeys[identity.userID], devID)
+	delete(hs.deviceExists[identity.userID], devID)
 	for token, tokenIdentity := range hs.tokens {
 		if tokenIdentity.userID == identity.userID && tokenIdentity.deviceID == devID {
 			delete(hs.tokens, token)
@@ -392,6 +435,11 @@ func (hs *fakeCryptoHomeserver) identityForRequest(r *http.Request) (testDeviceI
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	identity, ok := hs.tokens[token]
+	if ok && identity.deviceID == "" {
+		if devID := id.DeviceID(r.URL.Query().Get("device_id")); devID != "" && hs.deviceExists[identity.userID][devID] {
+			identity.deviceID = devID
+		}
+	}
 	return identity, ok
 }
 
@@ -402,6 +450,19 @@ func (hs *fakeCryptoHomeserver) seedDeviceKeys(userID id.UserID, deviceID id.Dev
 		hs.devices[userID] = make(map[id.DeviceID]mautrix.DeviceKeys)
 	}
 	hs.devices[userID][deviceID] = keys
+	hs.setDeviceExistsLocked(userID, deviceID)
+}
+
+func (hs *fakeCryptoHomeserver) seedOneTimeKey(userID id.UserID, deviceID id.DeviceID, keyID id.KeyID) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	if hs.oneTimeKeys[userID] == nil {
+		hs.oneTimeKeys[userID] = make(map[id.DeviceID]map[id.KeyID]mautrix.OneTimeKey)
+	}
+	if hs.oneTimeKeys[userID][deviceID] == nil {
+		hs.oneTimeKeys[userID][deviceID] = make(map[id.KeyID]mautrix.OneTimeKey)
+	}
+	hs.oneTimeKeys[userID][deviceID][keyID] = mautrix.OneTimeKey{}
 }
 
 func (hs *fakeCryptoHomeserver) deviceKeys(userID id.UserID, deviceID id.DeviceID) (mautrix.DeviceKeys, bool) {
@@ -411,10 +472,10 @@ func (hs *fakeCryptoHomeserver) deviceKeys(userID id.UserID, deviceID id.DeviceI
 	return keys, ok
 }
 
-func (hs *fakeCryptoHomeserver) counts() (logins, deletes, uploads int) {
+func (hs *fakeCryptoHomeserver) counts() (logins, deletes, creates, uploads int) {
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
-	return hs.logins, hs.deletes, hs.keyUploads
+	return hs.logins, hs.deletes, hs.deviceCreates, hs.keyUploads
 }
 
 func (hs *fakeCryptoHomeserver) oneTimeKeyCount(userID id.UserID, deviceID id.DeviceID) int {
