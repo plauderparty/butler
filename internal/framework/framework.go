@@ -99,6 +99,12 @@ type TargetCandidate struct {
 // candidates; authorization and scope are still settled by the framework.
 type TargetResolver func(context.Context, TargetQuery) ([]TargetCandidate, error)
 
+// ModelParameterResolver returns the trusted, context-specific parameter
+// definitions exposed to the assistant for one command. The model sees only
+// these definitions (for example real configured destination choices), while
+// typed CLI commands keep the static CommandSpec.Parameters.
+type ModelParameterResolver func(context.Context, TargetQuery) ([]Parameter, error)
+
 // CommandPreflight performs the read-only checks that must succeed before a
 // state-changing command is offered for confirmation. It is called again
 // before execution so a stale proposal can never bypass validation.
@@ -162,6 +168,11 @@ type Parameter struct {
 	Type     ParameterType `json:"type"`
 	Required bool          `json:"required"`
 	Values   []string      `json:"values,omitempty"`
+	// Phrases permits ordinary spaces inside enum values. It is intended for
+	// model-facing dynamic choices such as configured room names. Control
+	// characters and line breaks remain forbidden, and values are still
+	// validated against the exact enum list.
+	Phrases bool `json:"phrases,omitempty"`
 }
 
 // Effect declares whether a command may be executed directly by the assistant.
@@ -214,7 +225,15 @@ type CommandSpec struct {
 	// again at execution time; handlers still enforce their own invariants.
 	Preflight  CommandPreflight
 	Parameters []Parameter
-	Effect     Effect
+	// ModelParameters optionally narrows or replaces Parameters for the
+	// assistant in a specific source conversation. It must return trusted
+	// choices derived from the actor's Matrix context, never model input.
+	ModelParameters ModelParameterResolver
+	Effect          Effect
+	// SkipConfirmation lets the assistant execute this additive state change
+	// directly after authorization and preflight without a yes/no prompt. It is
+	// only valid for EffectChange, never for destructive commands.
+	SkipConfirmation bool
 	// Default marks the feature's fallback command used when the first argument
 	// is not a registered command name (or no command argument is given).
 	Default bool
@@ -278,7 +297,7 @@ func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, erro
 		}
 		if len([]rune(raw)) > MaxParameterValueRunes || strings.IndexFunc(raw, func(r rune) bool {
 			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
-		}) >= 0 || strings.ContainsAny(raw, " \t\r\n") {
+		}) >= 0 || (!p.Phrases && strings.ContainsAny(raw, " \t\r\n")) {
 			return nil, fmt.Errorf("%s must be one token without control characters", p.Name)
 		}
 		switch p.Type {
@@ -405,40 +424,60 @@ func validateCommandSpec(spec CommandSpec) error {
 			return fmt.Errorf("command %s model hint: %w", spec.Name, err)
 		}
 	}
-	seen := make(map[string]bool, len(spec.Parameters))
-	for i, p := range spec.Parameters {
+	if spec.ModelParameters != nil && spec.Model == nil {
+		return fmt.Errorf("command %s model parameter resolver requires a model hint", spec.Name)
+	}
+	if spec.SkipConfirmation && spec.Effect != EffectChange {
+		return fmt.Errorf("command %s skip confirmation requires the change effect", spec.Name)
+	}
+	if err := ValidateParameters(spec.Parameters); err != nil {
+		return fmt.Errorf("command %s: %w", spec.Name, err)
+	}
+	return nil
+}
+
+// ValidateParameters checks a command's static or dynamically resolved
+// parameter definitions. Lists must be last and enum values are bounded tokens
+// (or bounded phrases when Phrases is set on an enum).
+func ValidateParameters(parameters []Parameter) error {
+	seen := make(map[string]bool, len(parameters))
+	for i, p := range parameters {
 		if !validIdentifier(p.Name) || p.Summary == "" {
-			return fmt.Errorf("command %s parameter requires lowercase identifier name and summary", spec.Name)
+			return fmt.Errorf("parameter requires lowercase identifier name and summary")
 		}
 		if seen[p.Name] {
-			return fmt.Errorf("command %s has duplicate parameter %s", spec.Name, p.Name)
+			return fmt.Errorf("duplicate parameter %s", p.Name)
 		}
 		seen[p.Name] = true
+		if p.Phrases && p.Type != ParameterEnum {
+			return fmt.Errorf("parameter %s: phrases require enum type", p.Name)
+		}
 		switch p.Type {
 		case ParameterWord, ParameterUser:
 			if len(p.Values) > 0 {
-				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
+				return fmt.Errorf("parameter %s: values require enum type", p.Name)
 			}
 		case ParameterList:
-			if i != len(spec.Parameters)-1 {
-				return fmt.Errorf("command %s list parameter %s must be last", spec.Name, p.Name)
+			if i != len(parameters)-1 {
+				return fmt.Errorf("list parameter %s must be last", p.Name)
 			}
 			if len(p.Values) > 0 {
-				return fmt.Errorf("command %s parameter %s: values require enum type", spec.Name, p.Name)
+				return fmt.Errorf("parameter %s: values require enum type", p.Name)
 			}
 		case ParameterEnum:
 			if len(p.Values) == 0 {
-				return fmt.Errorf("command %s enum parameter %s requires values", spec.Name, p.Name)
+				return fmt.Errorf("enum parameter %s requires values", p.Name)
 			}
 			values := make(map[string]bool, len(p.Values))
 			for _, value := range p.Values {
-				if value == "" || len(value) > 255 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, " \t\r\n") || values[strings.ToLower(value)] {
-					return fmt.Errorf("command %s enum parameter %s has invalid value %q", spec.Name, p.Name, value)
+				if value == "" || len([]rune(value)) > MaxParameterValueRunes || strings.IndexFunc(value, unicode.IsControl) >= 0 ||
+					(!p.Phrases && strings.ContainsAny(value, " \t\r\n")) || values[strings.ToLower(value)] {
+					return fmt.Errorf("enum parameter %s has invalid value %q", p.Name, value)
 				}
 				values[strings.ToLower(value)] = true
 			}
 		default:
-			return fmt.Errorf("command %s parameter %s has invalid type %q", spec.Name, p.Name, p.Type)
+			return fmt.Errorf("parameter %s has invalid type %q", p.Name, p.Type)
 		}
 	}
 	return nil

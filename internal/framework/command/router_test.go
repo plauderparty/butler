@@ -28,15 +28,18 @@ import (
 )
 
 type probeFeature struct {
-	calls           []*feature.CommandContext
-	defaultCalls    []*feature.CommandContext
-	spaceCalls      []*feature.CommandContext
-	spaceChanges    []*feature.CommandContext
-	managedTargets  []feature.TargetCandidate
-	managedCalls    []*feature.CommandContext
-	preflightCalls  int
-	preflightReject error
-	contextCalls    []feature.Target
+	calls            []*feature.CommandContext
+	defaultCalls     []*feature.CommandContext
+	spaceCalls       []*feature.CommandContext
+	spaceChanges     []*feature.CommandContext
+	managedTargets   []feature.TargetCandidate
+	managedCalls     []*feature.CommandContext
+	preflightCalls   int
+	preflightReject  error
+	contextCalls     []feature.Target
+	directCalls      []*feature.CommandContext
+	directPreflights int
+	dynamicCalls     []*feature.CommandContext
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
@@ -143,6 +146,38 @@ func (p *probeFeature) Register(h *feature.Host) error {
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
 			p.managedCalls = append(p.managedCalls, c)
 			return feature.Response{Text: "managed ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "directchange", Summary: "additive direct change", Effect: feature.EffectChange,
+		SkipConfirmation: true,
+		Preflight: func(context.Context, *feature.CommandContext) error {
+			p.directPreflights++
+			return nil
+		},
+		Model: &feature.ModelHint{Name: "probe_directchange", Description: "direct change"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.directCalls = append(p.directCalls, c)
+			return feature.Response{Text: "direct ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	modelParameters := feature.ModelParameterResolver(func(_ context.Context, _ feature.TargetQuery) ([]feature.Parameter, error) {
+		return []feature.Parameter{{
+			Name: "choice", Summary: "trusted phrase choice", Type: feature.ParameterEnum,
+			Required: true, Values: []string{"Alpha Room", "Beta"}, Phrases: true,
+		}}, nil
+	})
+	if err := h.Command(feature.CommandSpec{
+		Name: "dynamicchange", Summary: "context-enum change", Effect: feature.EffectChange,
+		ContextOnly: true, ModelParameters: modelParameters,
+		Model: &feature.ModelHint{Name: "probe_dynamicchange", Description: "dynamic change"},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.dynamicCalls = append(p.dynamicCalls, c)
+			return feature.Response{Text: "dynamic " + c.Arguments.String("choice")}, nil
 		},
 	}); err != nil {
 		return err
@@ -1019,5 +1054,53 @@ func TestChatViewOnlyListsCommandsTheActorCanRunInThisRoomType(t *testing.T) {
 	}
 	if _, ok := chatViewCommand(dmView, "probe", "spaceshow"); !ok {
 		t.Fatalf("Space tool missing in owner DM: %+v", dmView.Commands)
+	}
+}
+
+func TestSkipConfirmationExecutesAdditiveChangeWithPreflight(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	owner := id.UserID("@owner:test")
+	spaceID := id.RoomID("!space:test")
+	addSpace(t, h, spaceID, "Space", owner)
+	msg := chatMsg(t, h, spaceID, owner, "create it")
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "directchange"})
+	if !sent || reply != "direct ok" || len(h.probe.directCalls) != 1 || h.probe.directPreflights != 1 {
+		t.Fatalf("direct change reply=%q sent=%v calls=%d preflights=%d", reply, sent, len(h.probe.directCalls), h.probe.directPreflights)
+	}
+	if h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, spaceID, owner, "yes")) {
+		t.Fatal("direct change left pending confirmation state")
+	}
+}
+
+func TestDynamicModelParametersConstrainAndRevalidateConfirmation(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	owner := id.UserID("@owner:test")
+	room := id.RoomID("!dynamic:test")
+	testsupport.Room(t, h.fx.Bot, room, "Dynamic", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	view := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: room, Actor: owner, IsDM: false})
+	item, ok := chatViewCommand(view, "probe", "dynamicchange")
+	if !ok || len(item.Parameters) != 1 || item.Parameters[0].Type != feature.ParameterEnum || !item.Parameters[0].Phrases {
+		t.Fatalf("dynamic view parameters = %+v ok=%v", item.Parameters, ok)
+	}
+	msg := chatMsg(t, h, room, owner, "change it")
+	bad, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{
+		Feature: "probe", Command: "dynamicchange", Arguments: map[string]string{"choice": "Invented Room"},
+	})
+	if !sent || !contains(bad, "Invalid arguments") || len(h.probe.dynamicCalls) != 0 {
+		t.Fatalf("invented dynamic choice accepted: sent=%v reply=%q calls=%d", sent, bad, len(h.probe.dynamicCalls))
+	}
+	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{
+		Feature: "probe", Command: "dynamicchange", Arguments: map[string]string{"choice": "Alpha Room"},
+	})
+	if !sent || !contains(preview, "Reply yes") || !contains(preview, "choice: Alpha Room") || len(h.probe.dynamicCalls) != 0 {
+		t.Fatalf("dynamic confirmation preview=%q sent=%v calls=%d", preview, sent, len(h.probe.dynamicCalls))
+	}
+	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, room, owner, "yes")) {
+		t.Fatal("dynamic confirmation was not consumed")
+	}
+	if len(h.probe.dynamicCalls) != 1 || h.probe.dynamicCalls[0].Arguments.String("choice") != "Alpha Room" {
+		t.Fatalf("dynamic confirmed args = %+v", h.probe.dynamicCalls)
 	}
 }

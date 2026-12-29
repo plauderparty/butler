@@ -76,22 +76,48 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 			if spec.HiddenFromChat {
 				continue
 			}
-			if _, ok := r.chatChoices(ctx, manifest, spec, o, nil); !ok {
+			resolved, ok := r.resolveModelSpec(ctx, o, manifest, spec)
+			if !ok {
+				continue
+			}
+			if _, ok := r.chatChoices(ctx, manifest, resolved, o, nil); !ok {
 				continue
 			}
 			var model framework.ModelHint
-			if spec.Model != nil {
-				model = *spec.Model
+			if resolved.Model != nil {
+				model = *resolved.Model
 			}
 			view.Commands = append(view.Commands, ChatCommand{
 				Feature:    manifest.Key,
-				Command:    spec.Name,
-				Parameters: append([]framework.Parameter(nil), spec.Parameters...),
+				Command:    resolved.Name,
+				Parameters: append([]framework.Parameter(nil), resolved.Parameters...),
 				Model:      model,
 			})
 		}
 	}
 	return view
+}
+
+// resolveModelSpec applies a command's trusted, context-specific model
+// parameter resolver. Typed commands never use this view, so model-facing
+// dynamic choices cannot widen CLI validation or authority.
+func (r *Router) resolveModelSpec(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec) (framework.CommandSpec, bool) {
+	if spec.ModelParameters == nil {
+		return spec, true
+	}
+	params, err := spec.ModelParameters(ctx, framework.TargetQuery{
+		Actor: o.Actor, SourceRoom: o.RoomID, InDM: o.IsDM,
+	})
+	if err != nil {
+		r.log.Debug().Err(err).Str("feature", manifest.Key).Str("command", spec.Name).Msg("model parameter resolver failed; hiding command")
+		return framework.CommandSpec{}, false
+	}
+	if err := framework.ValidateParameters(params); err != nil {
+		r.log.Warn().Err(err).Str("feature", manifest.Key).Str("command", spec.Name).Msg("model parameter resolver returned invalid parameters; hiding command")
+		return framework.CommandSpec{}, false
+	}
+	spec.Parameters = params
+	return spec, true
 }
 
 func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomID, isDM bool) bool {
@@ -334,8 +360,11 @@ func (r *Router) ValidateToolProposal(ctx context.Context, msg ChatMessage, call
 	if prep.plan.needsChoice {
 		return true
 	}
-	_, problem := r.authorizationError(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, surfaceAssistant)
-	return problem == ""
+	role, problem := r.authorizationError(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, surfaceAssistant)
+	if problem != "" {
+		return false
+	}
+	return r.runPreflight(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, role) == nil
 }
 
 type preparedToolCall struct {
@@ -361,6 +390,10 @@ func (r *Router) prepareToolCall(ctx context.Context, msg ChatMessage, call Tool
 	spec, manifest, ok := r.registry.Command(call.Feature, call.Command)
 	if !ok {
 		return preparedToolCall{problem: "That command is not available."}
+	}
+	spec, ok = r.resolveModelSpec(ctx, o, manifest, spec)
+	if !ok {
+		return preparedToolCall{problem: "That command is not available to you here."}
 	}
 	args, err := spec.ValidateArguments(call.Arguments)
 	if err != nil {
@@ -411,7 +444,7 @@ func (r *Router) promptChatTarget(ctx context.Context, msg ChatMessage, manifest
 
 func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, target framework.Target) (string, bool) {
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
-	if spec.Effect == framework.EffectReadOnly {
+	if spec.Effect == framework.EffectReadOnly || spec.SkipConfirmation {
 		return r.execute(ctx, msg.Event, o, manifest, spec, target, args, surfaceAssistant)
 	}
 	// Preview state changes only after authorization and a read-only preflight
@@ -547,6 +580,10 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			if !exists {
 				return r.replyFollowUp(ctx, msg, "That command is no longer available.")
 			}
+			spec, exists = r.resolveModelSpec(ctx, o, manifest, spec)
+			if !exists {
+				return r.replyFollowUp(ctx, msg, "That command is no longer available.")
+			}
 			args, err := spec.ValidateArguments(flow.arguments)
 			if err != nil {
 				return r.replyFollowUp(ctx, msg, "Invalid arguments: "+err.Error())
@@ -568,6 +605,10 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			return r.replyFollowUp(ctx, msg, "Cancelled.")
 		}
 		spec, manifest, exists := r.registry.Command(flow.feature, flow.command)
+		if !exists {
+			return r.replyFollowUp(ctx, msg, "That command is no longer available.")
+		}
+		spec, exists = r.resolveModelSpec(ctx, o, manifest, spec)
 		if !exists {
 			return r.replyFollowUp(ctx, msg, "That command is no longer available.")
 		}

@@ -91,6 +91,15 @@ func TestFixedSystemPromptStaysTerse(t *testing.T) {
 	if words := len(strings.Fields(systemPrompt)); words > 75 {
 		t.Fatalf("fixed system prompt has %d words, want <= 75: %s", words, systemPrompt)
 	}
+	for _, want := range []string{
+		`Use "say" for ordinary questions and chat`,
+		`use "do" only for an explicit matching request`,
+		`omit them from actions`,
+	} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Fatalf("fixed system prompt is missing routing rule %q: %s", want, systemPrompt)
+		}
+	}
 	for _, forbidden := range []string{"discreet", "unflappable", "wealthy household", "validates", "confirms changes"} {
 		if strings.Contains(systemPrompt, forbidden) {
 			t.Fatalf("fixed system prompt contains legacy prose %q", forbidden)

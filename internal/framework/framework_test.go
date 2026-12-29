@@ -109,3 +109,39 @@ func TestDestructiveCommandRequiresPreflight(t *testing.T) {
 		t.Fatalf("destructive command with preflight rejected: %v", err)
 	}
 }
+
+func TestPhraseEnumsAndSkipConfirmationValidation(t *testing.T) {
+	base := CommandSpec{
+		Name: "create", Summary: "create", Effect: EffectChange,
+		Handler: func(context.Context, *CommandContext) (Response, error) { return Response{}, nil },
+	}
+	spec := base
+	spec.Parameters = []Parameter{{
+		Name: "destination", Summary: "destination", Type: ParameterEnum,
+		Values: []string{"Voice Channel", "Music"}, Phrases: true,
+	}}
+	if err := validateCommandSpec(spec); err != nil {
+		t.Fatalf("valid phrase enum rejected: %v", err)
+	}
+	args, err := spec.ValidateArguments(map[string]string{"destination": "Voice Channel"})
+	if err != nil || args.String("destination") != "Voice Channel" {
+		t.Fatalf("phrase argument = %q err=%v", args.String("destination"), err)
+	}
+	if _, err := spec.ValidateArguments(map[string]string{"destination": "Voice\nChannel"}); err == nil {
+		t.Fatal("control characters accepted in phrase enum")
+	}
+	spec.Parameters[0].Phrases = false
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("phrase enum with spaces accepted without Phrases")
+	}
+	spec.Parameters[0] = Parameter{Name: "destination", Summary: "destination", Type: ParameterEnum, Values: []string{"voice-channel"}}
+	spec.SkipConfirmation = true
+	if err := validateCommandSpec(spec); err != nil {
+		t.Fatalf("skip-confirmation change rejected: %v", err)
+	}
+	spec.Effect = EffectDestructive
+	spec.Preflight = func(context.Context, *CommandContext) error { return nil }
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("destructive command accepted skip-confirmation")
+	}
+}
