@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package memberfollow implements the opt-in Space feature that enrolls all
-// current and future Space members into verified channels and sub-Spaces.
-// On Tuwunel this can force local joins; elsewhere it falls back to ordinary
+// current and future Space members into verified channels and declared
+// sub-Spaces. On Tuwunel this can force local joins; elsewhere it falls back to ordinary
 // invitations, which users must accept. The effective mode is always reported
 // when the feature is enabled or inspected.
 package memberfollow
@@ -44,7 +44,7 @@ func (f *Feature) Manifest() feature.Manifest {
 	return feature.Manifest{
 		Key:         Key,
 		Name:        "Space member follow",
-		Description: "Add members of a Space and its sub-Spaces to verified channels/sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
+		Description: "Add members of a Space and its sub-Spaces to verified channels and declared sub-Spaces. Forced joins on Tuwunel, invite fallback elsewhere.",
 		Role:        access.Owner,
 	}
 }
@@ -72,7 +72,7 @@ func (f *Feature) Register(host *feature.Host) error {
 		return err
 	}
 	if err := host.Command(feature.CommandSpec{
-		Name: "join", Usage: "!butler member-follow [user] [--space <id|alias>]", Summary: "Join all eligible Space members, or one specified user, into every verified channel/sub-Space",
+		Name: "join", Usage: "!butler member-follow [user] [--space <id|alias>]", Summary: "Join all eligible Space members, or one specified user, into every verified channel and declared sub-Space",
 		Targets: []spaces.Kind{spaces.KindSpace}, Default: true, Handler: f.cmdJoin,
 	}); err != nil {
 		return err
@@ -291,8 +291,9 @@ func (f *Feature) cleanupJobs(enabled map[id.RoomID]bool, caches map[id.RoomID]*
 	}
 }
 
-// spaceCache is the verified subtree of an enabled Space: all joined
-// sub-Spaces whose joined members are eligible, and all verified target rooms.
+// spaceCache is the followed subtree of an enabled Space: all joined
+// sub-Spaces whose joined members are eligible, and all verified target
+// channels and declared target sub-Spaces.
 type spaceCache struct {
 	targets map[id.RoomID]bool
 	spaces  []id.RoomID

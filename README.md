@@ -8,7 +8,7 @@ Single-homeserver Matrix application-service bot (Go, PocketBase) with modular f
 |---|---|---|---|
 | Invite/kick guard | always | Owner | Only the target Owner may invite Butler; owner kicks honoured, non-owner kicks rejoined unless banned. |
 | `bot-follow` | off | Owner | Discovers and joins all channels and nested sub-Spaces of an enabled Space; leaves removed/deleted managed rooms. |
-| `member-follow` | off | Owner | Adds Space + verified sub-Space members to verified channels/sub-Spaces; forced join on Tuwunel, invite fallback elsewhere. |
+| `member-follow` | off | Owner | Adds Space + declared sub-Space members to verified channels and declared sub-Spaces; forced join on Tuwunel, invite fallback elsewhere. |
 | `directory` | off | Owner | Publishes a Space + public channels with member and best-effort `m.call.member` activity. |
 
 The bot avatar is the embedded root `logo.jpg` (change rules in [AGENTS.md](AGENTS.md)).
@@ -28,7 +28,7 @@ Fixed hierarchy: `owner > admin > moderator > member` (creator or PL 100 / 50 / 
 !butler directory list|unlist [--room <id|alias>]
 ```
 
-Space chat targets that Space + verified subtree; channel targets that channel; `--space`/`--room` override; DM prompts for target unless passed. Targets accept full `!id:server` room IDs or `#alias:server` aliases. Rich-text Matrix room and user mentions (such as Sable's clickable room pills) are resolved from their `matrix:` or `matrix.to` link targets rather than their visible labels; bare aliases without a server are rejected with a usage hint.
+Space chat targets that Space + declared subtree (keeping reciprocal verification for private channels); channel targets that channel; `--space`/`--room` override; DM prompts for target unless passed. Targets accept full `!id:server` room IDs or `#alias:server` aliases. Rich-text Matrix room and user mentions (such as Sable's clickable room pills) are resolved from their `matrix:` or `matrix.to` link targets rather than their visible labels; bare aliases without a server are rejected with a usage hint.
 
 `member-follow` reports forced-join or invite mode and includes the enabled Space and its declared sub-Spaces. Without a user it queues all eligible members; `<user>` joins one user into every verified channel and declared sub-Space under the target Space without requiring Space membership (`kalle` -> `@kalle:<bot server>`, explicit remote server preserved). Bans/explicit leaves are skipped. Tuwunel admin joins only support local users; remote users always receive invitations, and the command reports that reason. Member state is refreshed from the homeserver once after each connection/reconnect and before membership decisions, and forced joins are verified against live state before being reported. `bot-follow` recursively discovers channels and sub-Spaces up to `space_max_depth`, joins unknown children first, follows declared sub-Spaces, and verifies reciprocal links before managing private channels; private channels on non-Tuwunel homeservers need an owner invite for `bot-follow`. The local homeserver admin room (`#admins:<server>`) is never targeted or managed by either follow feature; if Butler is added there manually for Tuwunel admin API access, it remains a member.
 

@@ -262,8 +262,9 @@ func (s *Service) joined(roomID id.RoomID, actor id.UserID) bool {
 	return false
 }
 
-// Tree expands a target. A Space returns its verified subtree (including the
-// root); a room returns only that room.
+// Tree expands a target. A Space returns its declared subtree (including the
+// root); a room returns only that room. Reciprocal links remain recorded via
+// Node.Verified for private-channel and authority checks.
 func (s *Service) Tree(ctx context.Context, target Target) []Node {
 	if target.ID == "" {
 		return nil
