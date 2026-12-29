@@ -14,7 +14,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
-	"github.com/plauderparty/butler/internal/matrixid"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -113,7 +112,7 @@ func targetFollowUpError(err error) string {
 // resolveScopedTarget is the one raw-reference resolver for typed flags and
 // follow-up replies. Kind and location scope are checked before any handler.
 func (r *Router) resolveScopedTarget(ctx context.Context, o origin, expected *spaces.Kind, raw string) (framework.Target, error) {
-	roomID, err := r.resolveRoomID(ctx, raw)
+	roomID, err := r.bot.ResolveRoom(ctx, raw)
 	if err != nil {
 		return framework.Target{}, err
 	}
@@ -184,41 +183,4 @@ func (r *Router) targetLabel(kind spaces.Kind, roomID id.RoomID) string {
 		return framework.RoomLabel(info)
 	}
 	return framework.KindLabel(kind)
-}
-
-func (r *Router) resolveRoomID(ctx context.Context, raw string) (id.RoomID, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", errors.New("empty target")
-	}
-	identifier, ok := matrixid.Parse(raw)
-	if !ok {
-		switch raw[0] {
-		case '#':
-			return "", fmt.Errorf("invalid room alias %q: use #alias:server", raw)
-		case '!':
-			return "", fmt.Errorf("invalid room ID %q: use !id:server", raw)
-		default:
-			return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
-		}
-	}
-	switch identifier.Kind {
-	case matrixid.KindRoomAlias:
-		cli := r.bot.Client()
-		if cli == nil {
-			return "", errors.New("matrix client is not connected")
-		}
-		resp, err := cli.ResolveAlias(ctx, id.RoomAlias(identifier.Raw))
-		if err != nil {
-			return "", fmt.Errorf("resolve alias %s: %w", identifier.Raw, err)
-		}
-		if resp == nil || resp.RoomID == "" {
-			return "", fmt.Errorf("alias %s did not resolve", identifier.Raw)
-		}
-		return resp.RoomID, nil
-	case matrixid.KindRoomID:
-		return id.RoomID(identifier.Raw), nil
-	default:
-		return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
-	}
 }

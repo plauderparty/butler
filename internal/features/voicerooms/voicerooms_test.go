@@ -592,6 +592,35 @@ func TestOrphanMarkerRoomIsAdoptedAndExpired(t *testing.T) {
 	}
 }
 
+func TestServerlessRoomIDsConfigureRequestChannel(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	spaceID := id.RoomID("!serverless-voice-space")
+	roomID := id.RoomID("!serverless-request-room")
+	botID := fx.fx.Bot.UserID()
+	testsupport.Room(t, fx.fx.Bot, spaceID, "Voice Space", "space", event.JoinRuleInvite, fx.owner,
+		map[id.UserID]int{fx.owner: 100, botID: 100})
+	testsupport.Room(t, fx.fx.Bot, roomID, "Request Room", "room", event.JoinRuleInvite, fx.owner,
+		map[id.UserID]int{fx.owner: 100, botID: 100})
+	testsupport.Child(t, fx.fx.Bot, spaceID, roomID, true)
+
+	ctx := context.Background()
+	resp, err := fx.f.cmdRequestChannelSet(ctx, adminCtx(fx.owner, spaceID, map[string]string{"room": string(roomID)}))
+	if err != nil {
+		t.Fatalf("configure serverless request channel: %v", err)
+	}
+	if !strings.Contains(resp.Text, "Request Room") || !strings.Contains(resp.Text, "Voice Space") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	setting, ok, err := fx.f.loadSpaceConfig(ctx, spaceID)
+	if err != nil || !ok {
+		t.Fatalf("load serverless Space config: ok=%v err=%v", ok, err)
+	}
+	channel, ok := setting.Config.channelForRoom(string(roomID))
+	if !ok || channel.RoomID != string(roomID) {
+		t.Fatalf("serverless request channel not persisted: %+v", setting.Config.RequestChannels)
+	}
+}
+
 func TestConfigPermissionsAndChannelClaim(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.alice, fx.root, map[string]string{"subspace": "Gaming"})); err == nil {

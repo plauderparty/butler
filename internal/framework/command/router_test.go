@@ -524,13 +524,55 @@ func TestMalformedTargetsAreRejectedLocally(t *testing.T) {
 		t.Fatalf("reply = %q", reply)
 	}
 
-	h.message(t, root, owner, "!butler probe show --room !space")
+	h.message(t, root, owner, "!butler probe show --room !bad:server/path")
 	if len(h.probe.calls) != 0 {
 		t.Fatal("malformed room ID must not execute")
 	}
 	reply = h.lastReply(t, root)
-	if !contains(reply, "invalid room ID") || !contains(reply, "!id:server") {
+	if !contains(reply, "invalid room ID") || !contains(reply, "!id or !id:server") {
 		t.Fatalf("reply = %q", reply)
+	}
+}
+
+func TestServerlessRoomIDTargetsAndConfirmation(t *testing.T) {
+	h := newHarness(t)
+	owner := id.UserID("@owner:test")
+	spaceID := id.RoomID("!serverless-voice-space")
+	channelID := id.RoomID("!serverless-request-room")
+	testsupport.Room(t, h.fx.Bot, spaceID, "Voice Space", "space", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Room(t, h.fx.Bot, channelID, "Request Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	testsupport.Child(t, h.fx.Bot, spaceID, channelID, true)
+
+	// Explicit typed targets resolve serverless room IDs without aliases.
+	h.message(t, channelID, owner, "!butler probe show --space "+string(spaceID))
+	if len(h.probe.calls) != 1 || h.probe.calls[0].Target.ID != spaceID {
+		t.Fatalf("serverless Space target = %+v reply=%q", h.probe.calls, h.lastReply(t, channelID))
+	}
+	h.message(t, channelID, owner, "!butler probe show --room "+string(channelID))
+	if len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != channelID {
+		t.Fatalf("serverless room target = %+v reply=%q", h.probe.calls, h.lastReply(t, channelID))
+	}
+
+	// Assistant target selection and confirmation preserve serverless IDs.
+	dm := id.RoomID("!dm-serverless")
+	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
+	msg := chatMsg(t, h, dm, owner, "change voice space")
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "spacechange"})
+	if !sent || !contains(reply, "1. Voice Space") {
+		t.Fatalf("serverless target prompt: sent=%v reply=%q", sent, reply)
+	}
+	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "1")) {
+		t.Fatal("serverless target choice was not consumed")
+	}
+	if !contains(h.lastReply(t, dm), "Reply yes") || len(h.probe.spaceChanges) != 0 {
+		t.Fatalf("confirmation preview missing or executed early: %q", h.lastReply(t, dm))
+	}
+	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "yes")) {
+		t.Fatal("serverless target confirmation was not consumed")
+	}
+	if len(h.probe.spaceChanges) != 1 || h.probe.spaceChanges[0].Target.ID != spaceID {
+		t.Fatalf("confirmed serverless target = %+v", h.probe.spaceChanges)
 	}
 }
 

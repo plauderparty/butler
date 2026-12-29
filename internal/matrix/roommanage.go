@@ -24,7 +24,8 @@ const CallRoomType = "org.matrix.msc3417.call"
 // OwnerPowerLevel is the Matrix power level for room owners.
 const OwnerPowerLevel = 100
 
-// ResolveRoom resolves a complete room ID or #alias:server reference.
+// ResolveRoom resolves a complete room ID (with or without a homeserver part)
+// or #alias:server reference.
 func (b *Bot) ResolveRoom(ctx context.Context, raw string) (id.RoomID, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -36,7 +37,7 @@ func (b *Bot) ResolveRoom(ctx context.Context, raw string) (id.RoomID, error) {
 		case '#':
 			return "", fmt.Errorf("invalid room alias %q: use #alias:server", raw)
 		case '!':
-			return "", fmt.Errorf("invalid room ID %q: use !id:server", raw)
+			return "", fmt.Errorf("invalid room ID %q: use !id or !id:server", raw)
 		default:
 			return "", fmt.Errorf("expected a room/Space ID or #alias:server, got %q", raw)
 		}

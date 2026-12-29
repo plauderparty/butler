@@ -30,7 +30,9 @@ type Identifier struct {
 }
 
 // Parse validates raw as a complete Matrix identifier and splits its
-// localpart and homeserver (including an optional port).
+// localpart and homeserver (including an optional port). Matrix room IDs may
+// omit the homeserver part; Server is then empty. Room aliases and user IDs
+// still require a homeserver.
 func Parse(raw string) (Identifier, bool) {
 	if len(raw) < 2 {
 		return Identifier{}, false
@@ -47,27 +49,28 @@ func Parse(raw string) (Identifier, bool) {
 		return Identifier{}, false
 	}
 	rest := raw[1:]
-	colon := strings.IndexByte(rest, ':')
-	if colon <= 0 || colon == len(rest)-1 {
+	local, server, hasServer := strings.Cut(rest, ":")
+	if !hasServer {
+		if kind != KindRoomID {
+			return Identifier{}, false
+		}
+	} else if local == "" || server == "" {
 		return Identifier{}, false
 	}
-	local, server := rest[:colon], rest[colon+1:]
 	for _, r := range local {
-		if r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
-			return Identifier{}, false
-		}
-		if kind == KindUserID && r == '@' {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || (kind == KindUserID && r == '@') {
 			return Identifier{}, false
 		}
 	}
-	if !id.ValidateServerName(server) {
+	if hasServer && !id.ValidateServerName(server) {
 		return Identifier{}, false
 	}
 	return Identifier{Kind: kind, Raw: raw, Server: server}, true
 }
 
 // ServerName returns the homeserver of a valid Matrix identifier, including
-// an optional port, or an empty string when raw is malformed.
+// an optional port, or an empty string when raw is malformed or has no
+// homeserver part (as with serverless room IDs).
 func ServerName(raw string) string {
 	identifier, ok := Parse(raw)
 	if !ok {
