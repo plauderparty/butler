@@ -46,14 +46,17 @@ func (b *Bot) IsProtectedRoom(roomID id.RoomID) bool {
 	if roomID == "" {
 		return false
 	}
-	members := b.Members(roomID)
+	protected := b.protectedRoomUsers()
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	members := b.members[roomID]
 	if len(members) == 0 {
 		// Newly created rooms can be acted on before their membership state is
 		// hydrated. There is no cached evidence of a protected account yet;
 		// membership events will seal the room as soon as they arrive.
 		return false
 	}
-	for _, userID := range b.protectedRoomUsers() {
+	for _, userID := range protected {
 		state, known := members[userID]
 		if !known {
 			continue
