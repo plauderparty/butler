@@ -31,7 +31,6 @@ func (f *Feature) Manifest() framework.Manifest {
 		Description: "Allow, deny, reset or restrict feature commands and chat per channel.",
 		Role:        framework.Owner,
 		// Policy management itself must never be driveable through the AI.
-		Chat: framework.ChatPolicy{},
 	}
 }
 

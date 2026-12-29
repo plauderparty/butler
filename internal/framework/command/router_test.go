@@ -35,7 +35,7 @@ type probeFeature struct {
 }
 
 func (p *probeFeature) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin, Chat: feature.ChatPolicy{Enabled: true}}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "test", Role: access.Admin, Chat: true}
 }
 func (p *probeFeature) Register(h *feature.Host) error {
 	if err := h.Command(feature.CommandSpec{Name: "show", Summary: "capture", Effect: feature.EffectReadOnly,
@@ -76,6 +76,16 @@ func (p *probeFeature) Register(h *feature.Host) error {
 				return feature.Response{}, fmt.Errorf("expected local owner role")
 			}
 			return feature.Response{Text: "local owner ok"}, nil
+		},
+	}); err != nil {
+		return err
+	}
+	if err := h.Command(feature.CommandSpec{
+		Name: "roomshow", Summary: "show one room", Effect: feature.EffectReadOnly,
+		Model:   &feature.ModelHint{Name: "probe_roomshow", Description: "show probe room"},
+		Targets: []feature.Kind{feature.KindRoom},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			return feature.Response{Text: "room show ok"}, nil
 		},
 	}); err != nil {
 		return err
@@ -735,5 +745,46 @@ func TestDirectChatCommandsRequireOperatorOrOwner(t *testing.T) {
 	h.message(t, dm, member, "!butler help")
 	if got := h.lastReply(t, dm); !contains(got, "Permission denied") {
 		t.Fatalf("non-owner DM command was not denied: %q", got)
+	}
+}
+
+func TestChatViewOnlyListsCommandsTheActorCanRunInThisRoomType(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, channel, owner, member := setupSpace(t, h)
+
+	spaceView := h.cmd.ChatView(commands.ChatMessage{RoomID: root, Actor: owner, IsDM: false})
+	if _, ok := chatViewCommand(spaceView, "probe", "spaceshow"); !ok {
+		t.Fatalf("Space owner lacks Space tool in Space chat: %+v", spaceView.Commands)
+	}
+	if _, ok := chatViewCommand(spaceView, "probe", "roomshow"); ok {
+		t.Fatalf("room-only tool leaked into Space chat: %+v", spaceView.Commands)
+	}
+	// A regular member who cannot run any probe command gets an empty tool view.
+	if view := h.cmd.ChatView(commands.ChatMessage{RoomID: root, Actor: member, IsDM: false}); len(view.Commands) != 0 {
+		t.Fatalf("unauthorized actor received tools: %+v", view.Commands)
+	}
+	if view := h.cmd.ChatView(commands.ChatMessage{RoomID: channel, Actor: member, IsDM: false}); len(view.Commands) != 0 {
+		t.Fatalf("regular member received owner tools: %+v", view.Commands)
+	}
+
+	// In a room, both room-target and authorized enclosing-Space commands are
+	// runnable and therefore listed; unrelated Space tools remain absent.
+	roomView := h.cmd.ChatView(commands.ChatMessage{RoomID: channel, Actor: owner, IsDM: false})
+	if _, ok := chatViewCommand(roomView, "probe", "roomshow"); !ok {
+		t.Fatalf("room tool missing in room chat: %+v", roomView.Commands)
+	}
+	if _, ok := chatViewCommand(roomView, "probe", "spaceshow"); !ok {
+		t.Fatalf("enclosing-Space tool missing in room chat: %+v", roomView.Commands)
+	}
+	// Direct chat lists targets across authorized room types.
+	dm := id.RoomID("!dm-runnable:test")
+	addDM(t, h, dm, owner)
+	dmView := h.cmd.ChatView(commands.ChatMessage{RoomID: dm, Actor: owner, IsDM: true})
+	if _, ok := chatViewCommand(dmView, "probe", "roomshow"); !ok {
+		t.Fatalf("room tool missing in owner DM: %+v", dmView.Commands)
+	}
+	if _, ok := chatViewCommand(dmView, "probe", "spaceshow"); !ok {
+		t.Fatalf("Space tool missing in owner DM: %+v", dmView.Commands)
 	}
 }

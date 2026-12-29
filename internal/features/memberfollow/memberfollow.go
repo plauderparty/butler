@@ -41,7 +41,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Space member follow",
 		Description: "Add local members of a Space and its sub-Spaces to verified channels and declared sub-Spaces. Forced joins on Tuwunel, local invite fallback elsewhere; remote users are never invited.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Enabled: true},
+		Chat:        true,
 	}
 }
 

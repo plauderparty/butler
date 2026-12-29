@@ -35,7 +35,7 @@ type testProbe struct {
 }
 
 func (p *testProbe) Manifest() feature.Manifest {
-	return feature.Manifest{Key: "probe", Name: "Probe", Description: "Test commands", Role: access.Owner, Chat: feature.ChatPolicy{Enabled: true}}
+	return feature.Manifest{Key: "probe", Name: "Probe", Description: "Test commands", Role: access.Owner, Chat: true}
 }
 
 func (p *testProbe) Register(h *feature.Host) error {
@@ -315,7 +315,7 @@ func TestLongMessageWarningOnlyWhenReadyAndRejectedMessageNotSent(t *testing.T) 
 	f.model.ready = true
 	f.model.mu.Unlock()
 	f.process(t, f.room, f.owner, long)
-	want := TooLongMessage(256)
+	want := TooLongMessage()
 	if got := f.lastReply(t, f.room); got != want {
 		t.Fatalf("warning = %q, want %q", got, want)
 	}

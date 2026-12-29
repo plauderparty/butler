@@ -4,7 +4,6 @@ package assistant
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
@@ -13,6 +12,12 @@ import (
 const systemPrompt = "You are Butler, the discreet, unflappable private butler of a wealthy household. Answer in the user's language in one short, formal sentence. Use one listed tool when action is needed; never invent tools, arguments or results. Butler validates actions, chooses targets and confirms changes. Use ask_user to request missing information."
 
 const askUserDescription = "Ask the user a short question and keep needed context for the next turn"
+
+const (
+	askArgQuestion = "question"
+	askArgRemember = "remember"
+	askArgUsers    = "users"
+)
 
 // toolSet is the transport projection of the framework's per-message command
 // view. It never grants authority: SubmitToolCall maps the chosen tool back to
@@ -79,38 +84,11 @@ func askUserTool() modelTool {
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"question": map[string]any{"type": "string", "description": "short question"},
-				"remember": map[string]any{"type": "string", "description": "note, max 512 chars"},
-				"users":    map[string]any{"type": "string", "description": "usernames only"},
+				askArgQuestion: map[string]any{"type": "string", "description": "short question"},
+				askArgRemember: map[string]any{"type": "string", "description": fmt.Sprintf("note, max %d chars", command.MaxClarificationRememberChars)},
+				askArgUsers:    map[string]any{"type": "string", "description": "usernames only"},
 			},
-			"required": []string{"question"},
+			"required": []string{askArgQuestion},
 		},
 	}
-}
-
-func buildSystemPrompt() string {
-	return systemPrompt
-}
-
-// cleanQuestion normalizes model-produced clarification fields while keeping
-// sentence punctuation intact.
-func cleanQuestion(text string) string {
-	return cleanText(text, maxReplyChars)
-}
-
-// cleanText removes controls, collapses whitespace and bounds the result. It
-// preserves punctuation unlike cleanReply's word-only use.
-func cleanText(text string, limit int) string {
-	text = strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t':
-			return ' '
-		case r < 0x20 || r == 0x7f:
-			return -1
-		default:
-			return r
-		}
-	}, text)
-	text = strings.Join(strings.Fields(text), " ")
-	return truncateRunes(text, limit)
 }

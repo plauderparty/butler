@@ -78,7 +78,7 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 }
 
 func TestModelCatalogRequiresHintsAndUniqueNames(t *testing.T) {
-	manifest := map[string]Manifest{"probe": {Key: "probe", Name: "Probe", Chat: ChatPolicy{Enabled: true}}}
+	manifest := map[string]Manifest{"probe": {Key: "probe", Name: "Probe", Chat: true}}
 	commands := map[string]map[string]CommandSpec{"probe": {
 		"show": {Name: "show"},
 	}}
@@ -93,7 +93,7 @@ func TestModelCatalogRequiresHintsAndUniqueNames(t *testing.T) {
 	if err := validateModelCatalog([]string{"probe"}, manifest, commands); err != nil {
 		t.Fatalf("hidden command should not need model hint: %v", err)
 	}
-	manifest["other"] = Manifest{Key: "other", Name: "Other", Chat: ChatPolicy{Enabled: true}}
+	manifest["other"] = Manifest{Key: "other", Name: "Other", Chat: true}
 	commands["other"] = map[string]CommandSpec{"dup": {Name: "dup", Model: &ModelHint{Name: "probe_show", Description: "Dup"}}}
 	if err := validateModelCatalog([]string{"probe", "other"}, manifest, commands); err == nil {
 		t.Fatal("duplicate model tool name accepted")

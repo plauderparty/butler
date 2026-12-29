@@ -36,7 +36,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Public Space directory",
 		Description: "Publish top-level Spaces and their listed channels with activity and call presence.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Enabled: true},
+		Chat:        true,
 	}
 }
 

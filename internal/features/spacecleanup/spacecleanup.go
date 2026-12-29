@@ -46,7 +46,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Space cleanup",
 		Description: "Find and remove stale room references from a Space and its sub-Spaces.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Enabled: true},
+		Chat:        true,
 	}
 }
 

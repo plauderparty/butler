@@ -6,13 +6,12 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
-	"unicode"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/plaintext"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -78,16 +77,10 @@ func targetChoiceFromInfo(info framework.RoomInfo) targetChoice {
 }
 
 func promptLabel(value string) string {
-	value = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, value)
-	value = strings.Join(strings.Fields(value), " ")
+	value = plaintext.Collapse(value)
 	const maxLabelRunes = 80
-	if runes := []rune(value); len(runes) > maxLabelRunes {
-		value = string(runes[:maxLabelRunes]) + "…"
+	if len([]rune(value)) > maxLabelRunes {
+		value = plaintext.Truncate(value, maxLabelRunes) + "…"
 	}
 	return value
 }
@@ -274,25 +267,4 @@ func (r *Router) missingTargetProblem(o origin, manifest framework.Manifest, spe
 		need = "room"
 	}
 	return fmt.Sprintf("This command requires a %s target, but this conversation is not inside one. Use a direct chat with Butler to choose an authorized target.", need)
-}
-
-// commandAvailability tells the model where a listed command may act without
-// exposing identifiers or transferring target selection to the model.
-func (r *Router) commandAvailability(o origin, spec framework.CommandSpec, choice []targetChoice) string {
-	if o.IsDM {
-		return "Available in direct chat. Butler asks the user to choose from their authorized Spaces or rooms; do not provide a target."
-	}
-	if selected, ok := currentChoice(o, choice); ok {
-		if selected.Kind == spaces.KindRoom {
-			return "Acts on this room. No target argument exists."
-		}
-		return "Acts on this Space. No target argument exists."
-	}
-	if r.currentKindAllowed(o, spec) {
-		return "The current room or Space is not authorized for this command. Butler may ask the user to choose an authorized enclosing target; do not provide a target."
-	}
-	if len(choice) == 1 {
-		return "Acts only on the Space enclosing this room. No target argument exists."
-	}
-	return "This conversation belongs to several eligible Spaces. Butler asks which Space to act on; do not provide a target."
 }

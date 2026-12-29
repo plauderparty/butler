@@ -41,23 +41,12 @@ type Manifest struct {
 	// Role is the default minimum Matrix-derived role for the feature's
 	// commands. Commands may override it with Access.
 	Role access.Role
-	// Chat controls how this feature takes part in the optional AI chat.
-	Chat ChatPolicy
+	// Chat controls whether this feature takes part in the optional AI chat.
+	Chat bool
 	// ChannelAccess controls whether the feature is available in channels by
 	// default or only after an owner adds an explicit channel policy.
 	ChannelAccess ChannelAccess
 }
-
-// ChatPolicy defines a feature's AI boundary. Features choose whether they
-// participate in natural-language chat. Chat is stateless: no conversation
-// history is retained across turns.
-type ChatPolicy struct {
-	Enabled bool
-}
-
-func (p ChatPolicy) Available() bool { return p.Enabled }
-
-func (p ChatPolicy) Validate() error { return nil }
 
 // ChannelAccess determines the default channel-policy behavior. Channel
 // policies only narrow Matrix permissions; they never grant authority.
@@ -113,6 +102,9 @@ const (
 // MaxListParameterItems bounds the number of entries one list parameter may
 // carry so untrusted input cannot amplify work.
 const MaxListParameterItems = 50
+
+// MaxParameterValueRunes bounds one command argument token.
+const MaxParameterValueRunes = 255
 
 // Model prompt bounds. Model-facing metadata is separate from the human CLI
 // Summary fields so help text can stay expressive while the model receives
@@ -232,7 +224,7 @@ func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, erro
 			out[p.Name] = strings.Join(items, ",")
 			continue
 		}
-		if len([]rune(raw)) > 255 || strings.IndexFunc(raw, func(r rune) bool {
+		if len([]rune(raw)) > MaxParameterValueRunes || strings.IndexFunc(raw, func(r rune) bool {
 			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
 		}) >= 0 || strings.ContainsAny(raw, " \t\r\n") {
 			return nil, fmt.Errorf("%s must be one token without control characters", p.Name)
@@ -273,7 +265,7 @@ func parseListArgument(raw string) ([]string, error) {
 		return nil, fmt.Errorf("must contain at most %d items", MaxListParameterItems)
 	}
 	for _, item := range items {
-		if len([]rune(item)) > 255 {
+		if len([]rune(item)) > MaxParameterValueRunes {
 			return nil, errors.New("item is too long")
 		}
 	}

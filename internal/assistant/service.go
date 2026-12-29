@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/rs/zerolog"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/framework/work"
+	"github.com/plauderparty/butler/internal/plaintext"
 )
 
 const (
@@ -139,9 +139,8 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 	if len(view.Commands) == 0 {
 		return
 	}
-	count := msg.Length
-	if count > maxChatCharacters {
-		_, _ = s.router.SendChatText(ctx, msg.Event, TooLongMessage(count))
+	if msg.Length > maxChatCharacters {
+		_, _ = s.router.SendChatText(ctx, msg.Event, TooLongMessage())
 		return
 	}
 	tools, err := buildTools(view)
@@ -179,7 +178,7 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		return
 	}
 	if endsWithQuestion(replyText) {
-		if _, sent := s.router.AskChatQuestion(ctx, msg, replyText, "", ""); !sent {
+		if !s.router.AskChatQuestion(ctx, msg, replyText, "", "") {
 			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question could not be sent")
 		}
 		return
@@ -189,26 +188,26 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 
 func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, args map[string]string) {
 	for key := range args {
-		if key != "question" && key != "remember" && key != "users" {
+		if key != askArgQuestion && key != askArgRemember && key != askArgUsers {
 			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question used an unknown argument")
 			s.fail(ctx, msg)
 			return
 		}
 	}
-	question := cleanQuestion(args["question"])
+	question := plaintext.Normalize(args[askArgQuestion], command.MaxClarificationQuestionChars)
 	if question == "" {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question was empty")
 		s.fail(ctx, msg)
 		return
 	}
-	if _, sent := s.router.AskChatQuestion(ctx, msg, question, args["remember"], args["users"]); !sent {
+	if !s.router.AskChatQuestion(ctx, msg, question, args[askArgRemember], args[askArgUsers]) {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question could not be sent")
 	}
 }
 
 // TooLongMessage is the single user-facing response for an over-limit chat
-// message. It is only sent while the assistant is enabled and ready.
-func TooLongMessage(count int) string {
+// message.
+func TooLongMessage() string {
 	return fmt.Sprintf("I'm afraid that message is too long (limit %d characters).", maxChatCharacters)
 }
 
@@ -228,7 +227,7 @@ func (s *Service) messages(msg command.ChatMessage) []chatMessage {
 		content = note + "\n" + content
 	}
 	return []chatMessage{
-		{Role: "system", Content: buildSystemPrompt()},
+		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: content},
 	}
 }
@@ -259,27 +258,5 @@ func endsWithQuestion(text string) bool {
 }
 
 func cleanReply(text string) string {
-	text = strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		default:
-			return r
-		}
-	}, text)
-	text = strings.Join(strings.Fields(text), " ")
-	return truncateRunes(text, maxReplyChars)
-}
-
-func truncateRunes(text string, limit int) string {
-	r := []rune(text)
-	if len(r) <= limit {
-		return text
-	}
-	if limit <= 0 {
-		return ""
-	}
-	return string(r[:limit])
+	return plaintext.Normalize(text, maxReplyChars)
 }

@@ -45,7 +45,7 @@ func (f *Feature) Manifest() framework.Manifest {
 		Name:        "Bot space follow",
 		Description: "Automatically join Butler to new channels and sub-Spaces, and leave removed or deleted managed rooms.",
 		Role:        framework.Owner,
-		Chat:        framework.ChatPolicy{Enabled: true},
+		Chat:        true,
 	}
 }
 

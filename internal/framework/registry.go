@@ -55,9 +55,6 @@ func (r *Registry) Add(f Feature) error {
 	if m.Key == "" || m.Name == "" {
 		return fmt.Errorf("feature manifest requires key and name")
 	}
-	if err := m.Chat.Validate(); err != nil {
-		return fmt.Errorf("feature %s: %w", m.Key, err)
-	}
 	if m.ChannelAccess != ChannelInherit && m.ChannelAccess != ChannelAllowlist {
 		return fmt.Errorf("feature %s: invalid channel access %q", m.Key, m.ChannelAccess)
 	}
@@ -120,7 +117,7 @@ func validateModelCatalog(keys []string, manifests map[string]Manifest, commands
 	for _, key := range keys {
 		manifest := manifests[key]
 		for name, spec := range commands[key] {
-			if manifest.Chat.Available() && !spec.HiddenFromChat {
+			if manifest.Chat && !spec.HiddenFromChat {
 				if spec.Model == nil {
 					return fmt.Errorf("feature %s command %s requires a model hint for chat", key, name)
 				}

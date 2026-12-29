@@ -144,7 +144,7 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	}
 	view := command.ChatView{}
 	for _, manifest := range reg.Features() {
-		if !manifest.Chat.Available() {
+		if !manifest.Chat {
 			continue
 		}
 		for _, spec := range reg.Commands(manifest.Key) {
@@ -168,7 +168,7 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	}
 	payload := map[string]any{
 		"messages": []chatMessage{
-			{Role: "system", Content: buildSystemPrompt()},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: strings.Repeat("x", 255)},
 		},
 		"tools": tools.definitions,
@@ -185,13 +185,13 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 		t.Fatalf("chat catalog payload = %d bytes, budget = %d", len(encoded), normalBudgetBytes)
 	}
 	note := clarificationNote(&command.Clarification{
-		Question: strings.Repeat("q", maxReplyChars),
-		Remember: strings.Repeat("r", maxReplyChars),
-		Users:    strings.Repeat("u", 1024),
+		Question: strings.Repeat("q", command.MaxClarificationQuestionChars),
+		Remember: strings.Repeat("r", command.MaxClarificationRememberChars),
+		Users:    strings.Repeat("u", command.MaxClarificationUsersChars),
 	})
 	worst, err := json.Marshal(map[string]any{
 		"messages": []chatMessage{
-			{Role: "system", Content: buildSystemPrompt()},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: note + "\n" + strings.Repeat("x", 255)},
 		},
 		"tools": tools.definitions,

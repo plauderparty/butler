@@ -37,12 +37,11 @@ func TestClarificationIsBoundedNormalizedAndOneShot(t *testing.T) {
 	longQuestion := strings.Repeat("q", 600)
 	longRemember := strings.Repeat("r", 600)
 	users := "@Alice:test, bob, alice, @carol:test, bob, , @" + strings.Repeat("x", 300) + ", dave"
-	reply, sent := h.cmd.AskChatQuestion(context.Background(), msg, longQuestion, longRemember, users)
-	if !sent {
+	if !h.cmd.AskChatQuestion(context.Background(), msg, longQuestion, longRemember, users) {
 		t.Fatal("clarifying question was not sent")
 	}
-	if utf8.RuneCountInString(reply) != 512 || utf8.RuneCountInString(h.lastReply(t, room)) != 512 {
-		t.Fatalf("question length = %d, want 512", utf8.RuneCountInString(reply))
+	if utf8.RuneCountInString(h.lastReply(t, room)) != command.MaxClarificationQuestionChars {
+		t.Fatalf("question length = %d, want %d", utf8.RuneCountInString(h.lastReply(t, room)), command.MaxClarificationQuestionChars)
 	}
 
 	// Another actor cannot consume the owner's pending question.
@@ -61,8 +60,8 @@ func TestClarificationIsBoundedNormalizedAndOneShot(t *testing.T) {
 	if got.FollowUp || got.Clarification == nil {
 		t.Fatalf("clarification message metadata = %+v", got)
 	}
-	if got.Clarification.Question != strings.Repeat("q", 512) ||
-		got.Clarification.Remember != strings.Repeat("r", 512) ||
+	if got.Clarification.Question != strings.Repeat("q", command.MaxClarificationQuestionChars) ||
+		got.Clarification.Remember != strings.Repeat("r", command.MaxClarificationRememberChars) ||
 		got.Clarification.Users != "Alice,bob,carol,dave" {
 		t.Fatalf("clarification = %+v", got.Clarification)
 	}
@@ -82,7 +81,7 @@ func TestRejectedClarificationReplyKeepsPendingNote(t *testing.T) {
 	owner := id.UserID("@owner:test")
 	testsupport.Room(t, h.fx.Bot, room, "Clarify", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	msg := chatMsg(t, h, room, owner, "plan a room")
-	if _, sent := h.cmd.AskChatQuestion(context.Background(), msg, "Which room?", "keep me", "alice"); !sent {
+	if !h.cmd.AskChatQuestion(context.Background(), msg, "Which room?", "keep me", "alice") {
 		t.Fatal("question not sent")
 	}
 	h.message(t, room, owner, "the family room")
@@ -110,7 +109,7 @@ func TestClarificationUserListIsCapped(t *testing.T) {
 	room := id.RoomID("!clarify-cap:test")
 	owner := id.UserID("@owner:test")
 	testsupport.Room(t, h.fx.Bot, room, "Clarify", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
-	if _, sent := h.cmd.AskChatQuestion(context.Background(), chatMsg(t, h, room, owner, "x"), "Who?", "", raw); !sent {
+	if !h.cmd.AskChatQuestion(context.Background(), chatMsg(t, h, room, owner, "x"), "Who?", "", raw) {
 		t.Fatal("question not sent")
 	}
 	h.message(t, room, owner, "reply")
@@ -134,7 +133,7 @@ func TestClarificationRememberCompactsUserIDsBeforeBounding(t *testing.T) {
 		names = append(names, fmt.Sprintf("@guest%d:very-long-matrix-server.example.test", i+1))
 	}
 	remember := "Invite " + strings.Join(names, ", ")
-	if _, sent := h.cmd.AskChatQuestion(context.Background(), chatMsg(t, h, room, owner, "x"), "Who?", remember, ""); !sent {
+	if !h.cmd.AskChatQuestion(context.Background(), chatMsg(t, h, room, owner, "x"), "Who?", remember, "") {
 		t.Fatal("question not sent")
 	}
 	h.message(t, room, owner, "reply")
@@ -145,7 +144,7 @@ func TestClarificationRememberCompactsUserIDsBeforeBounding(t *testing.T) {
 	if strings.Contains(got, ":very-long-matrix-server.example.test") {
 		t.Fatalf("remember retained Matrix domain: %q", got)
 	}
-	if utf8.RuneCountInString(got) > 512 {
+	if utf8.RuneCountInString(got) > command.MaxClarificationRememberChars {
 		t.Fatalf("remember length = %d", utf8.RuneCountInString(got))
 	}
 	if !strings.Contains(got, "guest20") {

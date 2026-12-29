@@ -85,22 +85,14 @@ type ChatHandler interface {
 type ChatCommand struct {
 	Feature    string
 	Command    string
-	Summary    string
 	Parameters []framework.Parameter
-	Effect     framework.Effect
-	Where      string
 	Model      framework.ModelHint
 }
 
 // ChatView is the filtered, per-message capability view given to the model.
-// It never contains features or commands the actor cannot use in this scope.
+// It contains only commands the actor can actually run from this origin.
 type ChatView struct {
 	Commands []ChatCommand
-	Features []string
-	InDM     bool
-	Feature  string
-	RoomID   id.RoomID
-	Actor    id.UserID
 }
 
 type pendingKind uint8

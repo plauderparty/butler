@@ -22,7 +22,7 @@ import (
 type probeFeature struct{}
 
 func (probeFeature) Manifest() framework.Manifest {
-	return framework.Manifest{Key: "probe", Name: "Probe", Role: access.Member, Chat: framework.ChatPolicy{Enabled: true}}
+	return framework.Manifest{Key: "probe", Name: "Probe", Role: access.Member, Chat: true}
 }
 func (probeFeature) Register(h *framework.Host) error {
 	return h.Command(framework.CommandSpec{Name: "show", Summary: "show", Effect: framework.EffectReadOnly, Model: &framework.ModelHint{Name: "probe_show", Description: "show"}, Handler: func(context.Context, *framework.CommandContext) (framework.Response, error) {
