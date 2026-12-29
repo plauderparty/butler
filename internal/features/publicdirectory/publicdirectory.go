@@ -138,7 +138,7 @@ func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (featu
 	position := ""
 	if c.Target.Kind == spaces.KindSpace {
 		kind = "Space"
-		if len(f.host.Spaces().VerifiedParents(c.Target.ID)) == 0 {
+		if len(f.host.Spaces().Parents(c.Target.ID)) == 0 {
 			position = ", top-level community"
 		} else {
 			position = ", nested sub-Space"
@@ -148,7 +148,7 @@ func (f *Feature) cmdStatus(_ context.Context, c *feature.CommandContext) (featu
 }
 
 // listedCommunityFor returns the first published top-level Space containing a
-// channel through verified parent links. The channel's manual listing is
+// channel through structural parent links. The channel's manual listing is
 // scoped to that community so it cannot leak into another community.
 func (f *Feature) listedCommunityFor(roomID id.RoomID) (id.RoomID, bool, error) {
 	settings, err := loadListingSettings(f.host)
@@ -183,7 +183,7 @@ func (f *Feature) topLevelRoots(roomID id.RoomID) []id.RoomID {
 			return
 		}
 		seen[current] = struct{}{}
-		parents := f.host.Spaces().VerifiedParents(current)
+		parents := f.host.Spaces().Parents(current)
 		if len(parents) == 0 {
 			info, ok := f.host.Bot().RoomInfo(current)
 			if ok && info.IsSpace() {
@@ -192,7 +192,7 @@ func (f *Feature) topLevelRoots(roomID id.RoomID) []id.RoomID {
 			return
 		}
 		for _, parent := range parents {
-			walk(parent)
+			walk(parent.RoomID)
 		}
 	}
 	walk(roomID)
@@ -227,9 +227,11 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 		if !ok || info.Membership != event.MembershipJoin || !info.IsSpace() || info.OwnerKicked || !f.host.Bot().RoomMetadataFresh(roomID) {
 			continue
 		}
-		// A community must be top-level in the verified Matrix hierarchy,
-		// independent of whether its parent is itself listed.
-		if len(f.host.Spaces().VerifiedParents(roomID)) > 0 {
+		// A community must be top-level in the structural Matrix hierarchy,
+		// independent of whether its parent is itself listed. A one-sided
+		// m.space.child still makes this a sub-Space; verification is an
+		// ownership boundary, not a hierarchy requirement.
+		if len(f.host.Spaces().Parents(roomID)) > 0 {
 			continue
 		}
 		public := build.rules.isPublic(roomID, spaces.JoinRuleStateFromRoomInfo(info))

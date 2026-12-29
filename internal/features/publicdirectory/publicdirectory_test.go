@@ -5,6 +5,7 @@ package publicdirectory
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -644,5 +645,96 @@ func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
 	}
 	if entry := child(buildSnapshot(t, fx.f), fx.private); entry != nil {
 		t.Fatalf("unlist command left private channel visible: %+v", entry)
+	}
+}
+
+func TestOneSidedParentKeepsSubSpaceInsideTopLevelCommunity(t *testing.T) {
+	fx := newFixture(t, true)
+	childSpace := id.RoomID("!counter-strike:test")
+	testsupport.Room(t, fx.fx.Bot, childSpace, "Counter-Strike", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	// Normal Matrix sub-Spaces often only carry the parent's m.space.child.
+	testsupport.Child(t, fx.fx.Bot, fx.root, childSpace, false)
+
+	snap := buildSnapshot(t, fx.f)
+	if len(snap.Communities) != 1 || snap.Communities[0].RoomID != fx.root {
+		t.Fatalf("top-level communities = %+v, want only %s", snap.Communities, fx.root)
+	}
+	entry := child(snap, childSpace)
+	if entry == nil || !entry.Public {
+		t.Fatalf("one-sided sub-Space missing from parent community: %+v", entry)
+	}
+}
+
+func TestChildOnlyParentDeclarationNeverPromotesOrDisplaysSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	childSpace := id.RoomID("!child-parent-only:test")
+	testsupport.Room(t, fx.fx.Bot, childSpace, "Declared Child", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.State(t, fx.fx.Bot, childSpace, event.StateSpaceParent, string(fx.root), map[string]any{"via": []string{"test"}})
+
+	snap := buildSnapshot(t, fx.f)
+	if len(snap.Communities) != 1 || snap.Communities[0].RoomID != fx.root {
+		t.Fatalf("top-level communities = %+v, want only %s", snap.Communities, fx.root)
+	}
+	if entry := child(snap, childSpace); entry != nil {
+		t.Fatalf("child without parent m.space.child was displayed: %+v", entry)
+	}
+}
+
+func TestUnlistedOneSidedParentHidesSubSpace(t *testing.T) {
+	fx := newFixture(t, true)
+	childSpace := id.RoomID("!hidden-child:test")
+	testsupport.Room(t, fx.fx.Bot, childSpace, "Hidden Child", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, childSpace, false)
+	if err := fx.f.host.SetEnabled(spaces.KindSpace, fx.root, false, nil, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	if snap := buildSnapshot(t, fx.f); len(snap.Communities) != 0 {
+		t.Fatalf("sub-Space was promoted after its parent was unlisted: %+v", snap.Communities)
+	}
+}
+
+func TestChannelListingFindsCommunityThroughOneSidedParent(t *testing.T) {
+	fx := newFixture(t, true)
+	childSpace := id.RoomID("!counter-parent:test")
+	channel := id.RoomID("!counter-channel:test")
+	testsupport.Room(t, fx.fx.Bot, childSpace, "Counter-Strike", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Room(t, fx.fx.Bot, channel, "Matchmaking", "room", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, childSpace, false)
+	testsupport.Child(t, fx.fx.Bot, childSpace, channel, true)
+
+	ctx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindRoom, ID: channel},
+	}
+	if _, err := fx.f.cmdList(context.Background(), ctx); err != nil {
+		t.Fatalf("list channel through one-sided parent: %v", err)
+	}
+	st, ok, err := fx.f.host.Setting(spaces.KindRoom, channel)
+	if err != nil || !ok {
+		t.Fatalf("channel setting = %+v, %v, %v", st, ok, err)
+	}
+	var cfg struct {
+		SpaceID string `json:"space_id"`
+	}
+	if err := st.DecodeConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SpaceID != string(fx.root) {
+		t.Fatalf("channel listing scope = %q, want %s", cfg.SpaceID, fx.root)
+	}
+	if entry := child(buildSnapshot(t, fx.f), channel); entry == nil || entry.Public {
+		t.Fatalf("listed private channel through one-sided parent = %+v", entry)
+	}
+
+	statusCtx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: childSpace},
+	}
+	resp, err := fx.f.cmdStatus(context.Background(), statusCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "nested sub-Space") {
+		t.Fatalf("sub-Space status = %q", resp.Text)
 	}
 }

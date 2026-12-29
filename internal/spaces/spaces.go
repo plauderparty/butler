@@ -201,7 +201,7 @@ func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserI
 	if depth > 32 {
 		return access.Member
 	}
-	if !info.IsSpace() && s.hasDeclaredParent(roomID, info) {
+	if !info.IsSpace() && len(s.Parents(roomID)) > 0 {
 		// A channel governed by a Space derives authority from verified parent
 		// Spaces only. The channel's own power levels and an unverified parent
 		// therefore fail closed.
@@ -231,21 +231,6 @@ func (s *Service) parentRole(roomID id.RoomID, actor id.UserID, depth int) acces
 		}
 	}
 	return best
-}
-
-func (s *Service) hasDeclaredParent(roomID id.RoomID, info matrix.RoomInfo) bool {
-	if len(info.SpaceParents) > 0 {
-		return true
-	}
-	for _, candidate := range s.allRooms() {
-		if !candidate.IsSpace() || candidate.Membership != event.MembershipJoin {
-			continue
-		}
-		if _, ok := candidate.SpaceChildren[roomID]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // IsHomeserverAdminRoom reports whether roomID is this homeserver's admin
@@ -390,8 +375,10 @@ type Parent struct {
 	Via    []string
 }
 
-// Parents returns known parent Spaces for roomID from both m.space.parent and
-// cached parent m.space.child declarations, with deterministic ordering.
+// Parents returns structural parent Spaces for roomID from both m.space.parent
+// and cached parent m.space.child declarations, with deterministic ordering.
+// It defines hierarchy and visibility, not authority; use VerifiedParents for
+// permission checks.
 func (s *Service) Parents(roomID id.RoomID) []Parent {
 	info, ok := s.bot.RoomInfo(roomID)
 	if !ok {
