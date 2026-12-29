@@ -44,16 +44,18 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	if err := host.Command(framework.CommandSpec{
 		Name: "list", Summary: "List a non-public Space or channel; public entries are listed automatically",
-		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_list", Description: "Allow an entry in the public directory"},
+		Confirm: "list {target} in the public directory",
+		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
+		Model:   &framework.ModelHint{Name: "directory_publish", Description: "Make a Space or room visible in the public directory (list it again)"},
 		Handler: f.cmdList,
 	}); err != nil {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
 		Name: "unlist", Summary: "Hide a Space or channel even when it is public",
-		Effect: framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_unlist", Description: "Hide an entry from the public directory"},
+		Confirm: "hide {target} from the public directory",
+		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
+		Model:   &framework.ModelHint{Name: "directory_hide", Description: "Hide a Space or room from the public directory (unlist it)"},
 		Handler: f.cmdUnlist,
 	}); err != nil {
 		return err
@@ -61,7 +63,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Name: "status", Summary: "Show whether an entry is automatically, explicitly or not listed",
 		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show public directory listing state"},
+		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show whether a Space or room is listed in the public directory"},
 		Handler: f.cmdStatus,
 	}); err != nil {
 		return err
@@ -86,12 +88,13 @@ func (f *Feature) cmdList(_ context.Context, c *framework.CommandContext) (frame
 	if err := f.requireEnabled(); err != nil {
 		return framework.Response{}, err
 	}
+	label := f.host.TargetLabel(c.Target)
 	if c.Target.Kind == framework.KindSpace {
 		if err := f.host.SetEnabled(framework.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
 			return framework.Response{}, err
 		}
 		f.site.Trigger()
-		return framework.Response{Text: fmt.Sprintf("Space %s is allowed in the public directory. Public top-level Spaces and their public contents are listed automatically; unlist overrides this.", c.Target.ID)}, nil
+		return framework.Response{Text: fmt.Sprintf("Space %s is allowed in the public directory. Public top-level Spaces and their public contents are listed automatically; unlist overrides this.", label)}, nil
 	}
 	// A top-level room is listed independently; a room inside a Space is
 	// listed inside its published top-level community.
@@ -100,7 +103,7 @@ func (f *Feature) cmdList(_ context.Context, c *framework.CommandContext) (frame
 			return framework.Response{}, err
 		}
 		f.site.Trigger()
-		return framework.Response{Text: fmt.Sprintf("Room %s is allowed in the public directory as a standalone room. Public rooms are listed automatically; unlist overrides this.", c.Target.ID)}, nil
+		return framework.Response{Text: fmt.Sprintf("Room %s is allowed in the public directory as a standalone room. Public rooms are listed automatically; unlist overrides this.", label)}, nil
 	}
 	root, ok, err := f.listedCommunityFor(c.Target.ID)
 	if err != nil {
@@ -114,7 +117,7 @@ func (f *Feature) cmdList(_ context.Context, c *framework.CommandContext) (frame
 		return framework.Response{}, err
 	}
 	f.site.Trigger()
-	return framework.Response{Text: fmt.Sprintf("Channel %s is allowed in the public directory for community %s. Public channels are listed automatically; unlist overrides this.", c.Target.ID, root)}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s is allowed in the public directory for community %s. Public channels are listed automatically; unlist overrides this.", label, f.host.Label(framework.KindSpace, root))}, nil
 }
 
 func (f *Feature) cmdUnlist(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -125,7 +128,7 @@ func (f *Feature) cmdUnlist(_ context.Context, c *framework.CommandContext) (fra
 		return framework.Response{}, err
 	}
 	f.site.Trigger()
-	return framework.Response{Text: fmt.Sprintf("%s is hidden from the public directory, even if it is public.", c.Target.ID)}, nil
+	return framework.Response{Text: fmt.Sprintf("%s is hidden from the public directory, even if it is public.", f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) cmdStatus(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -144,17 +147,17 @@ func (f *Feature) cmdStatus(_ context.Context, c *framework.CommandContext) (fra
 	case public:
 		state = "listed automatically (public)"
 	}
-	kind := "Channel"
+	kind := "Room"
 	position := ""
 	if c.Target.Kind == framework.KindSpace {
 		kind = "Space"
 		if len(f.host.Spaces().Parents(c.Target.ID)) == 0 {
-			position = ", top-level community"
+			position = " (top-level community)"
 		} else {
-			position = ", nested sub-Space"
+			position = " (nested sub-Space)"
 		}
 	}
-	return framework.Response{Text: fmt.Sprintf("%s %s%s\nDirectory state: %s\nServer-wide switch: %t", kind, c.Target.ID, position, state, f.host.DirectoryEnabled())}, nil
+	return framework.Response{Text: fmt.Sprintf("%s: %s%s\nDirectory state: %s\nServer-wide switch: %t", kind, f.host.TargetLabel(c.Target), position, state, f.host.DirectoryEnabled())}, nil
 }
 
 // listedCommunityFor returns the first published top-level Space containing a

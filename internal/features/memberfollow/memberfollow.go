@@ -111,14 +111,14 @@ func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (f
 	}
 	available, capErr := f.host.Members().ForcedJoinAvailable(ctx)
 	f.Wake()
-	return framework.Response{Text: fmt.Sprintf("Space member follow enabled for %s.\n%s", c.Target.ID, f.modeText(available, capErr))}, nil
+	return framework.Response{Text: fmt.Sprintf("Space member follow enabled for %s.\n%s", f.host.TargetLabel(c.Target), f.modeText(available, capErr))}, nil
 }
 
 func (f *Feature) cmdDisable(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if err := f.host.SetEnabled(framework.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Space member follow disabled for %s. Existing room memberships are unchanged.", c.Target.ID)}, nil
+	return framework.Response{Text: fmt.Sprintf("Space member follow disabled for %s. Existing room memberships are unchanged.", f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -127,7 +127,7 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 		return framework.Response{}, err
 	}
 	available, capErr := f.host.Members().ForcedJoinAvailable(ctx)
-	return framework.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", c.Target.ID, enabled, f.modeText(available, capErr))}, nil
+	return framework.Response{Text: fmt.Sprintf("Space member follow for %s\nEnabled: %t\nMode: %s", f.host.TargetLabel(c.Target), enabled, f.modeText(available, capErr))}, nil
 }
 
 // cmdJoin joins either one specified user or, when the user argument is
@@ -144,7 +144,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 		f.enqueueSpaceCache(ctx, c.Target.ID, cache)
 		f.Wake()
 		return framework.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
-			c.Target.ID, len(cache.targets), len(members))}, nil
+			f.host.TargetLabel(c.Target), len(cache.targets), len(members))}, nil
 	}
 	userID, ok := framework.NormalizeUserID(userArg, string(f.host.UserID()))
 	if !ok {
@@ -159,7 +159,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 	cache := f.spaceCache(ctx, c.Target.ID)
 	targets := cache.sortedTargets()
 	if len(targets) == 0 {
-		return framework.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", c.Target.ID)
+		return framework.Response{}, fmt.Errorf("no verified joined channels or sub-Spaces found under %s", f.host.TargetLabel(c.Target))
 	}
 	canForce, capErr := f.host.Members().ForcedJoinAvailable(ctx)
 	joinCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -237,7 +237,7 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 		mode = "invite fallback"
 	}
 	text := fmt.Sprintf("Member-follow join for %s in %s\nMode: %s\nTargets: %d\nForce-joined: %d\nInvited: %d\nAlready joined/invited: %d\nSkipped (banned/left): %d\nFailed: %d",
-		userID, c.Target.ID, mode, len(targets), forcedJoined, invited, already, skipped, failed)
+		userID, f.host.TargetLabel(c.Target), mode, len(targets), forcedJoined, invited, already, skipped, failed)
 	if lastErr != nil {
 		text += "\nLast error: " + lastErr.Error()
 	}
@@ -678,13 +678,13 @@ func (f *Feature) forceJoin(ctx context.Context, roomID id.RoomID, userID id.Use
 	}
 	state, known, err := f.host.Rooms().RefreshMember(ctx, roomID, userID)
 	if err != nil {
-		return fmt.Errorf("verify forced join of %s in %s: %w", userID, roomID, err)
+		return fmt.Errorf("verify forced join of %s in %s: %w", userID, f.host.Label(framework.KindRoom, roomID), err)
 	}
 	if !known {
-		return fmt.Errorf("forced join did not add %s to %s", userID, roomID)
+		return fmt.Errorf("forced join did not add %s to %s", userID, f.host.Label(framework.KindRoom, roomID))
 	}
 	if state.Membership != event.MembershipJoin {
-		return fmt.Errorf("forced join left %s with membership %s in %s", userID, state.Membership, roomID)
+		return fmt.Errorf("forced join left %s with membership %s in %s", userID, state.Membership, f.host.Label(framework.KindRoom, roomID))
 	}
 	return nil
 }

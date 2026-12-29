@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -19,10 +18,10 @@ import (
 func (f *Feature) requireSpace(spaceID id.RoomID) (framework.RoomInfo, error) {
 	info, ok := f.host.Rooms().Info(spaceID)
 	if !ok || !info.IsSpace() || info.Membership != event.MembershipJoin || info.OwnerKicked {
-		return framework.RoomInfo{}, fmt.Errorf("%s is not a joined Space", spaceID)
+		return framework.RoomInfo{}, fmt.Errorf("%s is not a joined Space", f.spaceLabel(spaceID))
 	}
 	if f.host.Spaces().IsAdminRoom(spaceID) {
-		return framework.RoomInfo{}, fmt.Errorf("%s is the homeserver admin room and cannot be used", spaceID)
+		return framework.RoomInfo{}, fmt.Errorf("%s is the homeserver admin room and cannot be used", framework.RoomLabel(info))
 	}
 	return info, nil
 }
@@ -68,37 +67,40 @@ func nodeMatchesKind(node framework.Node, wantSpace bool) bool {
 }
 
 func (f *Feature) validateSpaceNode(node framework.Node, rootID id.RoomID, wantSpace bool) error {
+	label := framework.RoomLabel(node.Info)
+	rootLabel := f.spaceLabel(rootID)
 	if wantSpace {
 		if node.RoomID == rootID {
 			return errors.New("the root Space itself cannot be a destination sub-Space")
 		}
 		if node.Kind != framework.KindSpace || !node.Joined {
-			return fmt.Errorf("%s is not a joined sub-Space of %s", node.RoomID, rootID)
+			return fmt.Errorf("%s is not a joined sub-Space of %s", label, rootLabel)
 		}
 		if f.host.Spaces().IsAdminRoom(node.RoomID) {
-			return fmt.Errorf("%s is the homeserver admin room", node.RoomID)
+			return fmt.Errorf("%s is the homeserver admin room", label)
 		}
 		return nil
 	}
 	if node.Kind != framework.KindRoom || !node.Joined {
-		return fmt.Errorf("%s is not a joined channel of %s", node.RoomID, rootID)
+		return fmt.Errorf("%s is not a joined channel of %s", label, rootLabel)
 	}
 	if f.host.Spaces().IsAdminRoom(node.RoomID) {
-		return fmt.Errorf("%s is the homeserver admin room", node.RoomID)
+		return fmt.Errorf("%s is the homeserver admin room", label)
 	}
 	if framework.RequiresReciprocal(node.Info) && !node.Verified {
-		return fmt.Errorf("%s is a private channel without a reciprocal Space link", node.RoomID)
+		return fmt.Errorf("%s is a private channel without a reciprocal Space link", label)
 	}
 	return nil
 }
 
 func (f *Feature) validateDestinationNode(node framework.Node) error {
+	label := framework.RoomLabel(node.Info)
 	if node.Kind != framework.KindSpace || !node.Joined {
-		return fmt.Errorf("%s is not a joined sub-Space", node.RoomID)
+		return fmt.Errorf("%s is not a joined sub-Space", label)
 	}
 	info, ok := f.host.Rooms().Info(node.RoomID)
 	if !ok || !framework.CanSendEvent(info, f.host.UserID(), event.StateSpaceChild) {
-		return fmt.Errorf("Butler lacks permission to manage children of %s", node.RoomID)
+		return fmt.Errorf("Butler lacks permission to manage children of %s", label)
 	}
 	return nil
 }
@@ -114,9 +116,9 @@ func (f *Feature) findTreeNode(ctx context.Context, rootID, roomID id.RoomID, wa
 		return node, nil
 	}
 	if wantSpace {
-		return framework.Node{}, fmt.Errorf("%s is not a sub-Space of %s", roomID, rootID)
+		return framework.Node{}, fmt.Errorf("%s is not a sub-Space of %s", f.spaceLabel(roomID), f.spaceLabel(rootID))
 	}
-	return framework.Node{}, fmt.Errorf("%s is not a channel of %s", roomID, rootID)
+	return framework.Node{}, fmt.Errorf("%s is not a channel of %s", f.roomLabel(roomID), f.spaceLabel(rootID))
 }
 
 func roomMatchesRef(info framework.RoomInfo, raw string) bool {
@@ -155,14 +157,9 @@ func (f *Feature) resolveSpaceNode(ctx context.Context, spaceID id.RoomID, raw s
 		if wantSpace {
 			kind = "sub-Space"
 		}
-		return framework.Node{}, fmt.Errorf("no %s named %q found inside Space %s", kind, raw, spaceID)
+		return framework.Node{}, fmt.Errorf("no %s named %q found inside Space %s", kind, raw, f.spaceLabel(spaceID))
 	}
-	names := make([]string, 0, len(matches))
-	for _, node := range matches {
-		names = append(names, displayName(node.Info)+" ("+string(node.RoomID)+")")
-	}
-	sort.Strings(names)
-	return framework.Node{}, fmt.Errorf("ambiguous name %q matches: %s", raw, strings.Join(names, ", "))
+	return framework.Node{}, fmt.Errorf("ambiguous name %q; please use a more specific name or alias", raw)
 }
 
 func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []string, label string) (id.RoomID, error) {
@@ -178,7 +175,7 @@ func (f *Feature) matchConfiguredRooms(ctx context.Context, raw string, ids []st
 				return roomID, nil
 			}
 		}
-		return "", fmt.Errorf("%s is not a configured %s", roomID, label)
+		return "", fmt.Errorf("%s is not a configured %s", f.roomLabel(roomID), label)
 	}
 	var matches []id.RoomID
 	for _, configured := range ids {
@@ -229,15 +226,15 @@ func (f *Feature) resolveConfiguredDestination(ctx context.Context, spaceID id.R
 	if err := f.validateDestinationNode(node); err != nil {
 		return "", "", err
 	}
-	return destID, displayName(node.Info), nil
+	return destID, framework.RoomLabel(node.Info), nil
 }
 
 func (f *Feature) destinationList(cfg SpaceConfig) string {
 	names := make([]string, 0, len(cfg.Destinations))
 	for _, dest := range cfg.Destinations {
-		label := dest
+		label := "Unnamed sub-Space"
 		if info, ok := f.host.Rooms().Info(id.RoomID(dest)); ok {
-			label = displayName(info)
+			label = framework.RoomLabel(info)
 		}
 		names = append(names, label)
 	}
@@ -247,12 +244,16 @@ func (f *Feature) destinationList(cfg SpaceConfig) string {
 	return strings.Join(names, ", ")
 }
 
-func displayName(info framework.RoomInfo) string {
-	name := strings.TrimSpace(info.DisplayName())
-	if name == "" {
-		return string(info.RoomID)
-	}
-	return name
+func (f *Feature) roomLabel(roomID id.RoomID) string {
+	return f.host.Label(framework.KindRoom, roomID)
+}
+
+func (f *Feature) spaceLabel(spaceID id.RoomID) string {
+	return f.host.Label(framework.KindSpace, spaceID)
+}
+
+func (f *Feature) recordLabel(rec RoomRecord) string {
+	return f.host.Label(framework.KindRoom, id.RoomID(rec.RoomID))
 }
 
 func (f *Feature) parseUsers(raw string, actor id.UserID) ([]id.UserID, error) {

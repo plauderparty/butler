@@ -157,7 +157,7 @@ func (f *Feature) processInvite(ctx context.Context, job framework.Job, forced *
 				f.finishInvite(ctx, job, payload, framework.JobDone, "", "forced")
 				return
 			}
-			f.retryInvite(ctx, job, payload, fmt.Errorf("forced join did not add %s to %s", userID, roomID))
+			f.retryInvite(ctx, job, payload, fmt.Errorf("forced join did not add %s to %s", userID, f.roomLabel(roomID)))
 			return
 		}
 		if f.host.Members().IsCapabilityError(err) {

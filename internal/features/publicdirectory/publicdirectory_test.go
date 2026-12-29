@@ -724,6 +724,64 @@ func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
 	}
 }
 
+func TestDirectoryMessagesUseNamesWithoutRoomIDs(t *testing.T) {
+	fx := newFixture(t, true)
+	publicSpace := id.RoomID("!publicspace:test")
+	testsupport.Room(t, fx.fx.Bot, publicSpace, "Public Space", "space", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
+	spaceCtx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: publicSpace},
+	}
+	resp, err := fx.f.cmdList(context.Background(), spaceCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Space Public Space") || strings.Contains(resp.Text, string(publicSpace)) {
+		t.Fatalf("list response = %q", resp.Text)
+	}
+	resp, err = fx.f.cmdUnlist(context.Background(), spaceCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Public Space is hidden") || strings.Contains(resp.Text, string(publicSpace)) {
+		t.Fatalf("unlist response = %q", resp.Text)
+	}
+	resp, err = fx.f.cmdStatus(context.Background(), spaceCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Space: Public Space (top-level community)") || strings.Contains(resp.Text, string(publicSpace)) {
+		t.Fatalf("status response = %q", resp.Text)
+	}
+
+	roomCtx := &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindRoom, ID: fx.private},
+	}
+	resp, err = fx.f.cmdList(context.Background(), roomCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Channel Private is allowed in the public directory for community Space") ||
+		strings.Contains(resp.Text, string(fx.private)) || strings.Contains(resp.Text, string(fx.root)) {
+		t.Fatalf("channel list response = %q", resp.Text)
+	}
+	resp, err = fx.f.cmdUnlist(context.Background(), roomCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Private is hidden") || strings.Contains(resp.Text, string(fx.private)) {
+		t.Fatalf("channel unlist response = %q", resp.Text)
+	}
+	resp, err = fx.f.cmdStatus(context.Background(), roomCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resp.Text, "Room: Private") || strings.Contains(resp.Text, string(fx.private)) {
+		t.Fatalf("room status response = %q", resp.Text)
+	}
+}
+
 func TestOneSidedParentKeepsSubSpaceInsideTopLevelCommunity(t *testing.T) {
 	fx := newFixture(t, true)
 	childSpace := id.RoomID("!counter-strike:test")

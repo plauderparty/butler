@@ -110,14 +110,14 @@ func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (f
 		mode = "Forced joins are unavailable (" + err.Error() + "); Butler will join public/restricted rooms and leave private rooms for an owner invite."
 	}
 	f.Wake()
-	return framework.Response{Text: fmt.Sprintf("Bot space follow enabled for %s. %s", c.Target.ID, mode)}, nil
+	return framework.Response{Text: fmt.Sprintf("Bot space follow enabled for %s. %s", f.host.TargetLabel(c.Target), mode)}, nil
 }
 
 func (f *Feature) cmdDisable(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if err := f.host.SetEnabled(framework.KindSpace, c.Target.ID, false, nil, c.Actor); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Bot space follow disabled for %s. Existing room memberships are unchanged.", c.Target.ID)}, nil
+	return framework.Response{Text: fmt.Sprintf("Bot space follow disabled for %s. Existing room memberships are unchanged.", f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -141,7 +141,7 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 		}
 	}
 	text := fmt.Sprintf("Bot space follow for %s\nEnabled: %t\nJoin capability: %s\nManaged rooms: %d",
-		c.Target.ID, enabled, capability, claimed)
+		f.host.TargetLabel(c.Target), enabled, capability, claimed)
 	unresolved := f.retries.UnresolvedForSpace(c.Target.ID)
 	if len(unresolved) > 0 {
 		text += fmt.Sprintf("\nUnresolved children: %d", len(unresolved))
@@ -159,7 +159,9 @@ func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (f
 			if parent == "" {
 				parent = c.Target.ID
 			}
-			text += fmt.Sprintf("\n- %s in %s (via: %s)", child.RoomID, parent, via)
+			text += fmt.Sprintf("\n- %s in %s (via: %s)",
+				f.host.Label(framework.KindRoom, child.RoomID),
+				f.host.Label(framework.KindSpace, parent), via)
 		}
 	}
 	return framework.Response{Text: text}, nil
@@ -541,7 +543,7 @@ func (w *spaceWalker) forcedJoinChild(parentID id.RoomID, child framework.Child,
 	}
 	refreshed, ok := w.f.host.Spaces().Child(parentID, roomID)
 	if !ok || !refreshed.Known {
-		err := fmt.Errorf("forced join succeeded for %s but refreshed child state is unavailable", roomID)
+		err := fmt.Errorf("forced join succeeded for %s but refreshed child state is unavailable", w.f.host.Label(framework.KindRoom, roomID))
 		w.f.log.Warn().Err(err).Str("space_id", string(w.spaceID)).Str("parent_id", string(parentID)).Str("room_id", string(roomID)).Msg("failed to refresh child after forced join")
 		return framework.Child{}, err
 	}

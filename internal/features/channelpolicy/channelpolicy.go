@@ -113,6 +113,7 @@ func (f *Feature) policyBase(ctx context.Context, feature string, roomID id.Room
 
 func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	feature := strings.TrimSpace(c.Arguments.String("feature"))
+	label := f.host.TargetLabel(c.Target)
 	if feature != "" {
 		if err := f.validateFeature(feature, ""); err != nil {
 			return framework.Response{}, err
@@ -122,10 +123,10 @@ func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (fra
 			return framework.Response{}, err
 		}
 		if !exists {
-			return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s uses its default policy (no override).", c.Target.ID, feature)}, nil
+			return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s uses its default policy (no override).", label, feature)}, nil
 		}
 		return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s\nAllowed: %t\nCommands: %s\nChat: %s",
-			c.Target.ID, feature, policy.Allowed, formatCommands(policy.Commands), policy.Chat)}, nil
+			label, feature, policy.Allowed, formatCommands(policy.Commands), policy.Chat)}, nil
 	}
 	var lines []string
 	for _, manifest := range f.host.FeatureKeys() {
@@ -139,10 +140,10 @@ func (f *Feature) cmdShow(ctx context.Context, c *framework.CommandContext) (fra
 		lines = append(lines, fmt.Sprintf("- %s: allowed=%t commands=%s chat=%s", manifest, policy.Allowed, formatCommands(policy.Commands), policy.Chat))
 	}
 	if len(lines) == 0 {
-		return framework.Response{Text: fmt.Sprintf("Channel %s has no feature policy overrides.", c.Target.ID)}, nil
+		return framework.Response{Text: fmt.Sprintf("Channel %s has no feature policy overrides.", label)}, nil
 	}
 	sort.Strings(lines)
-	return framework.Response{Text: fmt.Sprintf("Channel %s policies:\n%s", c.Target.ID, strings.Join(lines, "\n"))}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s policies:\n%s", label, strings.Join(lines, "\n"))}, nil
 }
 
 func formatCommands(commands []string) string {
@@ -186,7 +187,7 @@ func (f *Feature) cmdAllow(ctx context.Context, c *framework.CommandContext) (fr
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s allowed for commands: %s.", c.Target.ID, feature, formatCommands(commands))}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s allowed for commands: %s.", f.host.TargetLabel(c.Target), feature, formatCommands(commands))}, nil
 }
 
 func (f *Feature) cmdDeny(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -202,7 +203,7 @@ func (f *Feature) cmdDeny(ctx context.Context, c *framework.CommandContext) (fra
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s disabled.", c.Target.ID, feature)}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s disabled.", f.host.TargetLabel(c.Target), feature)}, nil
 }
 
 func (f *Feature) cmdChat(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -219,7 +220,7 @@ func (f *Feature) cmdChat(ctx context.Context, c *framework.CommandContext) (fra
 	if err := f.host.SetChannelPolicy(ctx, policy); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s chat policy set to %s.", c.Target.ID, feature, mode)}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s chat policy set to %s.", f.host.TargetLabel(c.Target), feature, mode)}, nil
 }
 
 func (f *Feature) cmdReset(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -230,5 +231,5 @@ func (f *Feature) cmdReset(ctx context.Context, c *framework.CommandContext) (fr
 	if err := f.host.DeleteChannelPolicy(ctx, feature, c.Target.ID); err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s reset to its default policy.", c.Target.ID, feature)}, nil
+	return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s reset to its default policy.", f.host.TargetLabel(c.Target), feature)}, nil
 }

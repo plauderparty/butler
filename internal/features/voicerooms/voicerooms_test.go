@@ -199,8 +199,11 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 		t.Fatalf("created rooms = %d, want 1", len(created))
 	}
 	roomID := created[0]
-	if !strings.Contains(resp.Text, string(roomID)) || !strings.Contains(resp.Text, "voice-Alice") {
+	if !strings.Contains(resp.Text, "voice-Alice") || !strings.Contains(resp.Text, "Gaming") {
 		t.Fatalf("response = %q", resp.Text)
+	}
+	if strings.Contains(resp.Text, string(roomID)) {
+		t.Fatalf("response exposed the room ID: %q", resp.Text)
 	}
 	info, ok := fx.fx.Bot.RoomInfo(roomID)
 	if !ok {

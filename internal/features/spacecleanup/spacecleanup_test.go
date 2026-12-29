@@ -108,8 +108,11 @@ func TestScanDoesNotMutateAndPruneRequiresConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resp.Text, string(missing)) || !strings.Contains(resp.Text, kindMissing) {
-		t.Fatalf("scan did not report missing child: %q", resp.Text)
+	if !strings.Contains(resp.Text, "missing room in Space") || !strings.Contains(resp.Text, kindMissing) {
+		t.Fatalf("scan did not report missing child by name: %q", resp.Text)
+	}
+	if strings.Contains(resp.Text, string(missing)) || strings.Contains(resp.Text, string(root)) {
+		t.Fatalf("scan exposed a room ID: %q", resp.Text)
 	}
 	if got := len(fx.hs.StatePuts()); got != 0 {
 		t.Fatalf("scan performed %d state writes", got)
@@ -162,8 +165,11 @@ func TestScanAndPruneIncludeControlledSubSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resp.Text, "Spaces checked: 2") || !strings.Contains(resp.Text, string(missing)) {
-		t.Fatalf("scan did not inspect sub-Space: %q", resp.Text)
+	if !strings.Contains(resp.Text, "Spaces checked: 2") || !strings.Contains(resp.Text, "missing room in Sub Space") {
+		t.Fatalf("scan did not inspect sub-Space by name: %q", resp.Text)
+	}
+	if strings.Contains(resp.Text, string(missing)) || strings.Contains(resp.Text, string(root)) || strings.Contains(resp.Text, string(sub)) {
+		t.Fatalf("scan exposed a room ID: %q", resp.Text)
 	}
 	resp, err = fx.f.cmdPrune(context.Background(), fx.commandContext(root, "confirm"))
 	if err != nil {

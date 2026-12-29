@@ -519,8 +519,11 @@ func TestUnresolvableChildIsBlockedAndReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !contains(resp.Text, "Unresolved children: 1") ||
-		!contains(resp.Text, string(child)) || !contains(resp.Text, string(root)) {
-		t.Fatalf("status did not report unresolved child: %q", resp.Text)
+		!contains(resp.Text, "Unnamed room in Space") {
+		t.Fatalf("status did not report unresolved child by name: %q", resp.Text)
+	}
+	if contains(resp.Text, string(child)) || contains(resp.Text, string(root)) {
+		t.Fatalf("status exposed a room ID: %q", resp.Text)
 	}
 
 	now = now.Add(defaultUnresolvableDelay + time.Second)
