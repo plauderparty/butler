@@ -7,7 +7,7 @@ Code is the source of truth; this file records only the main boundaries.
 `internal/framework` owns everything features should not reimplement:
 
 - **Contracts/registry** (`framework.go`, `registry.go`, `host.go`): manifests, commands, access rules, chat policy, settings, documents, durable jobs and lifecycle workers.
-- **Matrix facade** (`services.go`): read-only room/Space queries and intent-level actions (join queue, invite, leave, state removal, forced joins). Features never receive `*matrix.Bot`.
+- **Matrix facade** (`services.go`): read-only room/Space queries and intent-level actions (create call rooms with initial state/power levels, join queue, invite, leave, kick, join-rule updates, reciprocal Space links, state reads, forced joins). Features never receive `*matrix.Bot`.
 - **Permissions** (`access/`, `spaces/`): roles and event capabilities derived from Matrix `m.room.power_levels` for the target scope. Channel authority follows verified parent Spaces for Space-governed commands; commands that declare room-local authority (such as directory room targets) use the target room's own power levels. The framework checks actor authority and Butler capability separately.
 - **Command chat boundary** (`command/`): parsing, argument validation, target resolution/expansion, Matrix + channel-policy checks, bounded handler contexts, confirmation/target state, filtered `ChatView`, per-feature originator/shared conversation keys, rate limits and pending bounds.
 - **Persistence** (`store/`): PocketBase collections with unique indexes and transactions for feature settings, channel policies, feature documents and durable jobs. Collection changes invalidate caches through collection-scoped hooks in `internal/app`.

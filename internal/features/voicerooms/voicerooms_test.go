@@ -1,0 +1,657 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package voicerooms
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/plauderparty/butler/internal/events"
+	framework "github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/services/forcedjoin"
+	"github.com/plauderparty/butler/internal/spaces"
+	"github.com/plauderparty/butler/internal/testsupport"
+)
+
+type testClock struct{ at time.Time }
+
+func (c *testClock) Now() time.Time          { return c.at }
+func (c *testClock) Advance(d time.Duration) { c.at = c.at.Add(d) }
+
+type fixture struct {
+	fx     *testsupport.Fixture
+	hs     *testsupport.FakeHomeserver
+	f      *Feature
+	clock  *testClock
+	owner  id.UserID
+	alice  id.UserID
+	bob    id.UserID
+	carol  id.UserID
+	remote id.UserID
+	other  id.UserID
+	root   id.RoomID
+	sub1   id.RoomID
+	sub2   id.RoomID
+	global id.RoomID
+	subReq id.RoomID
+}
+
+func newFixture(t *testing.T, maxInvites int, forced bool) *fixture {
+	t.Helper()
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	hs.ForceAvailable = forced
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	log := zerolog.Nop()
+	sp := spaces.New(fx.Bot, log)
+	bus := events.New(log, 16)
+	reg := framework.NewRegistry()
+	f := New(maxInvites)
+	if err := reg.Add(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, framework.NewStore(fx.App)); err != nil {
+		t.Fatal(err)
+	}
+	fx.Bot.SetReadyForTest(true)
+	clock := &testClock{at: time.Now().UTC().Add(time.Minute)}
+	f.now = clock.Now
+	for _, limiter := range []*framework.RateLimiter{
+		f.createUserLimit, f.createSpaceLimit, f.createGlobalLimit,
+		f.inviteGlobalLimit, f.inviteActorLimit, f.moveLimit, f.kickLimit, f.replyLimit,
+	} {
+		limiter.SetNow(clock.Now)
+	}
+	// Most tests should not accidentally trip burst limits; dedicated tests
+	// replace the relevant limiter with a small one.
+	f.createUserLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.createSpaceLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.createGlobalLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.inviteGlobalLimit = framework.NewRateLimiter(1000, 1000, 1)
+	f.inviteActorLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.moveLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.kickLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	f.replyLimit = framework.NewRateLimiter(1000, 1000, 4096)
+	for _, limiter := range []*framework.RateLimiter{
+		f.createUserLimit, f.createSpaceLimit, f.createGlobalLimit,
+		f.inviteGlobalLimit, f.inviteActorLimit, f.moveLimit, f.kickLimit, f.replyLimit,
+	} {
+		limiter.SetNow(clock.Now)
+	}
+	f.log = log
+
+	ff := &fixture{
+		fx: fx, hs: hs, f: f, clock: clock,
+		owner: id.UserID("@owner:test"), alice: id.UserID("@alice:test"), bob: id.UserID("@bob:test"),
+		carol: id.UserID("@carol:test"), remote: id.UserID("@remote:other"), other: id.UserID("@outsider:test"),
+		root: id.RoomID("!space:test"), sub1: id.RoomID("!gaming:test"), sub2: id.RoomID("!music:test"),
+		global: id.RoomID("!requests:test"), subReq: id.RoomID("!gaming-requests:test"),
+	}
+	botID := fx.Bot.UserID()
+	rootUsers := map[id.UserID]int{ff.owner: 100, botID: 100, ff.alice: 0, ff.bob: 0, ff.remote: 0}
+	testsupport.Room(t, fx.Bot, ff.root, "Space", "space", event.JoinRuleInvite, ff.owner, rootUsers)
+	spaceUsers := map[id.UserID]int{ff.owner: 100, botID: 100}
+	testsupport.Room(t, fx.Bot, ff.sub1, "Gaming", "space", event.JoinRuleInvite, ff.owner, spaceUsers)
+	testsupport.Room(t, fx.Bot, ff.sub2, "Music", "space", event.JoinRuleInvite, ff.owner, spaceUsers)
+	testsupport.Child(t, fx.Bot, ff.root, ff.sub1, true)
+	testsupport.Child(t, fx.Bot, ff.root, ff.sub2, true)
+	roomUsers := map[id.UserID]int{ff.owner: 100, botID: 100, ff.alice: 0, ff.bob: 0}
+	testsupport.Room(t, fx.Bot, ff.global, "Request", "room", event.JoinRuleInvite, ff.owner, roomUsers)
+	testsupport.Child(t, fx.Bot, ff.root, ff.global, true)
+	subRoomUsers := map[id.UserID]int{ff.owner: 100, botID: 100, ff.alice: 0, ff.bob: 0}
+	testsupport.Room(t, fx.Bot, ff.subReq, "Gaming Requests", "room", event.JoinRuleInvite, ff.owner, subRoomUsers)
+	testsupport.Child(t, fx.Bot, ff.sub1, ff.subReq, true)
+
+	for _, userID := range []id.UserID{ff.owner, ff.alice, ff.bob, ff.remote, botID} {
+		hs.SetMemberState(ff.root, userID, event.MembershipJoin)
+	}
+	hs.SetMemberState(ff.root, ff.other, event.MembershipLeave)
+
+	setDisplayName(t, fx.Bot, ff.global, ff.alice, "Alice")
+	setDisplayName(t, fx.Bot, ff.global, ff.bob, "Bob")
+	setDisplayName(t, fx.Bot, ff.subReq, ff.alice, "Alice")
+	return ff
+}
+
+func setDisplayName(t *testing.T, bot *matrix.Bot, roomID id.RoomID, userID id.UserID, name string) {
+	t.Helper()
+	testsupport.StateFrom(t, bot, roomID, event.StateMember, string(userID), userID, map[string]any{
+		"membership": "join", "displayname": name,
+	})
+}
+
+func adminCtx(actor id.UserID, spaceID id.RoomID, args map[string]string) *framework.CommandContext {
+	return &framework.CommandContext{
+		Feature: Key, Actor: actor, Role: framework.Owner, SourceRoom: spaceID,
+		Target:    framework.Target{Kind: framework.KindSpace, ID: spaceID},
+		Arguments: framework.Arguments(args),
+	}
+}
+
+func userCtx(actor id.UserID, roomID id.RoomID, args map[string]string) *framework.CommandContext {
+	if args == nil {
+		args = map[string]string{}
+	}
+	return &framework.CommandContext{
+		Feature: Key, Actor: actor, Role: framework.Member, SourceRoom: roomID,
+		Target:    framework.Target{Kind: framework.KindRoom, ID: roomID},
+		Arguments: framework.Arguments(args),
+	}
+}
+
+func (fx *fixture) configure(t *testing.T, prefix string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := fx.f.cmdDestinationAdd(ctx, adminCtx(fx.owner, fx.root, map[string]string{"subspace": "Gaming"})); err != nil {
+		t.Fatalf("add Gaming: %v", err)
+	}
+	if _, err := fx.f.cmdDestinationAdd(ctx, adminCtx(fx.owner, fx.root, map[string]string{"subspace": "Music"})); err != nil {
+		t.Fatalf("add Music: %v", err)
+	}
+	if _, err := fx.f.cmdRequestChannelSet(ctx, adminCtx(fx.owner, fx.root, map[string]string{"room": "Request"})); err != nil {
+		t.Fatalf("set global request channel: %v", err)
+	}
+	if _, err := fx.f.cmdRequestChannelSet(ctx, adminCtx(fx.owner, fx.root, map[string]string{"room": "Gaming Requests", "subspace": "Gaming"})); err != nil {
+		t.Fatalf("set Gaming request channel: %v", err)
+	}
+	if prefix != "" {
+		if _, err := fx.f.cmdPrefixSet(ctx, adminCtx(fx.owner, fx.root, map[string]string{"prefix": prefix})); err != nil {
+			t.Fatalf("set prefix: %v", err)
+		}
+	}
+	if _, err := fx.f.cmdEnable(ctx, adminCtx(fx.owner, fx.root, nil)); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+}
+
+func (fx *fixture) create(t *testing.T, actor id.UserID, roomID id.RoomID, args map[string]string) (framework.Response, error) {
+	t.Helper()
+	return fx.f.cmdCreate(context.Background(), userCtx(actor, roomID, args))
+}
+
+func TestConfigureAndCreatePrivateRoom(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+
+	// A global channel with multiple destinations requires a sub-Space choice.
+	if _, err := fx.create(t, fx.alice, fx.global, map[string]string{"visibility": "private"}); err == nil {
+		t.Fatal("expected missing sub-Space selection to fail")
+	}
+	if len(fx.hs.CreatedRooms()) != 0 {
+		t.Fatal("room was created despite invalid request")
+	}
+
+	resp, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
+	}))
+	if err != nil {
+		t.Fatalf("create-in: %v", err)
+	}
+	created := fx.hs.CreatedRooms()
+	if len(created) != 1 {
+		t.Fatalf("created rooms = %d, want 1", len(created))
+	}
+	roomID := created[0]
+	if !strings.Contains(resp.Text, string(roomID)) || !strings.Contains(resp.Text, "voice-Alice") {
+		t.Fatalf("response = %q", resp.Text)
+	}
+	info, ok := fx.fx.Bot.RoomInfo(roomID)
+	if !ok {
+		t.Fatal("created room not in cache")
+	}
+	if info.Name != "voice-Alice" {
+		t.Fatalf("room name = %q, want voice-Alice", info.Name)
+	}
+	if info.Kind() != framework.RoomTypeCall {
+		t.Fatalf("room kind = %q, want call", info.Kind())
+	}
+	if info.JoinRules.Rule != event.JoinRuleInvite {
+		t.Fatalf("private join rule = %q, want invite", info.JoinRules.Rule)
+	}
+	if info.ActorPowerLevel(fx.alice) != 100 || info.ActorPowerLevel(fx.fx.Bot.UserID()) != 100 {
+		t.Fatalf("owner/bot power levels = %d/%d, want 100/100", info.ActorPowerLevel(fx.alice), info.ActorPowerLevel(fx.fx.Bot.UserID()))
+	}
+	subInfo, _ := fx.fx.Bot.RoomInfo(fx.sub1)
+	if _, ok := subInfo.SpaceChildren[roomID]; !ok {
+		t.Fatal("created room is not linked as child of Gaming")
+	}
+	if _, ok := info.SpaceParents[fx.sub1]; !ok {
+		t.Fatal("created room lacks reciprocal m.space.parent link")
+	}
+	rec, ok, err := fx.f.getRecord(context.Background(), fx.alice)
+	if err != nil || !ok {
+		t.Fatalf("record = %+v ok=%v err=%v", rec, ok, err)
+	}
+	if rec.RoomID != string(roomID) || rec.DestinationID != string(fx.sub1) || rec.Public {
+		t.Fatalf("record = %+v", rec)
+	}
+	if len(rec.ManagedInvites) != 2 || rec.EmptySince == nil {
+		t.Fatalf("record invites/timer = %+v", rec)
+	}
+
+	// Only one active room per user globally.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Music",
+	})); err == nil || !strings.Contains(err.Error(), "already own") {
+		t.Fatalf("duplicate create error = %v", err)
+	}
+
+	// Invitations are queued durably and processed by the watcher worker.
+	fx.f.processInvites(context.Background())
+	if got := fx.hs.Invites(roomID); got != 2 {
+		t.Fatalf("invitations sent = %d, want 2 (one local, one remote)", got)
+	}
+
+	// Public room: restricted join rule limited to the root Space.
+	resp, err = fx.f.cmdCreateIn(context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+		"visibility": "public", "subspace": "Music",
+	}))
+	if err != nil {
+		t.Fatalf("public create: %v", err)
+	}
+	publicID := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	publicInfo, _ := fx.fx.Bot.RoomInfo(publicID)
+	if publicInfo.JoinRules.Rule != event.JoinRuleRestricted || len(publicInfo.JoinRules.Allows) != 1 || publicInfo.JoinRules.Allows[0] != fx.root {
+		t.Fatalf("public join rules = %+v, want restricted to root Space", publicInfo.JoinRules)
+	}
+	if !strings.Contains(resp.Text, "public") {
+		t.Fatalf("public response = %q", resp.Text)
+	}
+}
+
+func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "voice-")
+
+	// The bound channel creates rooms in Gaming without naming a sub-Space.
+	if _, err := fx.create(t, fx.alice, fx.subReq, map[string]string{"visibility": "private"}); err != nil {
+		t.Fatalf("create in bound channel: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	if rec, _, _ := fx.f.getRecord(context.Background(), fx.alice); rec.DestinationID != string(fx.sub1) {
+		t.Fatalf("bound room destination = %q, want Gaming", rec.DestinationID)
+	}
+	// Requesting a different sub-Space from a bound channel is rejected.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.subReq, map[string]string{
+		"visibility": "public", "subspace": "Music",
+	})); err == nil || !strings.Contains(err.Error(), "bound to sub-Space") {
+		t.Fatalf("bound mismatch error = %v", err)
+	}
+
+	// Move the room from Gaming to Music.
+	resp, err := fx.f.cmdMove(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"subspace": "Music"}))
+	if err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	if !strings.Contains(resp.Text, "Music") {
+		t.Fatalf("move response = %q", resp.Text)
+	}
+	sub1Info, _ := fx.fx.Bot.RoomInfo(fx.sub1)
+	sub2Info, _ := fx.fx.Bot.RoomInfo(fx.sub2)
+	roomInfo, _ := fx.fx.Bot.RoomInfo(roomID)
+	if _, ok := sub1Info.SpaceChildren[roomID]; ok {
+		t.Fatal("old sub-Space link still present after move")
+	}
+	if _, ok := sub2Info.SpaceChildren[roomID]; !ok {
+		t.Fatal("new sub-Space child link missing after move")
+	}
+	if _, ok := roomInfo.SpaceParents[fx.sub1]; ok {
+		t.Fatal("old m.space.parent still present after move")
+	}
+	if _, ok := roomInfo.SpaceParents[fx.sub2]; !ok {
+		t.Fatal("new m.space.parent missing after move")
+	}
+	if rec, _, _ := fx.f.getRecord(context.Background(), fx.alice); rec.DestinationID != string(fx.sub2) {
+		t.Fatalf("record destination after move = %q", rec.DestinationID)
+	}
+
+	// A failed move leaves the existing placement intact.
+	fx.hs.SetStatePutResponseFor(roomID, 403, "M_FORBIDDEN", "denied")
+	if _, err := fx.f.cmdMove(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"subspace": "Gaming"})); err == nil {
+		t.Fatal("failed state write did not fail the move")
+	}
+	sub2Info, _ = fx.fx.Bot.RoomInfo(fx.sub2)
+	roomInfo, _ = fx.fx.Bot.RoomInfo(roomID)
+	if _, ok := sub2Info.SpaceChildren[roomID]; !ok {
+		t.Fatal("failed move removed old child link")
+	}
+	if _, ok := roomInfo.SpaceParents[fx.sub2]; !ok {
+		t.Fatal("failed move removed old m.space.parent link")
+	}
+	if rec, _, _ := fx.f.getRecord(context.Background(), fx.alice); rec.DestinationID != string(fx.sub2) {
+		t.Fatalf("record destination after failed move = %q", rec.DestinationID)
+	}
+}
+
+func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
+	fx := newFixture(t, 2, false)
+	fx.configure(t, "")
+
+	// A non-Space member is rejected before a room is created.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": "outsider",
+	})); err == nil || !strings.Contains(err.Error(), "not a member") {
+		t.Fatalf("outsider invitation error = %v", err)
+	}
+	if len(fx.hs.CreatedRooms()) != 0 {
+		t.Fatal("room was created for invalid invitee")
+	}
+	// More than the configured cap is rejected before room creation.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote) + "," + string(fx.carol),
+	})); err == nil || !strings.Contains(err.Error(), "at most 2") {
+		t.Fatalf("too many users error = %v", err)
+	}
+
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
+	})); err != nil {
+		t.Fatalf("create with two invitees: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	fx.f.processInvites(context.Background())
+	if got := fx.hs.Invites(roomID); got != 2 {
+		t.Fatalf("initial invites = %d, want 2", got)
+	}
+	// Cumulative cap cannot be bypassed by another invite command.
+	fx.hs.SetMemberState(fx.root, fx.carol, event.MembershipJoin)
+	if _, err := fx.f.cmdInvite(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"users": string(fx.carol)})); err == nil || !strings.Contains(err.Error(), "at most 2") {
+		t.Fatalf("invite cap error = %v", err)
+	}
+	// Repeating the same command is idempotent and sends no extra invites.
+	resp, err := fx.f.cmdInvite(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"users": string(fx.bob)}))
+	if err != nil {
+		t.Fatalf("repeat invite: %v", err)
+	}
+	if !strings.Contains(resp.Text, "No new invitations") {
+		t.Fatalf("repeat invite response = %q", resp.Text)
+	}
+	if got := fx.hs.Invites(roomID); got != 2 {
+		t.Fatalf("invites after duplicate command = %d, want 2", got)
+	}
+}
+
+func TestInviteLimitZeroDisablesBotInvitations(t *testing.T) {
+	fx := newFixture(t, 0, false)
+	fx.configure(t, "")
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
+	})); err == nil || !strings.Contains(err.Error(), "at most 0") {
+		t.Fatalf("zero invite cap error = %v", err)
+	}
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("create without invitees with cap 0: %v", err)
+	}
+}
+
+func TestForcedJoinLocalOnlyAndRemoteInvite(t *testing.T) {
+	fx := newFixture(t, 12, true)
+	fx.configure(t, "")
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	fx.f.processInvites(context.Background())
+	calls := fx.hs.AdminJoinCalls()
+	if len(calls) != 1 || calls[0].RoomID != roomID || calls[0].UserID != fx.bob {
+		t.Fatalf("admin join calls = %+v, want only local bob", calls)
+	}
+	if got := fx.hs.Invites(roomID); got != 1 {
+		t.Fatalf("invites = %d, want only remote user", got)
+	}
+	if state, known := fx.fx.Bot.Member(roomID, fx.remote); !known || state.Membership != event.MembershipInvite {
+		t.Fatalf("remote membership = %+v known=%v, want invite", state, known)
+	}
+}
+
+func TestEmptyCallExpiryAndActiveCallKeepAlive(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob),
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	fx.f.processInvites(context.Background())
+	testsupport.Member(t, fx.fx.Bot, roomID, fx.alice, "join")
+	now := fx.clock.Now()
+	fx.fx.Bot.UpdateRoomMeta(roomID, func(info *matrix.RoomInfo) {
+		info.CallSlots = map[string]matrix.CallSlot{"m.call#voice": {ApplicationType: "m.call"}}
+		info.CallMembers = map[string]matrix.CallMember{"alice": {
+			UserID: fx.alice, Active: true, ExpiresAt: now.Add(time.Hour),
+			SlotID: "m.call#voice", ApplicationType: "m.call",
+		}}
+	})
+	fx.clock.Advance(2 * time.Minute)
+	fx.f.reconcile(context.Background())
+	if rec, ok, _ := fx.f.getRecord(context.Background(), fx.alice); !ok || rec.EmptySince != nil {
+		t.Fatalf("active call should keep room alive and clear EmptySince: ok=%v rec=%+v", ok, rec)
+	}
+	// Call ends.
+	fx.fx.Bot.UpdateRoomMeta(roomID, func(info *matrix.RoomInfo) {
+		info.CallMembers = map[string]matrix.CallMember{}
+	})
+	fx.f.reconcile(context.Background())
+	rec, ok, _ := fx.f.getRecord(context.Background(), fx.alice)
+	if !ok || rec.EmptySince == nil {
+		t.Fatalf("empty call did not start grace timer: ok=%v rec=%+v", ok, rec)
+	}
+	fx.clock.Advance(30 * time.Second)
+	fx.f.reconcile(context.Background())
+	if _, ok, _ := fx.f.getRecord(context.Background(), fx.alice); !ok {
+		t.Fatal("room expired before the one minute grace period")
+	}
+	fx.clock.Advance(31 * time.Second)
+	fx.f.reconcile(context.Background())
+	if _, ok, _ := fx.f.getRecord(context.Background(), fx.alice); ok {
+		t.Fatal("expired room record still present")
+	}
+	if fx.hs.Leaves(roomID) != 1 {
+		t.Fatalf("room leaves = %d, want 1", fx.hs.Leaves(roomID))
+	}
+	kicks := fx.hs.Kicks(roomID)
+	if len(kicks) != 2 {
+		t.Fatalf("kicked users = %v, want bob and alice", kicks)
+	}
+	subInfo, _ := fx.fx.Bot.RoomInfo(fx.sub1)
+	if _, ok := subInfo.SpaceChildren[roomID]; ok {
+		t.Fatal("expired room link still present")
+	}
+	if state, known := fx.fx.Bot.RoomInfo(roomID); known && state.JoinRules.Rule != event.JoinRuleInvite {
+		t.Fatalf("expired room join rule = %q, want invite-only", state.JoinRules.Rule)
+	}
+}
+
+func TestManualClosePermissionsAndOwnerOverride(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.bob, fx.global, map[string]string{"room": string(roomID)})); err == nil {
+		t.Fatal("non-owner closed another user's room")
+	}
+	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.alice, fx.global, nil)); err != nil {
+		t.Fatalf("creator close: %v", err)
+	}
+	if _, ok, _ := fx.f.getRecord(context.Background(), fx.alice); ok {
+		t.Fatal("record still present after manual close")
+	}
+	if fx.hs.Leaves(roomID) != 1 {
+		t.Fatalf("leaves after manual close = %d, want 1", fx.hs.Leaves(roomID))
+	}
+
+	// A Space owner may close another user's managed room with an explicit ID.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.bob, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("bob create: %v", err)
+	}
+	bobRoom := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	if _, err := fx.f.cmdClose(context.Background(), userCtx(fx.owner, fx.global, map[string]string{"room": string(bobRoom)})); err != nil {
+		t.Fatalf("Space owner close: %v", err)
+	}
+	if _, ok, _ := fx.f.getRecord(context.Background(), fx.bob); ok {
+		t.Fatal("bob record still present after owner close")
+	}
+}
+
+func TestInvitationRateLimitDefersBurst(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	fx.f.inviteGlobalLimit = framework.NewRateLimiter(1, 0.0001, 1)
+	fx.f.inviteGlobalLimit.SetNow(fx.clock.Now)
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming", "users": string(fx.bob) + "," + string(fx.remote),
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := fx.hs.CreatedRooms()[0]
+	fx.f.processInvites(context.Background())
+	if got := fx.hs.Invites(roomID); got != 1 {
+		t.Fatalf("invites in one burst = %d, want 1", got)
+	}
+	jobs, err := fx.f.inviteJobs().List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferred := 0
+	for _, job := range jobs {
+		if job.Status == framework.JobPending && job.NextAttemptAt.After(fx.clock.Now()) {
+			deferred++
+		}
+	}
+	if deferred != 1 {
+		t.Fatalf("deferred invite jobs = %d, want 1 (jobs=%+v)", deferred, jobs)
+	}
+}
+
+func TestReplyRateLimitDropsMessages(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	fx.f.replyLimit = framework.NewRateLimiter(1, 0.0001, 10)
+	fx.f.replyLimit.SetNow(fx.clock.Now)
+	resp, err := fx.f.cmdMine(context.Background(), userCtx(fx.alice, fx.global, nil))
+	if err != nil || resp.Text == "" {
+		t.Fatalf("first reply = %q err=%v", resp.Text, err)
+	}
+	resp, err = fx.f.cmdMine(context.Background(), userCtx(fx.alice, fx.global, nil))
+	if err != nil || resp.Text != "" {
+		t.Fatalf("rate-limited reply = %q err=%v, want empty", resp.Text, err)
+	}
+}
+
+func TestOrphanMarkerRoomIsAdoptedAndExpired(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	roomID, err := fx.f.host.Actions().CreateRoom(context.Background(), framework.RoomCreateRequest{
+		Name: "voice-orphan", RoomType: framework.CallRoomType, JoinRule: framework.JoinRuleInvite,
+		Owner: fx.alice, InitialState: []framework.RoomStateEvent{{
+			Type: markerType, StateKey: "", Content: map[string]any{
+				"version": markerVersion, "owner": string(fx.alice), "space_id": string(fx.root),
+				"destination_id": string(fx.sub1), "visibility": "private",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.f.host.Actions().AddSpaceChild(context.Background(), fx.sub1, roomID); err != nil {
+		t.Fatal(err)
+	}
+	fx.f.reconcile(context.Background())
+	rec, ok, err := fx.f.getRecord(context.Background(), fx.alice)
+	if err != nil || !ok || rec.RoomID != string(roomID) {
+		t.Fatalf("orphan not adopted: rec=%+v ok=%v err=%v", rec, ok, err)
+	}
+	fx.clock.Advance(2 * time.Minute)
+	fx.f.reconcile(context.Background())
+	if _, ok, _ := fx.f.getRecord(context.Background(), fx.alice); ok {
+		t.Fatal("adopted orphan did not expire")
+	}
+	if fx.hs.Leaves(roomID) != 1 {
+		t.Fatalf("orphan leaves = %d, want 1", fx.hs.Leaves(roomID))
+	}
+}
+
+func TestConfigPermissionsAndChannelClaim(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.alice, fx.root, map[string]string{"subspace": "Gaming"})); err == nil {
+		t.Fatal("non-owner configured destination")
+	}
+	if _, err := fx.f.cmdEnable(context.Background(), adminCtx(fx.owner, fx.root, nil)); err == nil {
+		t.Fatal("enabled without destination")
+	}
+	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"subspace": "Gaming"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"subspace": "Music"})); err != nil {
+		t.Fatal(err)
+	}
+	// A second Space cannot claim the same request channel.
+	root2 := id.RoomID("!space2:test")
+	botID := fx.fx.Bot.UserID()
+	testsupport.Room(t, fx.fx.Bot, root2, "Other Space", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100, botID: 100})
+	testsupport.Child(t, fx.fx.Bot, root2, fx.global, false)
+	if _, err := fx.f.cmdRequestChannelSet(context.Background(), adminCtx(fx.owner, root2, map[string]string{"room": string(fx.global)})); err == nil {
+		t.Fatal("cross-Space channel claim with unverified private link was accepted")
+	}
+	if _, err := fx.f.cmdRequestChannelSet(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"room": "Request"})); err != nil {
+		t.Fatal(err)
+	}
+	// Same channel in another Space with a shared room link is rejected by the claim check.
+	testsupport.Child(t, fx.fx.Bot, root2, fx.global, true)
+	if _, err := fx.f.cmdRequestChannelSet(context.Background(), adminCtx(fx.owner, root2, map[string]string{"room": string(fx.global)})); err == nil || !strings.Contains(err.Error(), "already configured") {
+		t.Fatalf("duplicate channel claim error = %v", err)
+	}
+}
+
+func TestChooseSubspaceByNameAmbiguousFailsClosed(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	// Add another Space with the same display name inside the root to create ambiguity.
+	dup := id.RoomID("!gaming2:test")
+	botID := fx.fx.Bot.UserID()
+	testsupport.Room(t, fx.fx.Bot, dup, "Gaming", "space", event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100, botID: 100})
+	testsupport.Child(t, fx.fx.Bot, fx.root, dup, true)
+	if _, err := fx.f.cmdDestinationAdd(context.Background(), adminCtx(fx.owner, fx.root, map[string]string{"subspace": string(dup)})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{"visibility": "private", "subspace": "Gaming"})); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous sub-Space error = %v", err)
+	}
+	// Selecting by room ID remains unambiguous.
+	if _, err := fx.f.cmdCreateIn(context.Background(), userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": string(fx.sub1),
+	})); err != nil {
+		t.Fatalf("create by sub-Space ID: %v", err)
+	}
+}
+
+func TestMarkerRoundTrip(t *testing.T) {
+	rec, ok := parseMarker("!room:test", map[string]any{
+		"version": float64(1), "owner": "@a:test", "space_id": "!s:test",
+		"destination_id": "!d:test", "visibility": "public",
+	})
+	if !ok || rec.Owner != "@a:test" || !rec.Public || rec.SpaceID != "!s:test" {
+		t.Fatalf("marker parse = %+v ok=%v", rec, ok)
+	}
+	if _, ok := parseMarker("!room:test", map[string]any{"version": 2}); ok {
+		t.Fatal("unsupported marker version accepted")
+	}
+}

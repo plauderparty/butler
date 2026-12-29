@@ -12,7 +12,7 @@ implementation and the deliberately supported subset.
 | Appservice device masquerading | MSC4326 | `device_id` assertion on appservice client requests | `internal/matrix/crypto_store.go` |
 | MatrixRTC membership and slots | MSC4143 (Matrix v1.19) | `m.rtc.slot`, `m.rtc.member` | `internal/matrix/callpresence.go` |
 | Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events` | `internal/mautrixcompat/`, `internal/matrix/callpresence.go` |
-| Call room type | MSC3417 (unstable) | `org.matrix.msc3417.call` | `internal/matrix/state.go` |
+| Call room type | MSC3417 (unstable) | `org.matrix.msc3417.call` | `internal/matrix/state.go`, temporary voice-room creation in `internal/matrix/roommanage.go` |
 
 ## Appservice boundaries
 
