@@ -1111,14 +1111,18 @@ func TestChatTurnReplacesOnlyTheFirstResponseAndRemovesUnansweredTurn(t *testing
 	evt := &event.Event{ID: "$question:example.org", RoomID: roomID, Sender: id.UserID("@alice:example.org")}
 	evt.Type.Class = event.MessageEventType
 
-	ctx, finish := h.cmd.BeginChatTurn(context.Background(), roomID, evt.ID, "waiting")
+	turn, err := h.cmd.NewChatTurn(context.Background(), roomID, evt.ID, "waiting")
+	if err != nil {
+		t.Fatalf("begin turn: %v", err)
+	}
+	ctx := turn.Bind(context.Background())
 	if _, ok := h.cmd.SendChatText(ctx, evt, "first"); !ok {
 		t.Fatal("first response was not accepted")
 	}
 	if _, ok := h.cmd.SendChatText(ctx, evt, "second"); !ok {
 		t.Fatal("second response was not accepted")
 	}
-	finish()
+	turn.Close()
 
 	records, err := h.fx.App.FindAllRecords(pb.CollectionOutbox)
 	if err != nil {
@@ -1141,11 +1145,15 @@ func TestChatTurnReplacesOnlyTheFirstResponseAndRemovesUnansweredTurn(t *testing
 		t.Fatal("waiting placeholder survived the first response")
 	}
 
-	ctx, finish = h.cmd.BeginChatTurn(context.Background(), roomID, "$another:example.org", "waiting again")
+	turn, err = h.cmd.NewChatTurn(context.Background(), roomID, "$another:example.org", "waiting again")
+	if err != nil {
+		t.Fatalf("begin second turn: %v", err)
+	}
+	ctx = turn.Bind(context.Background())
 	if _, ok := h.cmd.SendChatText(ctx, evt, ""); ok {
 		t.Fatal("empty response must not count")
 	}
-	finish()
+	turn.Close()
 	records, err = h.fx.App.FindAllRecords(pb.CollectionOutbox)
 	if err != nil {
 		t.Fatal(err)

@@ -258,6 +258,7 @@ func (r *Router) followUpMessage(evt *event.Event, expandedBody string, isDM boo
 	if flow.kind == pendingClarify {
 		clarification := flow.clarification
 		msg.Clarification = &clarification
+		msg.ClarificationExpires = flow.expires
 		return msg, true
 	}
 	msg.FollowUp = true
@@ -557,6 +558,37 @@ func normalizeClarificationUsers(raw string) string {
 		}
 	}
 	return strings.Join(out, ",")
+}
+
+// RestoreChatClarification puts an unconsumed assistant question back after its
+// queued reply expired before inference. It never replaces a newer prompt.
+func (r *Router) RestoreChatClarification(msg ChatMessage) bool {
+	if msg.Clarification == nil {
+		return false
+	}
+	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
+	expires := msg.ClarificationExpires
+	if expires.IsZero() {
+		expires = r.now().Add(pendingTTL)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prunePendingLocked(r.now())
+	if r.now().After(expires) {
+		return false
+	}
+	if _, exists := r.pending[key]; exists {
+		return false
+	}
+	if len(r.pending) >= maxPendingItems {
+		return false
+	}
+	r.pending[key] = pendingFlow{
+		kind: pendingClarify, surface: surfaceAssistant,
+		feature: msg.Feature, clarification: *msg.Clarification,
+		expires: expires,
+	}
+	return true
 }
 
 // HandleChatFollowUp consumes a pending target selection or confirmation.

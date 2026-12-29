@@ -31,7 +31,20 @@ import (
 )
 
 type testProbe struct {
+	mu    sync.Mutex
 	calls []*feature.CommandContext
+}
+
+func (p *testProbe) record(c *feature.CommandContext) {
+	p.mu.Lock()
+	p.calls = append(p.calls, c)
+	p.mu.Unlock()
+}
+
+func (p *testProbe) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
 }
 
 func (p *testProbe) Manifest() feature.Manifest {
@@ -43,7 +56,7 @@ func (p *testProbe) Register(h *feature.Host) error {
 		Name: "show", Summary: "Show current state", Effect: feature.EffectReadOnly,
 		Model: &feature.ModelHint{Name: "probe_show", Description: "Show probe state"},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-			p.calls = append(p.calls, c)
+			p.record(c)
 			return feature.Response{Text: "shown"}, nil
 		},
 	}); err != nil {
@@ -61,7 +74,7 @@ func (p *testProbe) Register(h *feature.Host) error {
 		Name: "change", Summary: "Change state", Effect: feature.EffectChange,
 		Model: &feature.ModelHint{Name: "probe_change", Description: "Change probe state"},
 		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
-			p.calls = append(p.calls, c)
+			p.record(c)
 			return feature.Response{Text: "changed"}, nil
 		},
 	})
@@ -71,6 +84,8 @@ type fakeResponse struct {
 	Content string
 	Status  int
 	Body    string
+	Started chan struct{}
+	Release <-chan struct{}
 }
 
 func reply(text string) fakeResponse {
@@ -147,6 +162,16 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.responses = f.responses[1:]
 		f.inference++
 		f.mu.Unlock()
+		if response.Started != nil {
+			close(response.Started)
+		}
+		if response.Release != nil {
+			select {
+			case <-response.Release:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if response.Status != 0 {
 			http.Error(w, response.Body, response.Status)
 			return
@@ -374,28 +399,6 @@ func TestInferenceFailureRepliesWithShortGenericMessage(t *testing.T) {
 	}
 }
 
-func TestSuppressedRequestProducesNoFailureReply(t *testing.T) {
-	f := newAssistantFixture(t) // no response -> would fail if processed
-	now := time.Unix(5000, 0)
-	f.svc.SetNow(func() time.Time { return now })
-	msg := f.message(t, f.room, f.owner, "hello")
-	f.svc.Offer(msg)
-	if f.svc.queue.Len() != 1 {
-		t.Fatalf("first offer not queued: %d", f.svc.queue.Len())
-	}
-	f.svc.Offer(f.message(t, f.room, f.owner, "impatient"))
-	if f.svc.queue.Len() != 1 {
-		t.Fatalf("cooldown accepted second request: %d", f.svc.queue.Len())
-	}
-	f.svc.process(context.Background(), msg)
-	if got := f.lastReply(t, f.room); got != FailureReply {
-		t.Fatalf("processed failure reply = %q", got)
-	}
-	if f.outboxCount() != 1 {
-		t.Fatalf("suppressed request produced extra replies: %d", f.outboxCount())
-	}
-}
-
 func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	f := newAssistantFixture(t,
 		ask("Which guests should I invite?", "private room for the evening", "@Alice:test, bob, alice, @carol:test, bob"),
@@ -475,8 +478,8 @@ func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T)
 	f := newAssistantFixture(t, tool("probe_change", map[string]string{}))
 	f.process(t, f.room, f.owner, "change it")
 	preview := f.lastReply(t, f.room)
-	if !strings.Contains(preview, "Reply yes to confirm") || len(f.probe.calls) != 0 {
-		t.Fatalf("preview=%q calls=%d", preview, len(f.probe.calls))
+	if !strings.Contains(preview, "Reply yes to confirm") || f.probe.count() != 0 {
+		t.Fatalf("preview=%q calls=%d", preview, f.probe.count())
 	}
 	// Confirmation does not require the model or its health endpoint.
 	f.model.mu.Lock()
@@ -486,8 +489,8 @@ func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T)
 	if got := f.lastReply(t, f.room); got != "changed" {
 		t.Fatalf("confirmed reply = %q", got)
 	}
-	if len(f.probe.calls) != 1 {
-		t.Fatalf("calls = %d", len(f.probe.calls))
+	if f.probe.count() != 1 {
+		t.Fatalf("calls = %d", f.probe.count())
 	}
 	if f.model.calls() != 1 {
 		t.Fatalf("confirmation invoked the model: calls=%d", f.model.calls())
@@ -500,7 +503,7 @@ func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 	if got := f.lastReply(t, f.room); got != FailureReply {
 		t.Fatalf("fallback = %q, want %q", got, FailureReply)
 	}
-	if len(f.probe.calls) != 0 {
+	if f.probe.count() != 0 {
 		t.Fatal("invalid command executed")
 	}
 }
@@ -508,7 +511,7 @@ func TestInvalidModelActionGetsDeterministicFallback(t *testing.T) {
 func TestModelCannotSelectATarget(t *testing.T) {
 	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_show","target":"missing"}`})
 	f.process(t, f.room, f.owner, "show the missing one")
-	if len(f.probe.calls) != 0 {
+	if f.probe.count() != 0 {
 		t.Fatal("model-selected target executed a command")
 	}
 	if got := f.lastReply(t, f.room); got != FailureReply {
@@ -584,7 +587,7 @@ func TestMultipleModesAreRejectedWithFailureReply(t *testing.T) {
 	if got := f.lastReply(t, f.room); got != FailureReply {
 		t.Fatalf("multiple modes reply = %q, want %q", got, FailureReply)
 	}
-	if len(f.probe.calls) != 0 {
+	if f.probe.count() != 0 {
 		t.Fatal("multiple modes executed commands")
 	}
 }
@@ -595,45 +598,16 @@ func TestBareActionTextIsNeverPostedOrExecuted(t *testing.T) {
 	if got := f.lastReply(t, f.room); got != FailureReply {
 		t.Fatalf("bare action reply = %q, want %q", got, FailureReply)
 	}
-	if len(f.probe.calls) != 0 {
+	if f.probe.count() != 0 {
 		t.Fatal("bare action text executed a command")
-	}
-}
-
-func TestAssistantRequestCooldownAndSingleFlight(t *testing.T) {
-	f := newAssistantFixture(t, reply("ok"), reply("second"))
-	now := time.Unix(5000, 0)
-	f.svc.SetNow(func() time.Time { return now })
-	first := f.message(t, f.room, f.owner, "one")
-	second := f.message(t, f.roomB, f.owner, "two")
-	f.svc.Offer(first)
-	if f.svc.queue.Len() != 1 {
-		t.Fatalf("first offer not queued: %d", f.svc.queue.Len())
-	}
-	f.svc.Offer(second)
-	if f.svc.queue.Len() != 1 {
-		t.Fatalf("in-flight request was queued: %d", f.svc.queue.Len())
-	}
-	// Even after the interval, the same actor cannot queue a concurrent job.
-	now = now.Add(10 * time.Second)
-	f.svc.Offer(second)
-	if f.svc.queue.Len() != 1 {
-		t.Fatalf("concurrent request passed the single-flight gate: %d", f.svc.queue.Len())
-	}
-	// Completion releases single-flight, and the cooldown is measured from
-	// the accepted request's start, which has now elapsed.
-	f.svc.requests.Finish(string(f.owner))
-	f.svc.Offer(second)
-	if f.svc.queue.Len() != 2 {
-		t.Fatalf("request not admitted after completion: %d", f.svc.queue.Len())
 	}
 }
 
 func TestFrameworkFollowUpNeverFallsThroughToModel(t *testing.T) {
 	f := newAssistantFixture(t, tool("probe_change", map[string]string{}))
 	f.process(t, f.room, f.owner, "change it")
-	if f.model.calls() != 1 || len(f.probe.calls) != 0 {
-		t.Fatalf("preview calls=%d commands=%d", f.model.calls(), len(f.probe.calls))
+	if f.model.calls() != 1 || f.probe.count() != 0 {
+		t.Fatalf("preview calls=%d commands=%d", f.model.calls(), f.probe.count())
 	}
 	// An unrelated answer to a pending confirmation is consumed by the
 	// framework. It must not reach the model or execute the command.
@@ -644,11 +618,47 @@ func TestFrameworkFollowUpNeverFallsThroughToModel(t *testing.T) {
 	if got := f.lastReply(t, f.room); !strings.Contains(got, "reply yes") {
 		t.Fatalf("unexpected-answer reply = %q", got)
 	}
-	if len(f.probe.calls) != 0 {
+	if f.probe.count() != 0 {
 		t.Fatal("unexpected answer executed the command")
 	}
 	f.process(t, f.room, f.owner, "yes")
-	if f.model.calls() != 1 || len(f.probe.calls) != 1 {
-		t.Fatalf("confirmation calls=%d commands=%d", f.model.calls(), len(f.probe.calls))
+	if f.model.calls() != 1 || f.probe.count() != 1 {
+		t.Fatalf("confirmation calls=%d commands=%d", f.model.calls(), f.probe.count())
 	}
+}
+
+func TestConfirmationBypassesBusyModelQueue(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	f := newAssistantFixture(t, tool("probe_change", map[string]string{}))
+	f.process(t, f.room, f.owner, "change it")
+	if f.probe.count() != 0 {
+		t.Fatal("preview executed command")
+	}
+	blocked := reply("later")
+	blocked.Started, blocked.Release = started, release
+	f.model.mu.Lock()
+	f.model.responses = []fakeResponse{blocked}
+	f.model.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	f.svc.Start(ctx)
+	defer func() { cancel(); f.svc.Wait() }()
+	if !f.svc.Offer(f.message(t, f.room, f.admin, "keep the model busy")) {
+		t.Fatal("blocking request rejected")
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocking inference did not start")
+	}
+	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "yes", false))
+	deadline := time.Now().Add(3 * time.Second)
+	for f.probe.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if f.probe.count() != 1 {
+		t.Fatal("confirmation waited behind inference")
+	}
+	close(release)
 }

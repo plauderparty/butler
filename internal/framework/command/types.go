@@ -48,20 +48,21 @@ type Clarification struct {
 // Body has mentions removed and whitespace normalised. Feature is non-empty
 // when a feature-owned chat trigger addressed that feature specifically.
 // FollowUp marks a reply to a framework-owned target or confirmation prompt;
-// follow-ups never invoke the model or consume an AI request cooldown.
-// Clarification is set when this message answers a pending assistant question;
-// such a turn does invoke the model and remains subject to normal cooldowns.
+// follow-ups never enter the model queue. Clarification is set when this
+// message answers a pending assistant question; such a turn invokes the model
+// and keeps its note across time spent waiting in the queue.
 type ChatMessage struct {
-	Event         *event.Event
-	RoomID        id.RoomID
-	Actor         id.UserID
-	Body          string
-	Length        int // visible runes before whitespace normalisation
-	IsDM          bool
-	Received      time.Time
-	Feature       string
-	FollowUp      bool
-	Clarification *Clarification
+	Event                *event.Event
+	RoomID               id.RoomID
+	Actor                id.UserID
+	Body                 string
+	Length               int // visible runes before whitespace normalisation
+	IsDM                 bool
+	Received             time.Time
+	Feature              string
+	FollowUp             bool
+	Clarification        *Clarification
+	ClarificationExpires time.Time
 }
 
 // ToolCall is an untrusted command proposal emitted by the assistant. It

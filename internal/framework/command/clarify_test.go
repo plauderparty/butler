@@ -151,3 +151,42 @@ func TestClarificationRememberCompactsUserIDsBeforeBounding(t *testing.T) {
 		t.Fatalf("username list was truncated before compaction: %q", got)
 	}
 }
+
+func TestExpiredQueuedClarificationCanRestoreWithoutOverwritingNewerPrompt(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	room := id.RoomID("!clarify-restore:test")
+	owner := id.UserID("@owner:test")
+	testsupport.Room(t, h.fx.Bot, room, "Clarify", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
+	msg := chatMsg(t, h, room, owner, "plan a room")
+	if !h.cmd.AskChatQuestion(context.Background(), msg, "Which room?", "keep me", "alice") {
+		t.Fatal("question not sent")
+	}
+	h.message(t, room, owner, "the family room")
+	if len(h.chat.offers) != 1 || h.chat.offers[0].Clarification == nil {
+		t.Fatalf("accepted clarification = %+v", h.chat.offers)
+	}
+	queued := h.chat.offers[0]
+	if !h.cmd.RestoreChatClarification(queued) {
+		t.Fatal("unconsumed clarification was not restored")
+	}
+	h.message(t, room, owner, "the family room again")
+	if len(h.chat.offers) != 2 || h.chat.offers[1].Clarification == nil ||
+		h.chat.offers[1].Clarification.Remember != "keep me" {
+		t.Fatalf("restored note missing: %+v", h.chat.offers)
+	}
+
+	// Restoring an old note must never replace a newer pending question.
+	latest := h.chat.offers[1]
+	if !h.cmd.AskChatQuestion(context.Background(), msg, "Which Space?", "newer", "") {
+		t.Fatal("newer question not sent")
+	}
+	if h.cmd.RestoreChatClarification(latest) {
+		t.Fatal("old clarification overwrote a newer pending prompt")
+	}
+	h.message(t, room, owner, "the new one")
+	if len(h.chat.offers) != 3 || h.chat.offers[2].Clarification == nil ||
+		h.chat.offers[2].Clarification.Question != "Which Space?" {
+		t.Fatalf("newer prompt was not preserved: %+v", h.chat.offers)
+	}
+}

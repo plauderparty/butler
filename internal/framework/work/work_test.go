@@ -119,3 +119,55 @@ func TestCooldownGateFailsClosedWhenFull(t *testing.T) {
 		t.Fatal("expired key did not free capacity")
 	}
 }
+
+func TestFairQueueTicketsExposeExactServiceOrder(t *testing.T) {
+	q := NewFairQueue[int](5, 2)
+	a1, ok := q.OfferTicket("a", 1)
+	if !ok {
+		t.Fatal("a1 rejected")
+	}
+	a2, _ := q.OfferTicket("a", 2)
+	b1, _ := q.OfferTicket("b", 4)
+	c1, _ := q.OfferTicket("c", 6)
+	want := []int{1, 4, 6, 2}
+	for i, ticket := range []*Ticket[int]{a1, b1, c1, a2} {
+		if got := q.Ahead(ticket); got != i {
+			t.Fatalf("ticket %d ahead = %d, want %d", ticket.Item(), got, i)
+		}
+	}
+	snapshot := q.Snapshot()
+	for i, ticket := range snapshot {
+		if ticket.Item() != want[i] {
+			t.Fatalf("snapshot[%d] = %d, want %d", i, ticket.Item(), want[i])
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	taken, ok := q.TakeTicket(ctx)
+	if !ok || taken != a1 {
+		t.Fatal("first ticket was not the first scheduled item")
+	}
+	if got := q.Ahead(b1); got != 0 {
+		t.Fatalf("b1 after take = %d, want next", got)
+	}
+	if got := q.Ahead(a1); got != -1 {
+		t.Fatalf("taken ticket ahead = %d, want -1", got)
+	}
+}
+
+func TestFairQueuePerKeyTicketsStayFIFO(t *testing.T) {
+	q := NewFairQueue[string](4, 2)
+	a1, _ := q.OfferTicket("a", "a1")
+	a2, _ := q.OfferTicket("a", "a2")
+	b1, _ := q.OfferTicket("b", "b1")
+	if got := q.Ahead(a2); got != 2 {
+		t.Fatalf("a2 ahead = %d, want 2", got)
+	}
+	if got := q.Ahead(b1); got != 1 {
+		t.Fatalf("b1 ahead = %d, want 1", got)
+	}
+	snapshot := q.Snapshot()
+	if snapshot[0] != a1 || snapshot[2] != a2 || snapshot[1] != b1 {
+		t.Fatalf("service order changed: %q, %q, %q", snapshot[0].Item(), snapshot[1].Item(), snapshot[2].Item())
+	}
+}
