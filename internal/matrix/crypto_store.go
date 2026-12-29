@@ -84,7 +84,17 @@ func (b *Bot) prepareCryptoDevice(
 // authentication for device deletion, so the appservice token can remove and
 // recreate its own device identity.
 func (b *Bot) resetHomeserverDevice(ctx context.Context, cli *mautrix.Client, deviceID id.DeviceID) error {
-	if err := cli.DeleteDevice(ctx, deviceID, &mautrix.ReqDeleteDevice[any]{}); err != nil && !errors.Is(err, mautrix.MNotFound) {
+	// Identify the masqueraded appservice device for this request. Homeservers
+	// such as Tuwunel require the MSC3202 device_id query parameter before they
+	// allow an appservice token to delete a device.
+	previousDeviceID := cli.DeviceID
+	previousAppserviceDeviceID := cli.SetAppServiceDeviceID
+	cli.DeviceID = deviceID
+	cli.SetAppServiceDeviceID = true
+	err := cli.DeleteDevice(ctx, deviceID, &mautrix.ReqDeleteDevice[any]{})
+	cli.DeviceID = previousDeviceID
+	cli.SetAppServiceDeviceID = previousAppserviceDeviceID
+	if err != nil && !errors.Is(err, mautrix.MNotFound) {
 		return fmt.Errorf("delete stale E2EE device %q: %w", deviceID, err)
 	}
 	return nil

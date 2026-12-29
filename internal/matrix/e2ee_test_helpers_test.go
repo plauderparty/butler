@@ -178,6 +178,14 @@ func (hs *fakeCryptoHomeserver) handleDeleteDevice(w http.ResponseWriter, r *htt
 	}
 	devID := id.DeviceID(deviceID)
 	hs.mu.Lock()
+	asToken := hs.asToken
+	hs.mu.Unlock()
+	if asToken != "" && r.Header.Get("Authorization") == "Bearer "+asToken &&
+		r.URL.Query().Get("device_id") != string(devID) {
+		http.Error(w, `{"errcode":"M_FORBIDDEN","error":"user must be authenticated and device identified"}`, http.StatusForbidden)
+		return
+	}
+	hs.mu.Lock()
 	existingToken := false
 	for _, tokenIdentity := range hs.tokens {
 		if tokenIdentity.userID == identity.userID && tokenIdentity.deviceID == devID {
