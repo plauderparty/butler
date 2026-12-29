@@ -188,18 +188,23 @@ func (f *Feature) joinEnabledParents(ctx context.Context, enabled map[id.RoomID]
 			if !enabled[parent.RoomID] {
 				continue
 			}
-			if info, ok := f.host.Bot().RoomInfo(parent.RoomID); ok && info.Membership == event.MembershipJoin {
-				if !queued[parent.RoomID] {
-					queued[parent.RoomID] = true
-					queue = append(queue, parent.RoomID)
+			if info, ok := f.host.Bot().RoomInfo(parent.RoomID); ok {
+				if info.Membership == event.MembershipJoin {
+					if !queued[parent.RoomID] {
+						queued[parent.RoomID] = true
+						queue = append(queue, parent.RoomID)
+					}
+					continue
 				}
-				continue
+				if info.OwnerKicked || info.UpgradedTo != "" {
+					continue
+				}
 			}
 			if attempted[parent.RoomID] {
 				continue
 			}
 			attempted[parent.RoomID] = true
-			key := retryKey{spaceID: parent.RoomID, roomID: roomID}
+			key := retryKey{spaceID: parent.RoomID, roomID: parent.RoomID}
 			if !f.retries.Ready(key) {
 				continue
 			}
