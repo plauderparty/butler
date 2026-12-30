@@ -93,7 +93,7 @@ func (s *Store) PutScheduled(ctx context.Context, m ScheduledMessage) error {
 // order.
 func (s *Store) ListScheduled(ctx context.Context, feature string) ([]ScheduledMessage, error) {
 	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionScheduled,
-		pb.Eq(pb.FieldFeature, "f"), pb.FieldDueAt, 10000, 0, dbx.Params{"f": feature})
+		pb.Eq(pb.FieldFeature, "f"), pb.FieldDueAt+","+pb.FieldScheduledKey, 10000, 0, dbx.Params{"f": feature})
 	if err := emptyWhenNoRows(err); err != nil {
 		return nil, err
 	}
@@ -102,6 +102,19 @@ func (s *Store) ListScheduled(ctx context.Context, feature string) ([]ScheduledM
 		out = append(out, scheduledFromRecord(rec))
 	}
 	return out, nil
+}
+
+// GetScheduled returns one feature obligation by key.
+func (s *Store) GetScheduled(ctx context.Context, feature, key string) (ScheduledMessage, bool, error) {
+	rec, err := s.app.WithContext(ctx).FindFirstRecordByFilter(pb.CollectionScheduled, scheduledFilter,
+		dbx.Params{"f": feature, "k": key})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ScheduledMessage{}, false, nil
+		}
+		return ScheduledMessage{}, false, err
+	}
+	return scheduledFromRecord(rec), true, nil
 }
 
 // DeleteScheduled removes one feature obligation by key.

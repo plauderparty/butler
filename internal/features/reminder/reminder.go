@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -82,26 +81,15 @@ func (f *Feature) reminders(ctx context.Context) ([]framework.ScheduledMessage, 
 	if err != nil {
 		return nil, fmt.Errorf("load reminders: %w", err)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].DueAt.Equal(items[j].DueAt) {
-			return items[i].Key < items[j].Key
-		}
-		return items[i].DueAt.Before(items[j].DueAt)
-	})
 	return items, nil
 }
 
 func (f *Feature) ownReminder(ctx context.Context, actor id.UserID) (framework.ScheduledMessage, bool, error) {
-	items, err := f.reminders(ctx)
+	item, exists, err := f.scheduled().Get(ctx, string(actor))
 	if err != nil {
-		return framework.ScheduledMessage{}, false, err
+		return framework.ScheduledMessage{}, false, fmt.Errorf("load reminder: %w", err)
 	}
-	for _, item := range items {
-		if item.Key == string(actor) {
-			return item, true, nil
-		}
-	}
-	return framework.ScheduledMessage{}, false, nil
+	return item, exists, nil
 }
 
 func (f *Feature) cooldownRemaining(actor id.UserID, now time.Time) time.Duration {
