@@ -153,7 +153,7 @@ go test -race -tags goolm ./...
 |---|---|
 | `internal/matrix` | Matrix transport, E2EE state, sync and outbox |
 | `internal/framework` | Feature contracts, permissions, commands, chat boundary, storage and jobs |
-| `internal/features` | Bot follow, member follow, voice rooms, cleanup, channel policies, directory |
+| `internal/features` | Bot follow, member follow, voice rooms, timers, cleanup, channel policies, directory |
 | `internal/assistant` | Local model client and untrusted proposal handling |
 | `internal/publicsite`, `internal/ui` | Public snapshot, templates and website |
 | `internal/app` | Composition root and wiring |

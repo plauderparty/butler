@@ -41,6 +41,9 @@ Direct chats are limited to configured operators and verified target owners and 
 !butler voice-rooms move <space>
 !butler voice-rooms close [room]
 !butler voice-rooms mine
+!butler timers set <duration> [content...]
+!butler timers status|cancel
+!butler timers list|remove <users...>|clear [--space <id|alias> | --room <id|alias>]
 ```
 
 Management commands are available only in a direct chat with Butler. Butler uses the sole eligible target automatically and otherwise lists eligible Spaces or rooms; subspaces already managed by their parent are not offered as separate targets. Member commands use the current channel, so no target is needed. `--space`/`--room` remain available as an explicit override in direct chats. Rich-text room/user mentions resolve via their Matrix links. User-list arguments accept space-separated mentions or comma-separated user IDs/localparts.
@@ -57,6 +60,7 @@ Management commands are available only in a direct chat with Butler. Butler uses
   - Chat destinations are resolved by the framework from configuration: a bound or single destination is used automatically, multiple destinations are exposed only as real configured choices (the assistant asks which one when needed), and temporary room creation executes without a separate chat confirmation after preflight.
   - Rooms expire one minute after their last call participant leaves, or immediately through `close`. Bot-managed invitations/forced joins are limited to live Space members: local users may be force-joined on Tuwunel, remote users receive normal invitations. `VOICE_ROOMS_MAX_INVITES` (default 12) caps cumulative bot-managed invitations per room; other Matrix-client invitations are unaffected.
   - Creation, moves, cleanup kicks, invitations and command replies use bounded framework rate limits.
+- `timers` sets one active personal timer across all conversations, lasting between one minute and 24 hours. Durations are rounded up to the next whole UTC minute, and the 24-hour limit applies to the actual rounded deadline. Notification text is fixed copy plus optional plain text; no model is called at delivery. A successful set starts a five-minute in-memory creation cooldown that survives cancellation and administrative removal but resets when Butler restarts. The notification goes only to the source conversation and is skipped when Butler or the user is no longer joined, the room is protected, or the feature is disabled there. Room and Space administrators list and remove timers only from Butler's direct chat; Space scope follows verified current links, and direct-message timers remain private to their owner. Pending timers are durable obligations deleted on dispatch, cancellation or removal.
 - `directory` publishes top-level Spaces and their public/listed subtrees plus standalone top-level rooms. Explicit `unlist` overrides automatic public listing. Hierarchy-only child rooms are published only after protected-account membership is verified (or fails closed), and tombstoned Spaces are omitted. Public pages render only one shared in-memory snapshot cached for at most 60 seconds; failed or expired data hides content. No room data is stored in PocketBase.
 
 ## Public website

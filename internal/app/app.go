@@ -27,6 +27,7 @@ import (
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
+	"github.com/plauderparty/butler/internal/features/timers"
 	"github.com/plauderparty/butler/internal/features/voicerooms"
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
@@ -168,7 +169,7 @@ func (a *App) start(pbApp core.App) error {
 	a.site = publicsite.New(bot, a.cfg.Runtime.DataDir, a.log)
 	a.registry = framework.NewRegistry()
 	pd := publicdirectory.New(a.site)
-	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), pd} {
+	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), timers.New(), pd} {
 		if err := a.registry.Add(f); err != nil {
 			a.shutdown()
 			return err
@@ -209,6 +210,16 @@ func (a *App) start(pbApp core.App) error {
 	a.site.Start(a.ctx)
 
 	if err := pbApp.Cron().Add("butler_cleanup", "17 3 * * *", func() { a.cleanup(pbApp) }); err != nil {
+		a.shutdown()
+		return err
+	}
+	if err := pbApp.Cron().Add("butler_scheduled", "* * * * *", func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 55*time.Second)
+		defer cancel()
+		if err := a.registry.RunScheduled(ctx, time.Now().UTC()); err != nil {
+			a.log.Warn().Err(err).Msg("scheduled notification dispatch failed")
+		}
+	}); err != nil {
 		a.shutdown()
 		return err
 	}
