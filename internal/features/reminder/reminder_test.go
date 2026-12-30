@@ -130,6 +130,10 @@ func TestSetOneAtATimeCooldownAndCancel(t *testing.T) {
 	if _, err := ff.f.cmdCancel(ctx, command(ff.alice, ff.room1, target, nil)); err != nil {
 		t.Fatal(err)
 	}
+	status, err = ff.f.cmdStatus(ctx, command(ff.alice, ff.room1, target, nil))
+	if err != nil || !strings.Contains(status.Text, "no active reminder") || !strings.Contains(status.Text, "5m") {
+		t.Fatalf("status during cooldown = %q, %v", status.Text, err)
+	}
 	ff.now = ff.now.Add(4*time.Minute + 59*time.Second)
 	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target, map[string]string{"duration": "5m"})); err == nil ||
 		!strings.Contains(err.Error(), "cooldown") {
@@ -224,6 +228,16 @@ func TestCommandSurfaces(t *testing.T) {
 		spec, _, ok := ff.reg.Command("reminder/" + name)
 		if !ok || spec.DirectOnly || !spec.ContextOnly {
 			t.Fatalf("member command %s = %+v, ok=%v", name, spec, ok)
+		}
+	}
+	status, _, _ := ff.reg.Command("reminder/status")
+	if !status.HiddenFromChat || status.Model != nil {
+		t.Fatalf("status must be typed-only: %+v", status)
+	}
+	for _, name := range []string{"set", "cancel"} {
+		spec, _, _ := ff.reg.Command("reminder/" + name)
+		if spec.HiddenFromChat || spec.Model == nil {
+			t.Fatalf("assistant action %s was hidden: %+v", name, spec)
 		}
 	}
 	for _, name := range []string{"list", "remove", "clear"} {
@@ -347,5 +361,35 @@ func TestDirectMessageRemindersHaveNoAdministratorView(t *testing.T) {
 	}
 	if ff.f.scopeApplicable(ctx, &framework.CommandContext{Target: target}) {
 		t.Fatal("DM was offered as an administrative reminder target")
+	}
+}
+
+func TestAssistantNeverSeesStatus(t *testing.T) {
+	ff := newFixture(t)
+	ctx := context.Background()
+	router := commandpkg.New(ff.bot, ff.sp, ff.reg, zerolog.Nop())
+	names := func() map[string]bool {
+		view := router.ChatView(ctx, commandpkg.ChatMessage{RoomID: ff.room1, Actor: ff.alice, IsDM: false})
+		out := make(map[string]bool, len(view.Commands))
+		for _, item := range view.Commands {
+			out[item.Command] = true
+		}
+		return out
+	}
+	if got := names(); !got["reminder/set"] || got["reminder/status"] || got["reminder/cancel"] {
+		t.Fatalf("assistant actions without a reminder = %+v", got)
+	}
+	target := framework.Target{Kind: framework.KindRoom, ID: ff.room1}
+	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target, map[string]string{"duration": "10m"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); got["reminder/set"] || got["reminder/status"] || !got["reminder/cancel"] {
+		t.Fatalf("assistant actions with an active reminder = %+v", got)
+	}
+	if _, err := ff.f.cmdCancel(ctx, command(ff.alice, ff.room1, target, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); got["reminder/set"] || got["reminder/status"] || got["reminder/cancel"] {
+		t.Fatalf("assistant actions during cooldown = %+v", got)
 	}
 }

@@ -32,13 +32,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdSet,
 		},
 		{
-			Group: []string{"reminder"}, Order: 20, Name: "status", Summary: "Show your active reminder",
-			ContextOnly: true, Effect: framework.EffectReadOnly,
-			Model: &framework.ModelHint{
-				Name:        "reminder_status",
-				Description: "Show the requesting user's active reminder",
-				Priority:    framework.ModelPriorityCommon,
-			},
+			Group: []string{"reminder"}, Order: 20, Name: "status", Summary: "Show your active reminder or remaining creation cooldown",
+			ContextOnly: true, Effect: framework.EffectReadOnly, HiddenFromChat: true,
 			Handler: f.cmdStatus,
 		},
 		{
@@ -170,14 +165,21 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	now := f.now().UTC()
 	reminder, exists, err := f.ownReminder(ctx, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	if !exists {
+		if remaining := f.cooldownRemaining(c.Actor, now); remaining > 0 {
+			return framework.Response{Text: fmt.Sprintf(
+				"You have no active reminder. You can set another in %s.",
+				formatDuration(remainingCeil(remaining)),
+			)}, nil
+		}
 		return framework.Response{Text: "You have no active reminder."}, nil
 	}
-	return framework.Response{Text: f.renderOwnReminder(reminder, f.now().UTC())}, nil
+	return framework.Response{Text: f.renderOwnReminder(reminder, now)}, nil
 }
 
 func (f *Feature) cancelApplicable(ctx context.Context, c *framework.CommandContext) bool {

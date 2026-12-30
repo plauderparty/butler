@@ -80,8 +80,16 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 			if !ok {
 				continue
 			}
-			if _, ok := r.chatPlan(ctx, o, manifest, resolved, nil); !ok {
+			plan, ok := r.chatPlan(ctx, o, manifest, resolved, nil)
+			if !ok {
 				continue
+			}
+			if resolved.Applicable != nil && plan.hasTarget {
+				role := r.roleFor(o.Actor, plan.target.Kind, plan.target.ID, resolved)
+				cctx := r.commandContext(ctx, o, manifest, resolved, plan.target, nil, role)
+				if !resolved.Applicable(ctx, cctx) {
+					continue
+				}
 			}
 			var model framework.ModelHint
 			if resolved.Model != nil {
