@@ -19,6 +19,7 @@ Code is the source of truth; this file records only the main boundaries.
 
 Features provide metadata, command handlers, domain logic and declarations only:
 
+- **Commands**: features register globally unique command paths such as `space room add`. Shared groups are presentation and dispatch namespaces only; the registering feature remains the owner of authorization, policy, chat metadata and handler. The full path is the single command identity for chat, pending flows and channel allowlists.
 - **Access**: manifest default role or per-command override, evaluated by the framework per target scope.
 - **Chat policy**: a feature declares whether it participates in AI chat; per-command model metadata provides a short tool name and description separate from human CLI help. Triggers are feature-owned and matched only when the feature is available for that actor/room.
 - **Channel access/policies**: default inherited or allowlist-only; owners narrow allowed commands and chat via `channel-policy`. Policies are stored in PocketBase and never widen Matrix authority.

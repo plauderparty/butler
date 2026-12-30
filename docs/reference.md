@@ -23,28 +23,33 @@ Direct chats are limited to configured operators and verified target owners and 
 ## Commands
 
 ```text
-!butler help
-!butler bot-follow enable|disable|status [--space <id|alias>]
-!butler member-follow enable|disable|status [--space <id|alias>]
-!butler member-follow [user] [--space <id|alias>]
-!butler space-cleanup scan|prune confirm [--space <id|alias>]
-!butler directory list|unlist|status [--space <id|alias> | --room <id|alias>]
-!butler channel-policy show|allow|deny|chat|reset <feature> [commands|inherit|allow|deny] [--room <id|alias>]
-!butler voice-rooms setup [space] [room] [--space <id|alias>]
-!butler voice-rooms enable|disable [--space <id|alias>]
-!butler voice-rooms destination-add|destination-remove <space> [--space <id|alias>]
-!butler voice-rooms request-channel-set <room> [space] [--space <id|alias>]
-!butler voice-rooms request-channel-remove <room> [--space <id|alias>]
-!butler voice-rooms prefix-set <prefix> [--space <id|alias>]
-!butler voice-rooms create [private|public] [space] [users...]
-!butler voice-rooms invite <users...>
-!butler voice-rooms move <space>
-!butler voice-rooms close [room]
-!butler voice-rooms mine
-!butler timers set <duration> [content...]
-!butler timers status|cancel
-!butler timers list|remove <users...>|clear [--space <id|alias> | --room <id|alias>]
+!butler help [group]
+!butler space room list|add <room>|remove <room> [--space <id|alias>]
+!butler space subspace list|add <subspace>|remove <subspace> [--space <id|alias>]
+!butler space bot enable|disable|status [--space <id|alias>]
+!butler space member enable|disable|status [--space <id|alias>]
+!butler space member join [user] [--space <id|alias>]
+!butler space member [user] [--space <id|alias>]
+!butler space cleanup scan|prune confirm [--space <id|alias>]
+!butler space voice setup [space] [room] [--space <id|alias>]
+!butler space voice enable|disable [--space <id|alias>]
+!butler space voice destination-add|destination-remove <space> [--space <id|alias>]
+!butler space voice request-channel-set <room> [space] [--space <id|alias>]
+!butler space voice request-channel-remove <room> [--space <id|alias>]
+!butler space voice prefix-set <prefix> [--space <id|alias>]
+!butler voice room create [private|public] [space] [users...]
+!butler voice room invite <users...>
+!butler voice room move <space>
+!butler voice room close [room]
+!butler voice room mine
+!butler directory entry list|unlist|status [--space <id|alias> | --room <id|alias>]
+!butler channel policy show|allow|deny|chat|reset <feature> [commands|inherit|allow|deny] [--room <id|alias>]
+!butler timer set <duration> [content...]
+!butler timer status|cancel
+!butler timer list|remove <users...>|clear [--space <id|alias> | --room <id|alias>]
 ```
+
+Commands form a tree. Groups are only labels and ordering: two features may contribute commands under the same group without sharing permissions or channel policy. Paths are unique across the bot. Channel command allowlists use the same canonical path IDs such as `space/voice/enable`.
 
 Management commands are available only in a direct chat with Butler. Butler uses the sole eligible target automatically and otherwise lists eligible Spaces or rooms; subspaces already managed by their parent are not offered as separate targets. Member commands use the current channel, so no target is needed. `--space`/`--room` remain available as an explicit override in direct chats. Rich-text room/user mentions resolve via their Matrix links. User-list arguments accept space-separated mentions or comma-separated user IDs/localparts.
 
@@ -54,6 +59,7 @@ Management commands are available only in a direct chat with Butler. Butler uses
 - `member-follow` must be enabled for a Space before manual `join` accepts either one user or all eligible members. It only enrolls local users, rejects protected server accounts, never invites remote users, and excludes Butler-managed temporary voice rooms while keeping ordinary channels and permanent call rooms eligible. Explicit leaves/bans are respected.
 - `bot-follow` verifies reciprocal Space links for private channels and never manages protected rooms such as the homeserver admin room.
 - `space-cleanup` fails closed when a stale child or ownership cannot be verified.
+- `space-links` manages only direct hierarchy links. `add` links an existing room or sub-Space and requires current Matrix authority in both ends plus Butler's own write capability; it never creates, joins or invites. `list` shows only verified, non-protected children. `remove` unlinks the child but never deletes it, and reports any reciprocal parent-link cleanup that could not be completed. Protected rooms and rooms Butler cannot verify are never listed.
 - `voice-rooms` configures a Space context in a direct chat with Butler. `setup` asks for the request channel explicitly (or use `destination-add` plus `request-channel-set`). In groups, voice commands are limited to member room actions; configuration and enable/disable stay in the direct chat. The assistant only offers setup for an unconfigured Space, enable for a configured disabled Space and disable for an enabled Space. Space owners configure destination Spaces and one global request channel plus optional per-destination request channels; the configured Space itself can also be its own destination, so a request channel inside that Space creates temporary rooms directly as its children. Members create a temporary room named from their display name and the configured prefix (default `voice-`). Each user can own only one active temporary room globally.
   - Public rooms are restricted to the configured Space's members (so `member-follow` can enroll local members); private rooms are invite-only but remain linked in their destination Space.
   - Butler is the Matrix creator with implicit owner power and the requesting member receives explicit owner power, so Butler joins and observes MatrixRTC call presence while the creator can invite manually. Before reporting success, Butler verifies that the requester joined (local forced join when available) or received an invitation; otherwise the new room is rolled back. Temporary rooms include open standard `m.call` MatrixRTC slots in stable and pre-standard event forms at creation time so joins from current and older clients are visible to Butler and the public directory.
