@@ -4,7 +4,6 @@ package moderation
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,8 +13,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/framework"
 )
-
-func jsonUnmarshal(raw []byte, out any) error { return json.Unmarshal(raw, out) }
 
 func (f *Feature) cmdBan(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	userID, duration, err := f.banInput(ctx, c)
@@ -35,8 +32,8 @@ func (f *Feature) cmdBan(ctx context.Context, c *framework.CommandContext) (fram
 	if duration > 0 {
 		expires = now.Add(duration)
 	}
-	policy, err := f.saveBan(ctx, framework.ModerationPolicy{
-		ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
+	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
+		Action: framework.ModerationBan, ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
 		Reason: reason, Source: "command", CreatedAt: now, ExpiresAt: expires,
 	})
 	if err != nil {
@@ -114,8 +111,8 @@ func (f *Feature) cmdKick(ctx context.Context, c *framework.CommandContext) (fra
 		return framework.Response{Text: fmt.Sprintf("Kicked %s from %s.", userID, f.host.Label(kind, scopeID))}, nil
 	}
 	now := f.now().UTC()
-	policy, err := f.saveKick(ctx, framework.ModerationPolicy{
-		ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
+	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
+		Action: framework.ModerationKick, ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
 		Reason: f.baseReason(), Source: "command", CreatedAt: now,
 	})
 	if err != nil {
@@ -155,14 +152,14 @@ func (f *Feature) cmdUnban(ctx context.Context, c *framework.CommandContext) (fr
 	if err != nil {
 		return framework.Response{}, err
 	}
-	bans, err := f.host.Moderation().Bans(ctx)
+	bans, err := f.policies(ctx, framework.ModerationBan)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	removed := 0
 	for _, policy := range bans {
 		if policy.UserID == userID && policy.ScopeKind == kind && policy.ScopeID == scopeID {
-			if err := f.host.Moderation().DeleteBan(ctx, policy.ID); err == nil {
+			if err := f.host.Moderation().DeletePolicy(ctx, policy.ID); err == nil {
 				f.withdrawBan(ctx, policy)
 				removed++
 			}
@@ -328,14 +325,14 @@ func (f *Feature) cmdRestore(ctx context.Context, c *framework.CommandContext) (
 	if err != nil {
 		return framework.Response{}, err
 	}
-	kicks, err := f.host.Moderation().Kicks(ctx)
+	kicks, err := f.policies(ctx, framework.ModerationKick)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	removed := 0
 	for _, policy := range kicks {
 		if policy.UserID == userID && policy.ScopeKind == kind && policy.ScopeID == scopeID {
-			if err := f.host.Moderation().DeleteKick(ctx, policy.ID); err == nil {
+			if err := f.host.Moderation().DeletePolicy(ctx, policy.ID); err == nil {
 				removed++
 			}
 		}
@@ -372,7 +369,7 @@ func (f *Feature) cmdBans(ctx context.Context, c *framework.CommandContext) (fra
 	if err != nil {
 		return framework.Response{}, err
 	}
-	bans, err := f.host.Moderation().Bans(ctx)
+	bans, err := f.policies(ctx, framework.ModerationBan)
 	if err != nil {
 		return framework.Response{}, err
 	}

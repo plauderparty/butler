@@ -8,6 +8,7 @@ package moderation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -343,17 +344,38 @@ func hasButlerMarker(reason string) bool {
 	return strings.Contains(reason, "[butler-") && strings.HasSuffix(strings.TrimSpace(reason), "]")
 }
 
-func (f *Feature) saveBan(ctx context.Context, policy framework.ModerationPolicy) (framework.ModerationPolicy, error) {
-	old, err := f.host.Moderation().Bans(ctx)
+func (f *Feature) policies(ctx context.Context, action framework.ModerationAction) ([]framework.ModerationPolicy, error) {
+	all, err := f.host.Moderation().Policies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]framework.ModerationPolicy, 0, len(all))
+	for _, policy := range all {
+		if policy.Action == action {
+			out = append(out, policy)
+		}
+	}
+	return out, nil
+}
+
+// savePolicy replaces the same actor-facing policy for a scope/user. Ban and
+// kick records share one store but never replace a policy of the other action.
+func (f *Feature) savePolicy(ctx context.Context, policy framework.ModerationPolicy) (framework.ModerationPolicy, error) {
+	old, err := f.policies(ctx, policy.Action)
 	if err != nil {
 		return framework.ModerationPolicy{}, err
 	}
-	for _, existing := range old {
-		if existing.ScopeID == policy.ScopeID && existing.UserID == policy.UserID {
-			_ = f.host.Moderation().DeleteBan(ctx, existing.ID)
+	// Reuse the existing record ID so replacing a timed ban with a permanent
+	// one is a single atomic upsert rather than delete-then-insert.
+	if policy.ID == "" {
+		for _, existing := range old {
+			if existing.ScopeID == policy.ScopeID && existing.UserID == policy.UserID {
+				policy.ID = existing.ID
+				break
+			}
 		}
 	}
-	return f.host.Moderation().SaveBan(ctx, policy)
+	return f.host.Moderation().SavePolicy(ctx, policy)
 }
 
 func (f *Feature) enforceBan(ctx context.Context, policy framework.ModerationPolicy) (applied, already, skipped, failed int, lastErr error) {
@@ -413,7 +435,7 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			rooms = append(rooms, roomID)
 		}
 	}
-	remaining, _ := f.host.Moderation().Bans(ctx)
+	remaining, _ := f.policies(ctx, framework.ModerationBan)
 	for _, roomID := range rooms {
 		if ctx.Err() != nil {
 			failed++
@@ -434,7 +456,7 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			if other.ScopeKind == framework.KindRoom {
 				covered = other.ScopeID == roomID
 			} else {
-				covered = roomCoveredBy(f, roomID, other.ScopeID)
+				covered = f.host.Moderation().Covers(other.ScopeID, roomID)
 			}
 			if covered {
 				break
@@ -470,44 +492,6 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 		lifted++
 	}
 	return
-}
-
-func roomCoveredBy(f *Feature, roomID, spaceID id.RoomID) bool {
-	if roomID == spaceID {
-		return true
-	}
-	seen := map[id.RoomID]bool{roomID: true}
-	queue := []id.RoomID{roomID}
-	for depth := 0; len(queue) > 0 && depth < 16; depth++ {
-		next := make([]id.RoomID, 0)
-		for _, child := range queue {
-			for _, parent := range f.host.Moderation().Parents(child) {
-				if parent == spaceID {
-					return true
-				}
-				if seen[parent] {
-					continue
-				}
-				seen[parent] = true
-				next = append(next, parent)
-			}
-		}
-		queue = next
-	}
-	return false
-}
-
-func (f *Feature) saveKick(ctx context.Context, policy framework.ModerationPolicy) (framework.ModerationPolicy, error) {
-	old, err := f.host.Moderation().Kicks(ctx)
-	if err != nil {
-		return framework.ModerationPolicy{}, err
-	}
-	for _, existing := range old {
-		if existing.ScopeID == policy.ScopeID && existing.UserID == policy.UserID {
-			_ = f.host.Moderation().DeleteKick(ctx, existing.ID)
-		}
-	}
-	return f.host.Moderation().SaveKick(ctx, policy)
 }
 
 func (f *Feature) enforceKick(ctx context.Context, policy framework.ModerationPolicy) (removed, skipped, failed int, lastErr error) {
@@ -549,7 +533,7 @@ func (f *Feature) enforceKick(ctx context.Context, policy framework.ModerationPo
 }
 
 func (f *Feature) reconcile(ctx context.Context) {
-	bans, err := f.host.Moderation().Bans(ctx)
+	bans, err := f.policies(ctx, framework.ModerationBan)
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to list moderation bans")
 		return
@@ -560,17 +544,17 @@ func (f *Feature) reconcile(ctx context.Context) {
 			return
 		}
 		if !f.policyScopeExists(policy) {
-			_ = f.host.Moderation().DeleteBan(ctx, policy.ID)
+			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
 			continue
 		}
 		if !policy.ExpiresAt.IsZero() && !now.Before(policy.ExpiresAt) {
-			_ = f.host.Moderation().DeleteBan(ctx, policy.ID)
+			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
 			f.withdrawBan(ctx, policy)
 			continue
 		}
 		f.enforceBan(ctx, policy)
 	}
-	kicks, err := f.host.Moderation().Kicks(ctx)
+	kicks, err := f.policies(ctx, framework.ModerationKick)
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to list moderation kicks")
 		return
@@ -580,7 +564,7 @@ func (f *Feature) reconcile(ctx context.Context) {
 			return
 		}
 		if !f.policyScopeExists(policy) {
-			_ = f.host.Moderation().DeleteKick(ctx, policy.ID)
+			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
 			continue
 		}
 		f.enforceKick(ctx, policy)
@@ -646,7 +630,7 @@ func (f *Feature) observedBan(evt framework.Event, target id.UserID) {
 		var content struct {
 			Reason string `json:"reason"`
 		}
-		_ = jsonUnmarshal(evt.Content, &content)
+		_ = json.Unmarshal(evt.Content, &content)
 		reason = content.Reason
 	}
 	if f.host.IsProtectedUser(evt.Actor) {
@@ -655,8 +639,8 @@ func (f *Feature) observedBan(evt framework.Event, target id.UserID) {
 	if kind, scopeID, ok := f.adoptedScope(ctx, evt.RoomID); ok {
 		allowed, err := f.host.Moderation().Allows(ctx, kind, scopeID, evt.Actor, target, framework.ModerationBan)
 		if err == nil && allowed {
-			policy, err := f.saveBan(ctx, framework.ModerationPolicy{
-				ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
+			policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
+				Action: framework.ModerationBan, ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
 				Reason: reason, Source: "native", SourceEventID: evt.ID, CreatedAt: evt.Timestamp,
 			})
 			if err == nil {
@@ -677,7 +661,7 @@ func (f *Feature) observedBan(evt framework.Event, target id.UserID) {
 func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	bans, err := f.host.Moderation().Bans(ctx)
+	bans, err := f.policies(ctx, framework.ModerationBan)
 	if err != nil {
 		return
 	}
@@ -691,7 +675,7 @@ func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 			removed := false
 			for _, policy := range bans {
 				if policy.UserID == target && policy.ScopeID == scopeID && policy.ScopeKind == kind {
-					_ = f.host.Moderation().DeleteBan(ctx, policy.ID)
+					_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
 					f.withdrawBan(ctx, policy)
 					removed = true
 				}
@@ -706,7 +690,7 @@ func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 	ambiguous := false
 	for i := range bans {
 		policy := &bans[i]
-		if policy.UserID != target || !roomCoveredBy(f, evt.RoomID, policy.ScopeID) {
+		if policy.UserID != target || !f.host.Moderation().Covers(policy.ScopeID, evt.RoomID) {
 			continue
 		}
 		allowed, err := f.host.Moderation().Allows(ctx, policy.ScopeKind, policy.ScopeID, evt.Actor, target, framework.ModerationUnban)
@@ -724,7 +708,7 @@ func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 	}
 	for _, policy := range bans {
 		if policy.UserID == target && policy.ScopeID == candidate.ScopeID && policy.ScopeKind == candidate.ScopeKind {
-			_ = f.host.Moderation().DeleteBan(ctx, policy.ID)
+			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
 			f.withdrawBan(ctx, policy)
 		}
 	}
@@ -742,8 +726,8 @@ func (f *Feature) observedKick(evt framework.Event, target id.UserID) {
 	if err != nil || !allowed {
 		return
 	}
-	policy, err := f.saveKick(ctx, framework.ModerationPolicy{
-		ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
+	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
+		Action: framework.ModerationKick, ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
 		Source: "native", SourceEventID: evt.ID, CreatedAt: evt.Timestamp,
 	})
 	if err == nil {
@@ -753,7 +737,7 @@ func (f *Feature) observedKick(evt framework.Event, target id.UserID) {
 }
 
 func (f *Feature) observedReturn(evt framework.Event, target id.UserID) {
-	kicks, err := f.host.Moderation().Kicks(context.Background())
+	kicks, err := f.policies(context.Background(), framework.ModerationKick)
 	if err != nil {
 		return
 	}
@@ -761,8 +745,8 @@ func (f *Feature) observedReturn(evt framework.Event, target id.UserID) {
 		if policy.UserID != target {
 			continue
 		}
-		if policy.ScopeID == evt.RoomID || roomCoveredBy(f, evt.RoomID, policy.ScopeID) {
-			_ = f.host.Moderation().DeleteKick(context.Background(), policy.ID)
+		if f.host.Moderation().Covers(policy.ScopeID, evt.RoomID) {
+			_ = f.host.Moderation().DeletePolicy(context.Background(), policy.ID)
 		}
 	}
 }

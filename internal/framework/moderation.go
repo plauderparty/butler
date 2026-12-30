@@ -61,14 +61,11 @@ type ModerationAPI struct {
 // while still using its verified-parent implementation.
 type spacesService interface {
 	VerifiedParents(id.RoomID) []id.RoomID
-	Children(id.RoomID) []Child
 }
 
-const moderationFeature = "moderation"
-
-var (
-	moderationBanNamespace  = "bans"
-	moderationKickNamespace = "kicks"
+const (
+	moderationFeature  = "moderation"
+	moderationPolicies = "policies"
 )
 
 func newModerationAPI(bot *matrix.Bot, sp spacesService, st *store.Store) *ModerationAPI {
@@ -185,13 +182,6 @@ func (m *ModerationAPI) Parents(roomID id.RoomID) []id.RoomID {
 	return m.spaces.VerifiedParents(roomID)
 }
 
-func (m *ModerationAPI) Children(roomID id.RoomID) []Child {
-	if m.bot.IsProtectedRoom(roomID) {
-		return nil
-	}
-	return m.spaces.Children(roomID)
-}
-
 func newModerationID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -200,37 +190,31 @@ func newModerationID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (m *ModerationAPI) SaveBan(ctx context.Context, policy ModerationPolicy) (ModerationPolicy, error) {
+// SavePolicy persists either a ban or a kick restriction. Action is the single
+// discriminator; bans and kicks are never stored in parallel registries.
+func (m *ModerationAPI) SavePolicy(ctx context.Context, policy ModerationPolicy) (ModerationPolicy, error) {
+	if policy.Action != ModerationBan && policy.Action != ModerationKick {
+		return ModerationPolicy{}, errors.New("moderation policy must be a ban or kick")
+	}
 	if policy.ID == "" {
 		policy.ID = newModerationID()
 	}
-	policy.Action = ModerationBan
 	if policy.ScopeID == "" || policy.UserID == "" || policy.Actor == "" {
-		return ModerationPolicy{}, errors.New("moderation ban requires scope, user and actor")
+		return ModerationPolicy{}, errors.New("moderation policy requires scope, user and actor")
+	}
+	if policy.Action == ModerationKick {
+		policy.ExpiresAt = time.Time{}
 	}
 	if m.Protects(policy.ScopeID, policy.UserID) || m.bot.IsProtectedUser(policy.Actor) {
 		return ModerationPolicy{}, ErrProtectedRoom
 	}
-	return policy, m.store.PutDocument(ctx, moderationFeature, moderationBanNamespace, policy.ID, policy)
+	return policy, m.store.PutDocument(ctx, moderationFeature, moderationPolicies, policy.ID, policy)
 }
 
-func (m *ModerationAPI) Ban(ctx context.Context, id string) (ModerationPolicy, bool, error) {
-	var policy ModerationPolicy
-	raw, ok, err := m.store.GetDocument(ctx, moderationFeature, moderationBanNamespace, id)
-	if err != nil || !ok {
-		return ModerationPolicy{}, ok, err
-	}
-	if err := json.Unmarshal(raw, &policy); err != nil {
-		return ModerationPolicy{}, false, err
-	}
-	if m.Protects(policy.ScopeID, policy.UserID) {
-		return ModerationPolicy{}, false, nil
-	}
-	return policy, true, nil
-}
-
-func (m *ModerationAPI) Bans(ctx context.Context) ([]ModerationPolicy, error) {
-	items, err := m.store.ListDocuments(ctx, moderationFeature, moderationBanNamespace)
+// Policies returns every active moderation intent. Callers filter by Action,
+// scope and user; the store never owns feature-level policy semantics.
+func (m *ModerationAPI) Policies(ctx context.Context) ([]ModerationPolicy, error) {
+	items, err := m.store.ListDocuments(ctx, moderationFeature, moderationPolicies)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +222,9 @@ func (m *ModerationAPI) Bans(ctx context.Context) ([]ModerationPolicy, error) {
 	for _, item := range items {
 		var policy ModerationPolicy
 		if json.Unmarshal(item.Value, &policy) != nil || m.Protects(policy.ScopeID, policy.UserID) {
+			continue
+		}
+		if policy.Action != ModerationBan && policy.Action != ModerationKick {
 			continue
 		}
 		out = append(out, policy)
@@ -246,43 +233,39 @@ func (m *ModerationAPI) Bans(ctx context.Context) ([]ModerationPolicy, error) {
 	return out, nil
 }
 
-func (m *ModerationAPI) DeleteBan(ctx context.Context, id string) error {
-	return m.store.DeleteDocument(ctx, moderationFeature, moderationBanNamespace, id)
+func (m *ModerationAPI) DeletePolicy(ctx context.Context, id string) error {
+	return m.store.DeleteDocument(ctx, moderationFeature, moderationPolicies, id)
 }
 
-func (m *ModerationAPI) SaveKick(ctx context.Context, policy ModerationPolicy) (ModerationPolicy, error) {
-	if policy.ID == "" {
-		policy.ID = newModerationID()
+// Covers reports whether a Space policy scope governs roomID, or whether both
+// refer to the same standalone room. This is the single hierarchy relation
+// used by moderation application and automatic-placement checks.
+func (m *ModerationAPI) Covers(scopeID, roomID id.RoomID) bool {
+	if scopeID == "" || roomID == "" || m.bot.IsProtectedRoom(scopeID) || m.bot.IsProtectedRoom(roomID) {
+		return false
 	}
-	policy.Action = ModerationKick
-	policy.ExpiresAt = time.Time{}
-	if policy.ScopeID == "" || policy.UserID == "" || policy.Actor == "" {
-		return ModerationPolicy{}, errors.New("moderation kick requires scope, user and actor")
+	if scopeID == roomID {
+		return true
 	}
-	if m.Protects(policy.ScopeID, policy.UserID) || m.bot.IsProtectedUser(policy.Actor) {
-		return ModerationPolicy{}, ErrProtectedRoom
-	}
-	return policy, m.store.PutDocument(ctx, moderationFeature, moderationKickNamespace, policy.ID, policy)
-}
-
-func (m *ModerationAPI) Kicks(ctx context.Context) ([]ModerationPolicy, error) {
-	items, err := m.store.ListDocuments(ctx, moderationFeature, moderationKickNamespace)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ModerationPolicy, 0, len(items))
-	for _, item := range items {
-		var policy ModerationPolicy
-		if json.Unmarshal(item.Value, &policy) != nil || m.Protects(policy.ScopeID, policy.UserID) {
-			continue
+	seen := map[id.RoomID]bool{roomID: true}
+	queue := []id.RoomID{roomID}
+	for depth := 0; len(queue) > 0 && depth < 16; depth++ {
+		next := make([]id.RoomID, 0)
+		for _, child := range queue {
+			for _, parent := range m.Parents(child) {
+				if parent == scopeID {
+					return true
+				}
+				if seen[parent] {
+					continue
+				}
+				seen[parent] = true
+				next = append(next, parent)
+			}
 		}
-		out = append(out, policy)
+		queue = next
 	}
-	return out, nil
-}
-
-func (m *ModerationAPI) DeleteKick(ctx context.Context, id string) error {
-	return m.store.DeleteDocument(ctx, moderationFeature, moderationKickNamespace, id)
+	return false
 }
 
 // AutoPlacementAllowed reports whether automatic enrollment may add userID to
@@ -292,29 +275,12 @@ func (m *ModerationAPI) AutoPlacementAllowed(ctx context.Context, roomID id.Room
 	if m.Protects(roomID, userID) {
 		return false, nil
 	}
-	kicks, err := m.Kicks(ctx)
+	policies, err := m.Policies(ctx)
 	if err != nil {
 		return false, err
 	}
-	scopes := map[id.RoomID]bool{roomID: true}
-	queue := []id.RoomID{roomID}
-	seen := map[id.RoomID]bool{roomID: true}
-	for depth := 0; len(queue) > 0 && depth < 16; depth++ {
-		next := make([]id.RoomID, 0)
-		for _, child := range queue {
-			for _, parent := range m.Parents(child) {
-				if seen[parent] {
-					continue
-				}
-				seen[parent] = true
-				scopes[parent] = true
-				next = append(next, parent)
-			}
-		}
-		queue = next
-	}
-	for _, policy := range kicks {
-		if policy.UserID == userID && scopes[policy.ScopeID] {
+	for _, policy := range policies {
+		if policy.Action == ModerationKick && policy.UserID == userID && m.Covers(policy.ScopeID, roomID) {
 			return false, nil
 		}
 	}

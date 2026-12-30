@@ -16,15 +16,13 @@ import (
 )
 
 type cleanupPayload struct {
-	Rooms    []id.RoomID `json:"rooms"`
-	UserID   id.UserID   `json:"user_id"`
-	Actor    id.UserID   `json:"actor"`
-	StartAt  time.Time   `json:"start_at,omitempty"`
-	EndAt    time.Time   `json:"end_at"`
-	Reason   string      `json:"reason,omitempty"`
-	Source   id.RoomID   `json:"source"`
-	All      bool        `json:"all"`
-	NoticeID string      `json:"notice_id"`
+	Rooms   []id.RoomID `json:"rooms"`
+	UserID  id.UserID   `json:"user_id"`
+	Actor   id.UserID   `json:"actor"`
+	StartAt time.Time   `json:"start_at,omitempty"`
+	EndAt   time.Time   `json:"end_at"`
+	Reason  string      `json:"reason,omitempty"`
+	Source  id.RoomID   `json:"source"`
 }
 
 type cleanupProgress struct {
@@ -39,8 +37,7 @@ func (f *Feature) startCleanup(ctx context.Context, rooms []id.RoomID, userID, a
 	jobID := fmt.Sprintf("%d-%d", now.UnixNano(), len(rooms))
 	payload := cleanupPayload{
 		Rooms: append([]id.RoomID(nil), rooms...), UserID: userID, Actor: actor,
-		StartAt: start, EndAt: end, Reason: reason, Source: source, All: start.IsZero(),
-		NoticeID: jobID,
+		StartAt: start, EndAt: end, Reason: reason, Source: source,
 	}
 	return f.host.Jobs(queueCleanup).Enqueue(ctx, jobID, payload, 0)
 }
@@ -95,9 +92,7 @@ func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 	}
 	finishRoom := next == "" || len(events) == 0
 	for _, evt := range events {
-		if payload.All {
-			// all accessible history: no lower timestamp bound
-		} else if evt.Timestamp.Before(payload.StartAt) {
+		if !payload.StartAt.IsZero() && evt.Timestamp.Before(payload.StartAt) {
 			finishRoom = true
 			break
 		}
