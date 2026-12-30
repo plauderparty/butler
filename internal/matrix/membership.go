@@ -47,17 +47,6 @@ func (b *Bot) deleteMemberLocked(info *RoomInfo, roomID id.RoomID, userID id.Use
 	}
 }
 
-func cloneMemberStates(in map[id.UserID]MemberState) map[id.UserID]MemberState {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[id.UserID]MemberState, len(in))
-	for userID, state := range in {
-		out[userID] = state
-	}
-	return out
-}
-
 // applyMemberSnapshot updates one member from an authoritative homeserver
 // lookup. present=false removes a stale cached membership (no member event).
 func (b *Bot) applyMemberSnapshot(roomID id.RoomID, userID id.UserID, state MemberState, present bool) {

@@ -37,9 +37,6 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 // It is shared by live events and authoritative metadata snapshots.
 func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) id.RoomID {
 	var tombstoneTarget id.RoomID
-	if at := time.UnixMilli(evt.Timestamp); at.After(info.LastEventAt) {
-		info.LastEventAt = at
-	}
 	if isRTCSlotStateEventType(evt.Type.Type) {
 		_ = applyRTCSlotStateEvent(info, evt, stateKey)
 		return ""
@@ -65,9 +62,6 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 		info.AdditionalCreators = append([]id.UserID(nil), content.AdditionalCreators...)
 		if IsHydrationBlocked(*info) {
 			info.BlockedReason = ""
-		}
-		if content.Predecessor != nil {
-			info.TombstoneOf = content.Predecessor.RoomID
 		}
 	case event.StateRoomName:
 		info.Name = evt.Content.AsRoomName().Name
@@ -176,7 +170,6 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			JoinSource:    info.JoinSource,
 			OwnerKicked:   info.OwnerKicked,
 			BlockedReason: info.BlockedReason,
-			LastEventAt:   info.LastEventAt,
 			CallMembers:   retainStickyCallMembers(info.CallMembers, time.Now()),
 		}
 		if next.IsDirect || info.Kind() == pb.RoomTypeDM {

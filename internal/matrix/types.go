@@ -105,13 +105,11 @@ type RoomInfo struct {
 	CallSlots     map[string]CallSlot
 	CallMembers   map[string]CallMember
 
-	TombstoneOf id.RoomID
-	UpgradedTo  id.RoomID
+	UpgradedTo id.RoomID
 
 	JoinSource    string
 	BlockedReason string
 	OwnerKicked   bool
-	LastEventAt   time.Time
 }
 
 // IsCreator reports whether userID is the room creator or an additional
