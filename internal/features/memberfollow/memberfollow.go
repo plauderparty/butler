@@ -196,6 +196,18 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 		}
 		alreadyInvited := false
 		log := f.targetLog(c.Target.ID, roomID, userID)
+		placementAllowed, restrictionErr := f.host.Moderation().AutoPlacementAllowed(joinCtx, roomID, userID)
+		if restrictionErr != nil {
+			log.Warn().Err(restrictionErr).Msg("member-follow moderation restriction check failed")
+			failed++
+			lastErr = restrictionErr
+			continue
+		}
+		if !placementAllowed {
+			log.Info().Msg("member-follow skipped by moderation restriction")
+			skipped++
+			continue
+		}
 		state, known, err := f.host.Rooms().RefreshMember(joinCtx, roomID, userID)
 		if err != nil {
 			log.Warn().Err(err).Msg("member-follow membership refresh failed")
@@ -564,6 +576,15 @@ func (f *Feature) processJob(ctx context.Context, job framework.Job, available *
 	}
 	if !eligible {
 		f.deleteJob(ctx, job, "user is no longer a member of the Space tree")
+		return
+	}
+	placementAllowed, restrictionErr := f.host.Moderation().AutoPlacementAllowed(ctx, roomID, userID)
+	if restrictionErr != nil {
+		f.retryJob(ctx, job, "moderation restriction", restrictionErr)
+		return
+	}
+	if !placementAllowed {
+		f.finishJob(ctx, job, framework.JobSkipped, "a moderation kick restriction applies", "")
 		return
 	}
 	if f.host.Rooms().Quarantined(roomID) {

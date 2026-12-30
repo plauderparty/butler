@@ -111,6 +111,19 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 			return
 		}
 	}
+	if r.registry != nil {
+		for _, followUp := range r.registry.FollowUps() {
+			if followUp.Handler == nil {
+				continue
+			}
+			if handled, reply := followUp.Handler(ctx, evt.Sender, evt.RoomID, body); handled {
+				if strings.TrimSpace(reply) != "" {
+					r.reply(ctx, evt, reply)
+				}
+				return
+			}
+		}
+	}
 	chat := r.chatHandler()
 	if chat == nil {
 		return

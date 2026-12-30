@@ -36,9 +36,17 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	quarantined := b.IsQuarantined(evt.RoomID)
 	stickyMembership := evt.StateKey == nil && isRTCMemberEventType(evt.Type.Type)
 	if evt.StateKey != nil {
+		var previous event.Membership
+		var member id.UserID
+		if evt.Type == event.StateMember && evt.StateKey != nil {
+			member = id.UserID(*evt.StateKey)
+			if state, ok := b.Member(evt.RoomID, member); ok {
+				previous = state.Membership
+			}
+		}
 		b.applyStateGuarded(evt)
 		if !quarantined {
-			b.publishStateEvent(ctx, evt)
+			b.publishStateEventWithTransition(ctx, evt, previous, member)
 		}
 	} else if stickyMembership {
 		changed := b.applyStickyCallMemberEvent(evt)
@@ -193,7 +201,11 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 }
 
 func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
-	b.publishEvent(ctx, stateEventKind(evt), evt)
+	b.publishStateEventWithTransition(ctx, evt, "", "")
+}
+
+func (b *Bot) publishStateEventWithTransition(ctx context.Context, evt *event.Event, previous event.Membership, member id.UserID) {
+	b.publishEventWithMembership(ctx, stateEventKind(evt), evt, previous, member)
 }
 
 func stateEventKind(evt *event.Event) events.Kind {
@@ -212,6 +224,10 @@ func stateEventKind(evt *event.Event) events.Kind {
 }
 
 func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Event) {
+	b.publishEventWithMembership(ctx, kind, evt, "", "")
+}
+
+func (b *Bot) publishEventWithMembership(ctx context.Context, kind events.Kind, evt *event.Event, previous event.Membership, member id.UserID) {
 	if b.bus == nil || evt == nil {
 		return
 	}
@@ -231,18 +247,28 @@ func (b *Bot) publishEvent(ctx context.Context, kind events.Kind, evt *event.Eve
 		content = raw
 	}
 	stateKey := evt.StateKey
+	eventMembership := event.Membership("")
+	if evt.Type == event.StateMember {
+		eventMembership = evt.Content.AsMember().Membership
+		if member == "" && stateKey != nil {
+			member = id.UserID(*stateKey)
+		}
+	}
 	b.bus.Publish(ctx, events.Event{
-		ID:        string(evt.ID),
-		Kind:      kind,
-		RoomID:    evt.RoomID,
-		Actor:     evt.Sender,
-		Type:      evt.Type,
-		StateKey:  stateKey,
-		Timestamp: time.UnixMilli(evt.Timestamp),
-		RoomType:  info.Kind(),
-		IsDM:      info.IsDM(),
-		Encrypted: info.Encrypted,
-		Content:   content,
+		ID:                 string(evt.ID),
+		Kind:               kind,
+		RoomID:             evt.RoomID,
+		Actor:              evt.Sender,
+		Type:               evt.Type,
+		StateKey:           stateKey,
+		Timestamp:          time.UnixMilli(evt.Timestamp),
+		RoomType:           info.Kind(),
+		IsDM:               info.IsDM(),
+		Encrypted:          info.Encrypted,
+		Content:            content,
+		PreviousMembership: previous,
+		Membership:         eventMembership,
+		Member:             member,
 	})
 }
 

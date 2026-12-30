@@ -52,6 +52,12 @@ type Event struct {
 	IsDM      bool
 	Encrypted bool
 	Content   json.RawMessage
+	// Member transitions carry the membership before and after the event. A
+	// kick, unban and leave all end in "leave"; only the transition identifies
+	// what the homeserver accepted.
+	PreviousMembership event.Membership
+	Membership         event.Membership
+	Member             id.UserID
 }
 
 type Handler func(context.Context, Event) error

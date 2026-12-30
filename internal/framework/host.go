@@ -36,6 +36,7 @@ type Host struct {
 	spaceLinks *SpaceLinksAPI
 	actions    *ActionsAPI
 	members    *MembersAPI
+	moderation *ModerationAPI
 	mu         sync.Mutex
 	commands   map[string]CommandSpec
 	groups     []CommandGroupSpec
@@ -54,6 +55,7 @@ func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Ser
 	h.spaceLinks = &SpaceLinksAPI{bot: bot, spaces: sp}
 	h.actions = &ActionsAPI{bot: bot}
 	h.members = &MembersAPI{bot: bot, forced: fj}
+	h.moderation = newModerationAPI(bot, sp, st)
 	return h
 }
 
@@ -64,6 +66,7 @@ func (h *Host) Spaces() *SpaceAPI          { return h.spaceAPI }
 func (h *Host) SpaceLinks() *SpaceLinksAPI { return h.spaceLinks }
 func (h *Host) Actions() *ActionsAPI       { return h.actions }
 func (h *Host) Members() *MembersAPI       { return h.members }
+func (h *Host) Moderation() *ModerationAPI { return h.moderation }
 func (h *Host) Ready() bool                { return h.bot.Ready() }
 
 // Label returns the user-facing name for a room or Space of the given kind.
@@ -106,6 +109,27 @@ func (h *Host) Subscribe(sub events.Subscription) {
 		sub.Name = h.key
 	}
 	h.bus.Subscribe(sub)
+}
+
+// Notify queues a feature-owned plain-text message through the durable outbox.
+// It is intended for an answer to a question the feature has just asked; the
+// message never bypasses encryption or delivery rules.
+func (h *Host) Notify(ctx context.Context, roomID id.RoomID, text string) error {
+	if h.bot.IsProtectedRoom(roomID) {
+		return ErrProtectedRoom
+	}
+	_, err := h.bot.SendText(ctx, roomID, text, matrix.SendOptions{Origin: h.key, Notice: true})
+	return err
+}
+
+// RegisterFollowUp installs a feature-owned, in-memory reply handler. It is
+// for short-lived choices such as the cleanup question after a moderation
+// action. The router runs registered handlers before assistant admission, and
+// the feature remains responsible for binding each answer to its actor/room.
+func (h *Host) RegisterFollowUp(handler FollowUpHandler) {
+	if h.registry != nil && handler != nil {
+		h.registry.AddFollowUp(h.key, handler)
+	}
 }
 
 // ChatTrigger registers an additional assistant address trigger for this

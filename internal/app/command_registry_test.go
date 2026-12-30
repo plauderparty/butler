@@ -12,6 +12,7 @@ import (
 	"github.com/plauderparty/butler/internal/features/botfollow"
 	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
+	"github.com/plauderparty/butler/internal/features/moderation"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
 	"github.com/plauderparty/butler/internal/features/reminder"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
@@ -29,7 +30,7 @@ func TestProductionCommandsRegisterWithSharedGroups(t *testing.T) {
 	log := zerolog.Nop()
 	reg := framework.NewRegistry()
 	features := []framework.Feature{
-		botfollow.New(), memberfollow.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(),
+		botfollow.New(), memberfollow.New(), moderation.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(),
 		voicerooms.New(8), reminder.New(), publicdirectory.New(publicsite.New(fx.Bot, t.TempDir(), log)),
 	}
 	for _, feature := range features {

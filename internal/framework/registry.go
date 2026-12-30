@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/framework/store"
@@ -28,6 +29,15 @@ type RegisteredTrigger struct {
 
 // RegisteredCommand pairs one executable command with the feature that owns
 // its authorization, policy and handler.
+// FollowUpHandler handles a feature-owned pending question in the actor and
+// room where it was asked. A handled answer never reaches the assistant.
+type FollowUpHandler func(ctx context.Context, actor id.UserID, roomID id.RoomID, body string) (handled bool, reply string)
+
+type RegisteredFollowUp struct {
+	Feature string
+	Handler FollowUpHandler
+}
+
 type RegisteredCommand struct {
 	Spec     CommandSpec
 	Manifest Manifest
@@ -47,6 +57,7 @@ type Registry struct {
 	bot       *matrix.Bot
 	store     *store.Store
 	triggers  []RegisteredTrigger
+	followUps []RegisteredFollowUp
 	order     []string
 	wg        sync.WaitGroup
 
@@ -69,6 +80,22 @@ func NewRegistry() *Registry {
 }
 
 func NewStore(app core.App) *store.Store { return store.New(app) }
+
+func (r *Registry) AddFollowUp(feature string, handler FollowUpHandler) {
+	if handler == nil {
+		return
+	}
+	r.mu.Lock()
+	r.followUps = append(r.followUps, RegisteredFollowUp{Feature: feature, Handler: handler})
+	r.mu.Unlock()
+}
+
+// FollowUps returns a stable snapshot of feature reply handlers.
+func (r *Registry) FollowUps() []RegisteredFollowUp {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]RegisteredFollowUp(nil), r.followUps...)
+}
 
 // Add validates and stores a feature. Register/host wiring happens separately
 // so the app can construct all framework services first.
