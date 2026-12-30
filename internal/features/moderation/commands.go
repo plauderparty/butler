@@ -156,12 +156,14 @@ func (f *Feature) cmdUnban(ctx context.Context, c *framework.CommandContext) (fr
 	if err != nil {
 		return framework.Response{}, err
 	}
-	removed := 0
+	removed, pending := 0, 0
 	for _, policy := range bans {
 		if policy.UserID == userID && policy.ScopeKind == kind && policy.ScopeID == scopeID {
-			if err := f.host.Moderation().DeletePolicy(ctx, policy.ID); err == nil {
-				f.withdrawBan(ctx, policy)
+			_, _, failed, _ := f.expireBan(ctx, policy)
+			if failed == 0 {
 				removed++
+			} else {
+				pending++
 			}
 		}
 	}
@@ -187,7 +189,11 @@ func (f *Feature) cmdUnban(ctx context.Context, c *framework.CommandContext) (fr
 	if removed == 0 {
 		return framework.Response{Text: "No matching Butler moderation ban was found; nothing changed."}, nil
 	}
-	return framework.Response{Text: fmt.Sprintf("Lifted %d moderation ban polic%s for %s in %s.", removed, plural(removed, "y", "ies"), userID, f.host.Label(kind, scopeID))}, nil
+	text := fmt.Sprintf("Lifted %d moderation ban polic%s for %s in %s.", removed, plural(removed, "y", "ies"), userID, f.host.Label(kind, scopeID))
+	if pending > 0 {
+		text += fmt.Sprintf("\n%d withdrawal(s) could not finish yet and will be retried.", pending)
+	}
+	return framework.Response{Text: text}, nil
 }
 
 func plural(n int, one, many string) string {
@@ -376,6 +382,9 @@ func (f *Feature) cmdBans(ctx context.Context, c *framework.CommandContext) (fra
 	lines := make([]string, 0)
 	for _, policy := range bans {
 		if policy.ScopeKind != kind || policy.ScopeID != scopeID {
+			continue
+		}
+		if !policy.ExpiresAt.IsZero() && !policy.ExpiresAt.After(f.now().UTC()) {
 			continue
 		}
 		until := "permanent"

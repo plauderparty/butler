@@ -417,7 +417,7 @@ func (f *Feature) enforceBan(ctx context.Context, policy framework.ModerationPol
 	return
 }
 
-func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPolicy) (lifted, kept, failed int, lastErr error) {
+func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPolicy, remaining []framework.ModerationPolicy) (lifted, kept, failed int, lastErr error) {
 	rooms, err := f.coveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
 	if err != nil {
 		// If hierarchy is unavailable, still try the originating scope room.
@@ -435,7 +435,6 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			rooms = append(rooms, roomID)
 		}
 	}
-	remaining, _ := f.policies(ctx, framework.ModerationBan)
 	for _, roomID := range rooms {
 		if ctx.Err() != nil {
 			failed++
@@ -452,13 +451,7 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			if other.UserID != policy.UserID {
 				continue
 			}
-			covered := false
-			if other.ScopeKind == framework.KindRoom {
-				covered = other.ScopeID == roomID
-			} else {
-				covered = f.host.Moderation().Covers(other.ScopeID, roomID)
-			}
-			if covered {
+			if f.host.Moderation().Covers(other.ScopeID, roomID) {
 				break
 			}
 			other = nil
@@ -492,6 +485,44 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 		lifted++
 	}
 	return
+}
+
+// retireBan withdraws room bans while treating this policy as already absent
+// from the active set. The policy row is deleted only after every required
+// withdrawal succeeded; a failed withdrawal leaves it as a retryable obligation.
+func (f *Feature) retireBan(ctx context.Context, policy framework.ModerationPolicy) (lifted, kept, failed int, lastErr error) {
+	all, err := f.policies(ctx, framework.ModerationBan)
+	if err != nil {
+		return 0, 0, 1, err
+	}
+	remaining := make([]framework.ModerationPolicy, 0, len(all))
+	for _, other := range all {
+		if other.ID != policy.ID {
+			remaining = append(remaining, other)
+		}
+	}
+	lifted, kept, failed, lastErr = f.withdrawBan(ctx, policy, remaining)
+	if failed == 0 {
+		if err := f.host.Moderation().DeletePolicy(ctx, policy.ID); err != nil {
+			return lifted, kept, 1, err
+		}
+	}
+	return lifted, kept, failed, lastErr
+}
+
+// expireBan marks a policy inactive before attempting withdrawal. If Matrix is
+// temporarily unavailable the expired row remains as unfinished work and the
+// reconciler retries it without ever treating the ban as active again.
+func (f *Feature) expireBan(ctx context.Context, policy framework.ModerationPolicy) (int, int, int, error) {
+	if policy.ExpiresAt.IsZero() || policy.ExpiresAt.After(f.now().UTC()) {
+		policy.ExpiresAt = f.now().UTC()
+		var err error
+		policy, err = f.host.Moderation().SavePolicy(ctx, policy)
+		if err != nil {
+			return 0, 0, 1, err
+		}
+	}
+	return f.retireBan(ctx, policy)
 }
 
 func (f *Feature) enforceKick(ctx context.Context, policy framework.ModerationPolicy) (removed, skipped, failed int, lastErr error) {
@@ -548,8 +579,7 @@ func (f *Feature) reconcile(ctx context.Context) {
 			continue
 		}
 		if !policy.ExpiresAt.IsZero() && !now.Before(policy.ExpiresAt) {
-			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
-			f.withdrawBan(ctx, policy)
+			f.retireBan(ctx, policy)
 			continue
 		}
 		f.enforceBan(ctx, policy)
@@ -675,9 +705,8 @@ func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 			removed := false
 			for _, policy := range bans {
 				if policy.UserID == target && policy.ScopeID == scopeID && policy.ScopeKind == kind {
-					_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
-					f.withdrawBan(ctx, policy)
-					removed = true
+					_, _, failed, _ := f.expireBan(ctx, policy)
+					removed = removed || failed == 0
 				}
 			}
 			if removed {
@@ -708,8 +737,7 @@ func (f *Feature) observedUnban(evt framework.Event, target id.UserID) {
 	}
 	for _, policy := range bans {
 		if policy.UserID == target && policy.ScopeID == candidate.ScopeID && policy.ScopeKind == candidate.ScopeKind {
-			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
-			f.withdrawBan(ctx, policy)
+			_, _, _, _ = f.expireBan(ctx, policy)
 		}
 	}
 	f.Wake()

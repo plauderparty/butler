@@ -87,6 +87,13 @@ func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 	}
 	events, next, err := f.host.Moderation().History(ctx, roomID, progress.Token, 100)
 	if err != nil {
+		if job.Attempts+1 >= 8 {
+			progress.Failed++
+			progress.RoomIndex++
+			progress.Token = ""
+			f.saveCleanupProgress(ctx, job, progress, 0)
+			return
+		}
 		f.retryCleanup(ctx, job, progress, err)
 		return
 	}
