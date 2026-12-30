@@ -123,8 +123,9 @@ type Response struct {
 type CommandHandler func(context.Context, *CommandContext) (Response, error)
 
 // ParameterType controls how a command parameter is parsed and described.
-// Parameters are single Matrix-safe tokens; free-form text is deliberately not
-// accepted because the same definitions drive the command line and assistant.
+// Most parameters are single Matrix-safe tokens. A trailing text parameter
+// carries bounded plain text and is never interpreted as markup, mentions or
+// command syntax.
 type ParameterType string
 
 const (
@@ -136,6 +137,9 @@ const (
 	// be the last parameter of a command and is canonicalised as a
 	// comma-separated list.
 	ParameterList ParameterType = "list"
+	// ParameterText consumes the remaining words as one bounded plain-text
+	// value. It must be the last parameter.
+	ParameterText ParameterType = "text"
 )
 
 // MaxListParameterItems bounds the number of entries one list parameter may
@@ -144,6 +148,9 @@ const MaxListParameterItems = 50
 
 // MaxParameterValueRunes bounds one command argument token.
 const MaxParameterValueRunes = 255
+
+// MaxTextParameterRunes bounds trailing plain-text arguments.
+const MaxTextParameterRunes = 500
 
 // Model prompt bounds. Model-facing metadata is separate from the human CLI
 // Summary fields so help text can stay expressive while the model receives
@@ -312,6 +319,20 @@ func (s CommandSpec) ValidateArguments(input map[string]string) (Arguments, erro
 			out[p.Name] = strings.Join(items, ",")
 			continue
 		}
+		if p.Type == ParameterText {
+			value := strings.Join(strings.Fields(raw), " ")
+			if value == "" {
+				return nil, fmt.Errorf("%s must not be empty", p.Name)
+			}
+			if len([]rune(value)) > MaxTextParameterRunes {
+				return nil, fmt.Errorf("%s must contain at most %d characters", p.Name, MaxTextParameterRunes)
+			}
+			if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+				return nil, fmt.Errorf("%s must not contain control characters", p.Name)
+			}
+			out[p.Name] = value
+			continue
+		}
 		if len([]rune(raw)) > MaxParameterValueRunes || strings.IndexFunc(raw, func(r rune) bool {
 			return r == '\n' || r == '\r' || r == '\t' || r == '\x00' || r == 0x7f
 		}) >= 0 || (!p.Phrases && strings.ContainsAny(raw, " \t\r\n")) {
@@ -477,6 +498,13 @@ func ValidateParameters(parameters []Parameter) error {
 		case ParameterList:
 			if i != len(parameters)-1 {
 				return fmt.Errorf("list parameter %s must be last", p.Name)
+			}
+			if len(p.Values) > 0 {
+				return fmt.Errorf("parameter %s: values require enum type", p.Name)
+			}
+		case ParameterText:
+			if i != len(parameters)-1 {
+				return fmt.Errorf("text parameter %s must be last", p.Name)
 			}
 			if len(p.Values) > 0 {
 				return fmt.Errorf("parameter %s: values require enum type", p.Name)

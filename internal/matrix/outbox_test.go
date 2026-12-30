@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/pb"
+	"github.com/plauderparty/butler/internal/recordutil"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -312,4 +314,99 @@ func mustRecord(t *testing.T, b *Bot, evt *event.Event) *core.Record {
 		t.Fatalf("lookup inbox: %v", err)
 	}
 	return rec
+}
+
+type deliveryGuardFunc func(context.Context, id.RoomID, id.UserID, string) (bool, string, error)
+
+func (f deliveryGuardFunc) CheckDelivery(ctx context.Context, room id.RoomID, recipient id.UserID, feature string) (bool, string, error) {
+	return f(ctx, room, recipient, feature)
+}
+
+func TestMentionNotificationEscapesContentAndSettlesWithoutDestination(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$sent:example.org"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!room:example.org")
+	recipient := id.UserID("@alice:example.org")
+	if err := b.QueueMentionInTx(app, roomID, recipient, "timers", "Time's up!", `<a href="https://matrix.to/#/@bob:example.org">@bob</a>`); err != nil {
+		t.Fatalf("queue mention: %v", err)
+	}
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:room}", map[string]any{"room": string(roomID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content event.MessageEventContent
+	recordutil.DecodeJSON(rec, pb.FieldContent, &content)
+	if !strings.Contains(content.Body, "@alice Time's up!") || !strings.Contains(content.Body, "@bob</a>") {
+		t.Fatalf("plain body = %q", content.Body)
+	}
+	if strings.Contains(content.FormattedBody, "<a href=\"https://matrix.to/#/@bob") {
+		t.Fatalf("content was interpreted as HTML: %q", content.FormattedBody)
+	}
+	if !strings.Contains(content.FormattedBody, "&lt;a href=") ||
+		content.Mentions == nil || len(content.Mentions.UserIDs) != 1 || content.Mentions.UserIDs[0] != recipient {
+		t.Fatalf("formatted content or mentions wrong: %q, %+v", content.FormattedBody, content.Mentions)
+	}
+
+	b.SetDeliveryGuard(deliveryGuardFunc(func(context.Context, id.RoomID, id.UserID, string) (bool, string, error) {
+		return true, "recipient left", nil
+	}))
+	b.outbox.sendOne(context.Background(), rec)
+	if requests.Load() != 0 {
+		t.Fatalf("skipped notification reached the homeserver: %d requests", requests.Load())
+	}
+	if _, err := app.FindRecordById(pb.CollectionOutbox, rec.Id); err == nil {
+		t.Fatal("skipped notification was retained")
+	}
+}
+
+func TestConditionalNotificationRetriesGuardFailure(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$sent:example.org"}`))
+	}))
+	defer server.Close()
+
+	b, app := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!room:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	if err := b.QueueMentionInTx(app, roomID, "@alice:example.org", "timers", "Time is up", ""); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:room}", map[string]any{"room": string(roomID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetDeliveryGuard(deliveryGuardFunc(func(context.Context, id.RoomID, id.UserID, string) (bool, string, error) {
+		return false, "", errors.New("homeserver unavailable")
+	}))
+	b.outbox.sendOne(context.Background(), rec)
+	rec, err = app.FindRecordById(pb.CollectionOutbox, rec.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.GetString(pb.FieldStatus) != pb.OutboxFailed || requests.Load() != 0 {
+		t.Fatalf("guard failure status=%q requests=%d", rec.GetString(pb.FieldStatus), requests.Load())
+	}
+	rec.Set(pb.FieldStatus, pb.OutboxPending)
+	if err := app.Save(rec); err != nil {
+		t.Fatal(err)
+	}
+	b.SetDeliveryGuard(deliveryGuardFunc(func(context.Context, id.RoomID, id.UserID, string) (bool, string, error) {
+		return false, "", nil
+	}))
+	b.outbox.sendOne(context.Background(), rec)
+	if requests.Load() != 1 {
+		rec, _ = app.FindRecordById(pb.CollectionOutbox, rec.Id)
+		t.Fatalf("retried notification requests = %d; status=%q err=%q", requests.Load(),
+			rec.GetString(pb.FieldStatus), rec.GetString(pb.FieldLastError))
+	}
 }

@@ -69,6 +69,8 @@ func upInitial(app core.App) error {
 		text(pb.FieldLastError, false),
 		text(pb.FieldSentEventID, false),
 		text(pb.FieldCreatedBy, false),
+		text(pb.FieldDeliveryRecipient, false),
+		text(pb.FieldDeliveryFeature, false),
 	)
 	outbox.AddIndex("idx_outbox_txn", true, "txn_id", "")
 	outbox.AddIndex("idx_outbox_status", false, "status,next_attempt_at", "")
@@ -157,11 +159,28 @@ func upInitial(app core.App) error {
 	)
 	jobs.AddIndex("idx_framework_jobs_unique", true, "feature,queue,dedupe_key", "")
 	jobs.AddIndex("idx_framework_jobs_due", false, "feature,queue,status,next_attempt_at", "")
-	return createCollection(app, jobs)
+	if err := createCollection(app, jobs); err != nil {
+		return err
+	}
+
+	scheduled := core.NewBaseCollection(pb.CollectionScheduled)
+	scheduled.Fields.Add(
+		text(pb.FieldFeature, true),
+		text(pb.FieldScheduledKey, true),
+		text(pb.FieldRoomID, true),
+		text(pb.FieldUserID, true),
+		date(pb.FieldDueAt),
+		text(pb.FieldLead, false),
+		text(pb.FieldText, false),
+	)
+	scheduled.AddIndex("idx_framework_scheduled_unique", true, "feature,dedupe_key", "")
+	scheduled.AddIndex("idx_framework_scheduled_due", false, "due_at", "")
+	return createCollection(app, scheduled)
 }
 
 func downInitial(app core.App) error {
 	for _, name := range []string{
+		pb.CollectionScheduled,
 		pb.CollectionFrameworkJobs,
 		pb.CollectionFeatureState,
 		pb.CollectionFeaturePolicies,

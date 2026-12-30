@@ -30,6 +30,7 @@ const (
 	CollectionFeaturePolicies = "feature_policies"
 	CollectionFeatureState    = "feature_state"
 	CollectionFrameworkJobs   = "framework_jobs"
+	CollectionScheduled       = "framework_scheduled"
 )
 
 const (
@@ -111,6 +112,10 @@ const (
 	FieldNextAttemptAt = "next_attempt_at"
 	FieldCreatedBy     = "created_by"
 	FieldSentEventID   = "sent_event_id"
+
+	// Conditional notification delivery. Ordinary replies leave both empty.
+	FieldDeliveryRecipient = "delivery_recipient"
+	FieldDeliveryFeature   = "delivery_feature"
 
 	// Replaceable-message lifecycle. Ordinary outbox rows leave these empty.
 	FieldMessageOperation   = "message_operation"
@@ -195,6 +200,15 @@ const (
 	JobDone    = "done"
 	JobSkipped = "skipped"
 	JobFailed  = "failed"
+)
+
+// framework_scheduled fields. Rows are pending obligations only and disappear
+// when dispatched to the outbox or removed.
+const (
+	FieldScheduledKey = "dedupe_key"
+	FieldDueAt        = "due_at"
+	FieldLead         = "lead"
+	FieldText         = "text"
 )
 
 const (

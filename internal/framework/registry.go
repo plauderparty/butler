@@ -31,6 +31,7 @@ type Registry struct {
 	manifests map[string]Manifest
 	commands  map[string]map[string]CommandSpec
 	hosts     map[string]*Host
+	bot       *matrix.Bot
 	store     *store.Store
 	triggers  []RegisteredTrigger
 	order     []string
@@ -104,8 +105,12 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 	}
 	r.mu.Lock()
 	r.triggers = registeredTriggers
+	r.bot = bot
 	r.store = st
 	r.mu.Unlock()
+	if bot != nil {
+		bot.SetDeliveryGuard(newDeliveryGuard(bot, st, r))
+	}
 	return nil
 }
 

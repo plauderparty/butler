@@ -189,6 +189,12 @@ func (h *Host) Documents(namespace string) *FeatureDocuments {
 	return &FeatureDocuments{store: h.store, feature: h.key, namespace: namespace}
 }
 
+// ScheduledMessages returns this feature's pending recipient notifications.
+// Due rows are dispatched by the framework's PocketBase cron job.
+func (h *Host) ScheduledMessages() *ScheduledMessagesAPI {
+	return &ScheduledMessagesAPI{store: h.store, feature: h.key}
+}
+
 type FeatureDocuments struct {
 	store     *store.Store
 	feature   string

@@ -127,6 +127,9 @@ func responseSchema(commands []catalogCommand) map[string]any {
 				if p.Type == framework.ParameterEnum {
 					prop["enum"] = append([]string(nil), p.Values...)
 				}
+				if p.Type == framework.ParameterText {
+					prop["maxLength"] = framework.MaxTextParameterRunes
+				}
 				argsProperties[p.Name] = prop
 				argsOrder = append(argsOrder, p.Name)
 				if p.Required {

@@ -49,17 +49,48 @@ func NewOutbox(b *Bot) *Outbox {
 	}
 }
 
+// EnqueueOptions marks a message whose delivery depends on current Matrix
+// state. Ordinary command replies leave these empty.
+type EnqueueOptions struct {
+	Recipient id.UserID
+	Feature   string
+}
+
 // Enqueue stores a message and wakes the sender. The returned transaction ID
 // identifies the row for auditing.
-func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string) (string, error) {
-	rec, err := o.newRecord(o.bot.app, roomID, evtType, content, origin, pb.MessageSend)
+func (o *Outbox) Enqueue(roomID id.RoomID, evtType event.Type, content any, origin string, opts ...EnqueueOptions) (string, error) {
+	var opt EnqueueOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	txnID, err := o.EnqueueInTx(o.bot.app, roomID, evtType, content, origin, opt)
 	if err != nil {
 		return "", err
 	}
-	if err := o.bot.app.Save(rec); err != nil {
+	o.wakeUp()
+	return txnID, nil
+}
+
+// EnqueueInTx inserts a message using the caller's transaction. It does not
+// wake the sender because the row is not visible until that transaction
+// commits.
+func (o *Outbox) EnqueueInTx(
+	app core.App,
+	roomID id.RoomID,
+	evtType event.Type,
+	content any,
+	origin string,
+	opts EnqueueOptions,
+) (string, error) {
+	rec, err := o.newRecord(app, roomID, evtType, content, origin, pb.MessageSend)
+	if err != nil {
+		return "", err
+	}
+	rec.Set(pb.FieldDeliveryRecipient, string(opts.Recipient))
+	rec.Set(pb.FieldDeliveryFeature, opts.Feature)
+	if err := app.Save(rec); err != nil {
 		return "", fmt.Errorf("queue message: %w", err)
 	}
-	o.wakeUp()
 	return rec.GetString(pb.FieldTxnID), nil
 }
 
@@ -177,6 +208,25 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	rec = claimed
 
 	roomID := id.RoomID(rec.GetString(pb.FieldRoomID))
+	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if feature := rec.GetString(pb.FieldDeliveryFeature); feature != "" {
+		guard := o.bot.deliveryGuard()
+		if guard == nil {
+			o.fail(rec.Id, fmt.Errorf("conditional delivery has no guard"), false)
+			return
+		}
+		skip, reason, err := guard.CheckDelivery(sendCtx, roomID,
+			id.UserID(rec.GetString(pb.FieldDeliveryRecipient)), feature)
+		if err != nil {
+			o.fail(rec.Id, fmt.Errorf("check delivery eligibility: %w", err), false)
+			return
+		}
+		if skip {
+			o.settle(rec.Id, reason)
+			return
+		}
+	}
 	operation := rec.GetString(pb.FieldMessageOperation)
 	if operation == pb.MessageEdit {
 		kind, err := o.classifyEdit(o.bot.app, rec)
@@ -190,8 +240,6 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 		}
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
 	var eventID id.EventID
 	switch operation {
 	case pb.MessageRedact:
@@ -339,6 +387,23 @@ func (o *Outbox) fail(recID string, err error, permanent bool) bool {
 		Msg("outbox message dead-lettered")
 	o.messageDead(recID)
 	return true
+}
+
+// settle removes a conditional notification that no longer has a destination.
+// Unlike a failed send it has no retry or lifecycle fallback to preserve.
+func (o *Outbox) settle(recID, reason string) {
+	err := o.bot.app.RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindRecordById(pb.CollectionOutbox, recID)
+		if err != nil {
+			return err
+		}
+		return tx.Delete(rec)
+	})
+	if err != nil {
+		o.log.Warn().Err(err).Str("outbox_id", recID).Msg("failed to settle undeliverable notification")
+		return
+	}
+	o.log.Info().Str("outbox_id", recID).Str("reason", reason).Msg("notification skipped")
 }
 
 func (o *Outbox) cancel(recID, reason string) {

@@ -201,23 +201,30 @@ func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool,
 }
 
 func parseCLIArguments(spec framework.CommandSpec, positional []string) (framework.Arguments, error) {
-	listIndex := -1
-	if len(spec.Parameters) > 0 && spec.Parameters[len(spec.Parameters)-1].Type == framework.ParameterList {
-		listIndex = len(spec.Parameters) - 1
+	tailIndex := -1
+	if len(spec.Parameters) > 0 {
+		last := spec.Parameters[len(spec.Parameters)-1].Type
+		if last == framework.ParameterList || last == framework.ParameterText {
+			tailIndex = len(spec.Parameters) - 1
+		}
 	}
 	fixed := len(spec.Parameters)
-	if listIndex >= 0 {
-		fixed = listIndex
+	if tailIndex >= 0 {
+		fixed = tailIndex
 	}
-	if len(positional) > fixed && listIndex < 0 {
+	if len(positional) > fixed && tailIndex < 0 {
 		return nil, errors.New("too many arguments")
 	}
 	input := make(map[string]string, len(spec.Parameters))
 	for i := 0; i < fixed && i < len(positional); i++ {
 		input[spec.Parameters[i].Name] = positional[i]
 	}
-	if listIndex >= 0 && len(positional) > fixed {
-		input[spec.Parameters[listIndex].Name] = strings.Join(positional[fixed:], ",")
+	if tailIndex >= 0 && len(positional) > fixed {
+		separator := ","
+		if spec.Parameters[tailIndex].Type == framework.ParameterText {
+			separator = " "
+		}
+		input[spec.Parameters[tailIndex].Name] = strings.Join(positional[fixed:], separator)
 	}
 	return spec.ValidateArguments(input)
 }

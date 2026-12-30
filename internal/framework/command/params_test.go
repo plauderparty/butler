@@ -34,3 +34,41 @@ func TestListParameterConsumesRemainingPositionalArguments(t *testing.T) {
 		t.Fatal("control character list argument accepted")
 	}
 }
+
+func TestTextParameterConsumesRemainingWords(t *testing.T) {
+	spec := framework.CommandSpec{
+		Name: "set", Summary: "set", Effect: framework.EffectChange,
+		Handler: func(context.Context, *framework.CommandContext) (framework.Response, error) {
+			return framework.Response{}, nil
+		},
+		Parameters: []framework.Parameter{
+			{Name: "duration", Summary: "duration", Type: framework.ParameterWord, Required: true},
+			{Name: "content", Summary: "content", Type: framework.ParameterText},
+		},
+	}
+	args, err := parseCLIArguments(spec, []string{"10m", "take", "the", "pizza", "out"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args.String("duration") != "10m" || args.String("content") != "take the pizza out" {
+		t.Fatalf("parsed args = %+v", args)
+	}
+	args, err = parseCLIArguments(spec, []string{"10m"})
+	if err != nil || args.String("content") != "" {
+		t.Fatalf("optional text = %+v, %v", args, err)
+	}
+	args, err = spec.ValidateArguments(map[string]string{
+		"duration": "10m", "content": "  <b>not markup</b>\n second line  ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args.String("content") != "<b>not markup</b> second line" {
+		t.Fatalf("canonical text = %q", args.String("content"))
+	}
+	if _, err := spec.ValidateArguments(map[string]string{
+		"duration": "10m", "content": string(make([]byte, 501)),
+	}); err == nil {
+		t.Fatal("overlong text accepted")
+	}
+}

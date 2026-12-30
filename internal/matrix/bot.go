@@ -73,6 +73,9 @@ type Bot struct {
 	outbox *Outbox
 	joins  *JoinQueue
 
+	deliveryMu sync.RWMutex
+	delivery   DeliveryGuard
+
 	onConnectedMu sync.RWMutex
 	onConnected   []func(context.Context) error
 	onReadyMu     sync.RWMutex

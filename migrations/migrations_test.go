@@ -20,6 +20,7 @@ func TestBaselineSchema(t *testing.T) {
 		pb.CollectionSettings, pb.CollectionState, pb.CollectionInbox,
 		pb.CollectionOutbox, pb.CollectionCryptoStatus,
 		pb.CollectionFeatureSettings, pb.CollectionFeaturePolicies, pb.CollectionFeatureState, pb.CollectionFrameworkJobs,
+		pb.CollectionScheduled,
 	} {
 		if _, err := app.FindCollectionByNameOrId(name); err != nil {
 			t.Errorf("missing collection %s: %v", name, err)
@@ -37,12 +38,13 @@ func TestBaselineSchema(t *testing.T) {
 	for _, field := range []string{
 		pb.FieldMessageOperation, pb.FieldMessageState, pb.FieldMessageParent,
 		pb.FieldMessageFinalAction, pb.FieldMessageFinal, pb.FieldMessageTarget,
+		pb.FieldDeliveryRecipient, pb.FieldDeliveryFeature,
 	} {
 		if outbox.Fields.GetByName(field) == nil {
 			t.Errorf("outbox is missing replaceable-message field %s", field)
 		}
 	}
-	for _, name := range []string{pb.CollectionSettings, pb.CollectionFeatureSettings, pb.CollectionFeaturePolicies, pb.CollectionFeatureState, pb.CollectionFrameworkJobs} {
+	for _, name := range []string{pb.CollectionSettings, pb.CollectionFeatureSettings, pb.CollectionFeaturePolicies, pb.CollectionFeatureState, pb.CollectionFrameworkJobs, pb.CollectionScheduled} {
 		c, err := app.FindCollectionByNameOrId(name)
 		if err != nil {
 			t.Fatal(err)
