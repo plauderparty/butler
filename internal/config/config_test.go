@@ -3,6 +3,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,6 +29,18 @@ func TestLoadRejectsInvalidEventMode(t *testing.T) {
 	t.Setenv("MATRIX_APPSERVICE_EVENT_MODE", "invalid")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected invalid event mode error")
+	}
+}
+
+func TestLoadDirectoryStaleErrorReportsBothBounds(t *testing.T) {
+	t.Setenv("PUBLIC_DIRECTORY_REFRESH_SECONDS", "30")
+	t.Setenv("PUBLIC_DIRECTORY_STALE_SECONDS", "120")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected stale directory lifetime above one minute to fail")
+	}
+	if !strings.Contains(err.Error(), "between PUBLIC_DIRECTORY_REFRESH_SECONDS (30) and 60") {
+		t.Fatalf("error = %q, want both configured lower bound and maximum", err)
 	}
 }
 

@@ -406,7 +406,7 @@ func (d *Directory) validate() error {
 		return fmt.Errorf("PUBLIC_DIRECTORY_REFRESH_SECONDS must be between %d and %d", MinDirectoryRefreshSeconds, MaxDirectoryRefreshSeconds)
 	}
 	if !ValidDirectoryStaleSeconds(d.StaleSeconds, d.RefreshSeconds) {
-		return errors.New("PUBLIC_DIRECTORY_STALE_SECONDS must be >= PUBLIC_DIRECTORY_REFRESH_SECONDS")
+		return fmt.Errorf("PUBLIC_DIRECTORY_STALE_SECONDS (%d) must be between PUBLIC_DIRECTORY_REFRESH_SECONDS (%d) and %d", d.StaleSeconds, d.RefreshSeconds, MaxDirectoryRefreshSeconds)
 	}
 	if !ValidDirectoryMaxEntries(d.MaxEntries) {
 		return fmt.Errorf("PUBLIC_DIRECTORY_MAX_ENTRIES must be between %d and %d", MinDirectoryMaxEntries, MaxDirectoryMaxEntries)
