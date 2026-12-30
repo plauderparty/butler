@@ -37,6 +37,16 @@ var scheduledFilter = pb.And(
 	pb.Eq(pb.FieldScheduledKey, "k"),
 )
 
+// emptyWhenNoRows normalizes "nothing found" across database drivers and
+// PocketBase query helpers. Pending obligations are optional, so no rows is an
+// empty work queue rather than a failed read.
+func emptyWhenNoRows(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 func scheduledFromRecord(rec *core.Record) ScheduledMessage {
 	var m ScheduledMessage
 	m.Feature = rec.GetString(pb.FieldFeature)
@@ -84,7 +94,7 @@ func (s *Store) PutScheduled(ctx context.Context, m ScheduledMessage) error {
 func (s *Store) ListScheduled(ctx context.Context, feature string) ([]ScheduledMessage, error) {
 	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionScheduled,
 		pb.Eq(pb.FieldFeature, "f"), pb.FieldDueAt, 10000, 0, dbx.Params{"f": feature})
-	if err != nil {
+	if err := emptyWhenNoRows(err); err != nil {
 		return nil, err
 	}
 	out := make([]ScheduledMessage, 0, len(records))
@@ -145,7 +155,7 @@ func (s *Store) DueScheduled(ctx context.Context, now time.Time, limit int) ([]S
 	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionScheduled,
 		pb.FieldDueAt+" <= {:now}", pb.FieldDueAt, limit, 0,
 		dbx.Params{"now": pb.FilterDate(now.UTC())})
-	if err != nil {
+	if err := emptyWhenNoRows(err); err != nil {
 		return nil, err
 	}
 	out := make([]ScheduledMessage, 0, len(records))

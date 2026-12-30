@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -74,5 +75,25 @@ func TestDeleteScheduledExactDoesNotRemoveReplacement(t *testing.T) {
 	}
 	if items, err := st.ListScheduled(ctx, "timers"); err != nil || len(items) != 1 {
 		t.Fatalf("replacement missing: %+v, %v", items, err)
+	}
+}
+
+func TestScheduledEmptyReadsAreNotFailures(t *testing.T) {
+	if err := emptyWhenNoRows(sql.ErrNoRows); err != nil {
+		t.Fatalf("no rows reported as failure: %v", err)
+	}
+	boom := errors.New("database unavailable")
+	if err := emptyWhenNoRows(boom); !errors.Is(err, boom) {
+		t.Fatalf("real database error was swallowed: %v", err)
+	}
+	st := newTestStore(t)
+	ctx := context.Background()
+	items, err := st.ListScheduled(ctx, "reminder")
+	if err != nil || len(items) != 0 {
+		t.Fatalf("empty list = %+v, %v", items, err)
+	}
+	due, err := st.DueScheduled(ctx, time.Now().UTC(), 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("empty due = %+v, %v", due, err)
 	}
 }
