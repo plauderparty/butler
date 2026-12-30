@@ -112,46 +112,23 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 			}
 		}
 	}
+	// Matrix account data is current state, not a separate durable list. Apply
+	// it directly to known room projections and let later room events update
+	// rooms discovered after this account-data event.
 	b.roomsMu.Lock()
-	previous := b.accountDirect
-	if previous == nil {
-		previous = make(map[id.RoomID]struct{})
-	}
-	b.accountDirect = next
-	b.roomsMu.Unlock()
-
-	directIDs := make([]id.RoomID, 0, len(next))
-	for roomID := range next {
-		directIDs = append(directIDs, roomID)
-		b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
+	for roomID, info := range b.rooms {
+		if _, direct := next[roomID]; direct {
 			info.IsDirect = true
 			if info.Type == "" || info.Type == pb.RoomTypeRoom {
 				info.Type = pb.RoomTypeDM
 			}
-		})
-	}
-	for roomID := range previous {
-		if _, stillDirect := next[roomID]; stillDirect {
-			continue
+		} else if info.IsDirect && info.Type == pb.RoomTypeDM {
+			info.IsDirect = false
+			info.Type = pb.RoomTypeRoom
 		}
-		b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
-			if info.IsDirect && info.Type == pb.RoomTypeDM {
-				info.IsDirect = false
-				info.Type = pb.RoomTypeRoom
-			}
-		})
 	}
-	sort.Slice(directIDs, func(i, j int) bool { return directIDs[i] < directIDs[j] })
-	raw := make([]string, len(directIDs))
-	for i, roomID := range directIDs {
-		raw[i] = string(roomID)
-	}
-	if err := pb.SetState(b.app, stateAccountDirect, raw); err != nil {
-		b.log.Warn().Err(err).Msg("failed to persist direct-chat account data")
-	}
+	b.roomsMu.Unlock()
 }
-
-const stateAccountDirect = "matrix.direct_rooms"
 
 func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
 	source := pb.InboxSourceSync
@@ -320,19 +297,15 @@ func (b *Bot) JoinedMembers(roomID id.RoomID) []id.UserID {
 
 func (b *Bot) applyStickyCallMemberEvent(evt *event.Event) bool {
 	var changed bool
-	snap := b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
+	b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
 		changed = applyStickyCallMember(info, evt, time.Now())
 	})
-	if changed {
-		b.persistRoom(snap)
-	}
 	return changed
 }
 
-// UpdateRoomMeta applies an internal bookkeeping change and persists it.
+// UpdateRoomMeta applies an internal bookkeeping change to the disposable cache.
 func (b *Bot) UpdateRoomMeta(roomID id.RoomID, fn func(*RoomInfo)) {
-	snap := b.mutateRoom(roomID, fn)
-	b.persistRoom(snap)
+	b.mutateRoom(roomID, fn)
 }
 
 // RoomIDs returns all cached room IDs in deterministic order.

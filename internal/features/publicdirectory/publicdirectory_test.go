@@ -20,7 +20,6 @@ import (
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/publicsite"
-	"github.com/plauderparty/butler/internal/recordutil"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
 	"github.com/plauderparty/butler/internal/spaces"
 	"github.com/plauderparty/butler/internal/testsupport"
@@ -519,17 +518,6 @@ func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 	testsupport.JoinRule(t, fx.fx.Bot, channel, event.JoinRuleRestricted, fx.root)
 	testsupport.Child(t, fx.fx.Bot, fx.root, channel, true)
 
-	rec, err := fx.fx.App.FindFirstRecordByFilter(pb.CollectionRooms,
-		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(channel)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules matrix.JoinRules
-	recordutil.DecodeJSON(rec, pb.FieldJoinRules, &rules)
-	if rules.Rule != event.JoinRuleRestricted || len(rules.Allows) != 1 || rules.Allows[0] != fx.root {
-		t.Fatalf("persisted join rules = %+v", rules)
-	}
-
 	failing := id.RoomID("!failing:test")
 	testsupport.Room(t, fx.fx.Bot, failing, "Failing", "room", event.JoinRulePublic, fx.owner, map[id.UserID]int{fx.owner: 100})
 	testsupport.Child(t, fx.fx.Bot, fx.root, failing, true)
@@ -556,29 +544,6 @@ func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 		t.Fatalf("channel with failed metadata refresh was trusted: %+v", entry)
 	}
 
-	rec, err = fx.fx.App.FindFirstRecordByFilter(pb.CollectionRooms,
-		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(channel)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rules = matrix.JoinRules{}
-	recordutil.DecodeJSON(rec, pb.FieldJoinRules, &rules)
-	if rules.Rule != event.JoinRuleInvite || len(rules.Allows) != 0 {
-		t.Fatalf("refreshed join rules = %+v", rules)
-	}
-
-	// A later successful metadata refresh clears the fail-closed state.
-	hs.SetStateStatus(failing, 0)
-	hs.SetRoomState(failing, testsupport.FakeStateEvent{
-		Type: event.StateJoinRules.Type, StateKey: "", Sender: fx.owner,
-		Content: map[string]any{"join_rule": string(event.JoinRulePublic)},
-	})
-	if err := fx.fx.Bot.RefreshRoomMetadata(context.Background(), failing); err != nil {
-		t.Fatal(err)
-	}
-	if entry := child(buildSnapshot(t, fx.f), failing); entry == nil {
-		t.Fatalf("recovered room not listed after metadata refresh: %+v", entry)
-	}
 }
 
 func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {

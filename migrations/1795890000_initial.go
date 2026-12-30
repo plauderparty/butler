@@ -38,65 +38,6 @@ func upInitial(app core.App) error {
 		return err
 	}
 
-	users := core.NewBaseCollection(pb.CollectionUsers)
-	users.Fields.Add(
-		text(pb.FieldMXID, true),
-		text(pb.FieldDisplayName, false),
-		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
-		date(pb.FieldLastSeen),
-	)
-	users.AddIndex("idx_users_mxid", true, "mxid", "")
-	if err := createCollection(app, users); err != nil {
-		return err
-	}
-
-	rooms := core.NewBaseCollection(pb.CollectionRooms)
-	rooms.Fields.Add(
-		text(pb.FieldRoomID, true),
-		jsonField(pb.FieldAliases),
-		text(pb.FieldName, false),
-		longText(pb.FieldTopic),
-		text(pb.FieldAvatarURL, false),
-		selectOne(pb.FieldRoomType, pb.RoomTypeRoom, pb.RoomTypeSpace, pb.RoomTypeDM, pb.RoomTypeCall),
-		boolean(pb.FieldIsDirect),
-		boolean(pb.FieldEncrypted),
-		jsonField(pb.FieldJoinRules),
-		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
-		integer(pb.FieldBotPowerLevel),
-		jsonField(pb.FieldPowerLevels),
-		text(pb.FieldCreator, false),
-		jsonField(pb.FieldAdditionalCreators),
-		integer(pb.FieldMemberCount),
-		jsonField(pb.FieldSpaceChildren),
-		jsonField(pb.FieldSpaceParents),
-		jsonField(pb.FieldCallSlots),
-		jsonField(pb.FieldCallMembers),
-		text(pb.FieldJoinSource, false),
-		text(pb.FieldBlockedReason, false),
-		text(pb.FieldTombstoneOf, false),
-		text(pb.FieldUpgradedTo, false),
-		boolean(pb.FieldOwnerKicked),
-		date(pb.FieldLastEventAt),
-	)
-	rooms.AddIndex("idx_rooms_room_id", true, "room_id", "")
-	if err := createCollection(app, rooms); err != nil {
-		return err
-	}
-
-	members := core.NewBaseCollection(pb.CollectionRoomMembers)
-	members.Fields.Add(
-		text(pb.FieldRoom, true),
-		text(pb.FieldUserID, true),
-		selectOne(pb.FieldMembership, "join", "leave", "invite", "knock", "ban"),
-		text(pb.FieldDisplayName, false),
-		integer(pb.FieldPowerLevel),
-	)
-	members.AddIndex("idx_room_members_unique", true, "room,user_id", "")
-	members.AddIndex("idx_room_members_user", false, "user_id", "")
-	if err := createCollection(app, members); err != nil {
-		return err
-	}
-
 	inbox := core.NewBaseCollection(pb.CollectionInbox)
 	inbox.Fields.Add(
 		text(pb.FieldEventID, true),
@@ -228,9 +169,6 @@ func downInitial(app core.App) error {
 		pb.CollectionCryptoStatus,
 		pb.CollectionOutbox,
 		pb.CollectionInbox,
-		pb.CollectionRoomMembers,
-		pb.CollectionRooms,
-		pb.CollectionUsers,
 		pb.CollectionState,
 		pb.CollectionSettings,
 	} {

@@ -17,7 +17,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/pb"
 )
 
 func TestStartupRecoversJoinedSpacesAndChannelsAfterDatabaseReset(t *testing.T) {
@@ -113,7 +112,7 @@ func TestStartupRecoversJoinedSpacesAndChannelsAfterDatabaseReset(t *testing.T) 
 	defer server.Close()
 
 	cfg := newAppserviceTestConfigMode(t, server.URL, false, config.EventModeTransactions)
-	bot, app := newMatrixAppserviceBot(t, cfg)
+	bot, _ := newMatrixAppserviceBot(t, cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := bot.Start(ctx); err != nil {
@@ -137,10 +136,6 @@ func TestStartupRecoversJoinedSpacesAndChannelsAfterDatabaseReset(t *testing.T) 
 	}
 	if bot.RoomMetadataFresh(channelID) {
 		t.Fatal("channel with failed metadata hydration must be stale")
-	}
-	if _, err := app.FindFirstRecordByFilter(pb.CollectionRooms,
-		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(spaceID)}); err != nil {
-		t.Fatalf("recovered space was not persisted: %v", err)
 	}
 
 	// Retrying stale metadata recovers the room once the homeserver responds.

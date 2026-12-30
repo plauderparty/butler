@@ -22,7 +22,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/pbutil"
 
 	_ "github.com/plauderparty/butler/migrations"
@@ -205,7 +204,7 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 	defer server.Close()
 
 	cfg := newAppserviceTestConfig(t, server.URL, false)
-	bot, app := newMatrixAppserviceBot(t, cfg)
+	bot, _ := newMatrixAppserviceBot(t, cfg)
 	sink := &recordingSink{ch: make(chan *event.Event, 4)}
 	bot.SetSink(sink)
 
@@ -242,13 +241,6 @@ func TestSyncMirrorsStateAndSkipsInitialHistory(t *testing.T) {
 		t.Fatalf("stable sync sticky participants = %+v", active)
 	}
 
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms, "room_id = {:id}", map[string]any{"id": "!room:test"})
-	if err != nil {
-		t.Fatalf("room mirror: %v", err)
-	}
-	if rec.GetString(pb.FieldMembership) != string(event.MembershipJoin) {
-		t.Errorf("mirrored membership = %q", rec.GetString(pb.FieldMembership))
-	}
 	if st := bot.AppserviceStatus(); !st.RegistrationLoaded || !st.ListenerReady || !st.Connected {
 		t.Errorf("appservice status = %+v", st)
 	}

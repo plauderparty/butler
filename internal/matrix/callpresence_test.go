@@ -15,8 +15,6 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/mautrixcompat"
-	"github.com/plauderparty/butler/internal/pb"
-	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 func recordTestEvent(t *testing.T, bot *Bot, evt *event.Event) {
@@ -260,29 +258,14 @@ func TestRTCEncryptedRoomRules(t *testing.T) {
 	}
 }
 
-func TestRTCPresencePersistsAndSurvivesStateSnapshot(t *testing.T) {
-	bot, app := newMatrixTestBot(t, "http://127.0.0.1:1")
+func TestRTCPresenceSurvivesStateSnapshotWithoutPersistence(t *testing.T) {
+	bot, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
 	roomID := id.RoomID("!voice:test")
 	alice := id.UserID("@alice:test")
 	seedCallTestMember(t, bot, roomID, alice, "Alice")
 	seedRTCSlot(t, bot, roomID, "m.call#room", "m.call", "")
 	now := time.Now().Truncate(time.Millisecond)
 	recordTestEvent(t, bot, newRTCMember("$sticky", roomID, alice, "join", "m1", "m.call#room", "m.call", now, 10*time.Minute, 0))
-
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms, "room_id = {:id}", map[string]any{"id": string(roomID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	persistedMembers := map[string]CallMember{}
-	recordutil.DecodeJSON(rec, pb.FieldCallMembers, &persistedMembers)
-	if len(persistedMembers) != 1 || !persistedMembers[callMemberStickyKey(alice, "m1")].Active {
-		t.Fatalf("persisted call members = %+v", persistedMembers)
-	}
-	persistedSlots := map[string]CallSlot{}
-	recordutil.DecodeJSON(rec, pb.FieldCallSlots, &persistedSlots)
-	if persistedSlots["m.call#room"].ApplicationType != "m.call" {
-		t.Fatalf("persisted call slots = %+v", persistedSlots)
-	}
 
 	// An authoritative state snapshot replaces slots but preserves sticky
 	// timeline memberships; presence is only active while the slot exists.

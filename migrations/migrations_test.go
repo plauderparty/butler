@@ -17,13 +17,17 @@ func TestBaselineSchema(t *testing.T) {
 	}
 	t.Cleanup(app.Cleanup)
 	for _, name := range []string{
-		pb.CollectionSettings, pb.CollectionState, pb.CollectionUsers,
-		pb.CollectionRooms, pb.CollectionRoomMembers, pb.CollectionInbox,
+		pb.CollectionSettings, pb.CollectionState, pb.CollectionInbox,
 		pb.CollectionOutbox, pb.CollectionCryptoStatus,
 		pb.CollectionFeatureSettings, pb.CollectionFeaturePolicies, pb.CollectionFeatureState, pb.CollectionFrameworkJobs,
 	} {
 		if _, err := app.FindCollectionByNameOrId(name); err != nil {
 			t.Errorf("missing collection %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"matrix_users", "matrix_rooms", "room_members"} {
+		if _, err := app.FindCollectionByNameOrId(name); err == nil {
+			t.Errorf("legacy Matrix mirror collection %s still exists", name)
 		}
 	}
 	outbox, err := app.FindCollectionByNameOrId(pb.CollectionOutbox)

@@ -18,7 +18,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/pb"
-	"github.com/plauderparty/butler/internal/recordutil"
 )
 
 func TestRefreshRoomMetadataReplacesStaleSnapshot(t *testing.T) {
@@ -49,7 +48,7 @@ func TestRefreshRoomMetadataReplacesStaleSnapshot(t *testing.T) {
 	}))
 	defer server.Close()
 
-	b, app := newMatrixTestBot(t, server.URL)
+	b, _ := newMatrixTestBot(t, server.URL)
 	b.rooms[spaceID] = &RoomInfo{
 		RoomID:        spaceID,
 		Name:          "Stale Space",
@@ -114,17 +113,6 @@ func TestRefreshRoomMetadataReplacesStaleSnapshot(t *testing.T) {
 	}
 	if !b.RoomMetadataFresh(spaceID) {
 		t.Fatal("successfully refreshed room is not marked fresh")
-	}
-
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms,
-		pb.Eq(pb.FieldRoomID, "id"), map[string]any{"id": string(spaceID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	persisted := map[id.RoomID]SpaceChild{}
-	recordutil.DecodeJSON(rec, pb.FieldSpaceChildren, &persisted)
-	if len(persisted) != 1 || len(persisted[kept].Via) != 2 {
-		t.Fatalf("persisted space children = %+v", persisted)
 	}
 
 	select {

@@ -160,7 +160,7 @@ func (b *Bot) CreateRoom(ctx context.Context, req CreateRoomRequest) (id.RoomID,
 	if joinRule == event.JoinRuleRestricted {
 		joinRulesStruct.Allows = append([]id.RoomID(nil), req.AllowedRoomIDs...)
 	}
-	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
+	b.mutateRoom(roomID, func(info *RoomInfo) {
 		info.Name = req.Name
 		info.Topic = req.Topic
 		info.Type = roomType
@@ -171,15 +171,13 @@ func (b *Bot) CreateRoom(ctx context.Context, req CreateRoomRequest) (id.RoomID,
 		info.JoinSource = "created"
 		info.BlockedReason = ""
 	})
-	b.persistRoom(snap)
 
 	if err := b.hydrateRoomState(ctx, roomID); err != nil {
 		b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to hydrate newly created room state")
-		snap = b.mutateRoom(roomID, func(info *RoomInfo) {
+		b.mutateRoom(roomID, func(info *RoomInfo) {
 			info.Membership = event.MembershipJoin
 			info.BlockedReason = ""
 		})
-		b.persistRoom(snap)
 	}
 	return roomID, nil
 }

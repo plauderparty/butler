@@ -23,7 +23,7 @@ func TestRefreshMemberUsesLiveState(t *testing.T) {
 	}))
 	defer server.Close()
 
-	b, app := newMatrixTestBot(t, server.URL)
+	b, _ := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!room:example.org")
 	userID := id.UserID("@alice:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom, Membership: event.MembershipJoin}
@@ -40,15 +40,7 @@ func TestRefreshMemberUsesLiveState(t *testing.T) {
 	if !ok || cached != state {
 		t.Fatalf("cached member = %+v, known=%v", cached, ok)
 	}
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionRoomMembers,
-		pb.And(pb.Eq(pb.FieldRoom, "room"), pb.Eq(pb.FieldUserID, "user")),
-		map[string]any{"room": string(roomID), "user": string(userID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.GetString(pb.FieldMembership); got != string(event.MembershipLeave) {
-		t.Fatalf("mirrored membership = %q", got)
-	}
+
 }
 
 func TestRefreshMemberClearsAbsentStaleMember(t *testing.T) {
@@ -59,17 +51,11 @@ func TestRefreshMemberClearsAbsentStaleMember(t *testing.T) {
 	}))
 	defer server.Close()
 
-	b, app := newMatrixTestBot(t, server.URL)
+	b, _ := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!room:example.org")
 	userID := id.UserID("@alice:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom, Membership: event.MembershipJoin}
 	b.members[roomID] = map[id.UserID]MemberState{userID: {Membership: event.MembershipJoin}}
-	if err := b.saveMemberMirror(MemberUpdate{
-		RoomID: roomID, UserID: userID, Membership: event.MembershipJoin,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	_, known, err := b.RefreshMember(context.Background(), roomID, userID)
 	if err != nil {
 		t.Fatal(err)
@@ -80,11 +66,7 @@ func TestRefreshMemberClearsAbsentStaleMember(t *testing.T) {
 	if _, ok := b.Member(roomID, userID); ok {
 		t.Fatal("stale cached member was not removed")
 	}
-	if _, err := app.FindFirstRecordByFilter(pb.CollectionRoomMembers,
-		pb.And(pb.Eq(pb.FieldRoom, "room"), pb.Eq(pb.FieldUserID, "user")),
-		map[string]any{"room": string(roomID), "user": string(userID)}); err == nil {
-		t.Fatal("stale mirrored member was not removed")
-	}
+
 }
 
 func TestReconcileMemberCacheReplacesStaleMembersOnce(t *testing.T) {
@@ -104,7 +86,7 @@ func TestReconcileMemberCacheReplacesStaleMembersOnce(t *testing.T) {
 	}))
 	defer server.Close()
 
-	b, app := newMatrixTestBot(t, server.URL)
+	b, _ := newMatrixTestBot(t, server.URL)
 	joined := id.RoomID("!joined:example.org")
 	left := id.RoomID("!left:example.org")
 	alice := id.UserID("@alice:example.org")
@@ -116,12 +98,6 @@ func TestReconcileMemberCacheReplacesStaleMembersOnce(t *testing.T) {
 		alice: {Membership: event.MembershipLeave},
 		stale: {Membership: event.MembershipJoin},
 	}
-	if err := b.saveMemberMirror(MemberUpdate{
-		RoomID: joined, UserID: stale, Membership: event.MembershipJoin,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	b.reconcileMemberCache(context.Background())
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("member list calls = %d, want 1", got)
@@ -138,9 +114,5 @@ func TestReconcileMemberCacheReplacesStaleMembersOnce(t *testing.T) {
 	if info, ok := b.RoomInfo(joined); !ok || info.MemberCount != 1 {
 		t.Fatalf("joined room info = %+v, ok=%v", info, ok)
 	}
-	if _, err := app.FindFirstRecordByFilter(pb.CollectionRoomMembers,
-		pb.And(pb.Eq(pb.FieldRoom, "room"), pb.Eq(pb.FieldUserID, "user")),
-		map[string]any{"room": string(joined), "user": string(stale)}); err == nil {
-		t.Fatal("stale mirrored member survived reconciliation")
-	}
+
 }

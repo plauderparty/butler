@@ -144,7 +144,7 @@ func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, r
 	}
 	b.clearIntentionalLeave(roomID)
 	hydrateErr := b.hydrateRoomState(ctx, roomID)
-	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
+	b.mutateRoom(roomID, func(info *RoomInfo) {
 		if hydrateErr == nil {
 			info.Membership = event.MembershipJoin
 			info.OwnerKicked = false
@@ -156,7 +156,6 @@ func (b *Bot) JoinRoomNow(ctx context.Context, roomID id.RoomID, via []string, r
 			info.JoinSource = source
 		}
 	})
-	b.persistRoom(snap)
 	return hydrateErr
 }
 
@@ -181,11 +180,10 @@ func (b *Bot) LeaveRoom(ctx context.Context, roomID id.RoomID, reason string) er
 	if _, err := cli.LeaveRoom(leaveCtx, roomID, &mautrix.ReqLeave{Reason: reason}); err != nil {
 		return err
 	}
-	snap := b.mutateRoom(roomID, func(info *RoomInfo) {
+	b.mutateRoom(roomID, func(info *RoomInfo) {
 		info.Membership = event.MembershipLeave
 		info.BlockedReason = reason
 	})
-	b.persistRoom(snap)
 	return nil
 }
 

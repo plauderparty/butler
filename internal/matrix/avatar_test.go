@@ -15,9 +15,9 @@ func TestFoldRoomAvatarStateTracksMediaAndEvent(t *testing.T) {
 	evt.ID = "$avatar-one"
 	evt.Content.Parsed = &event.RoomAvatarEventContent{URL: "mxc://test/avatar-one"}
 	info := &RoomInfo{}
-	dirty, _ := (&Bot{}).foldStateEvent(info, evt, "")
-	if !dirty || info.AvatarURL != "mxc://test/avatar-one" {
-		t.Fatalf("avatar state = %q, dirty=%v", info.AvatarURL, dirty)
+	(&Bot{}).foldStateEvent(info, evt, "")
+	if info.AvatarURL != "mxc://test/avatar-one" {
+		t.Fatalf("avatar state = %q", info.AvatarURL)
 	}
 	clear := testStateEvent("!room:test", "@alice:test", "", event.StateRoomAvatar, map[string]any{}, 2)
 	clear.Content.Parsed = &event.RoomAvatarEventContent{}

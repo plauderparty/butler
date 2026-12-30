@@ -23,9 +23,6 @@ const (
 const (
 	CollectionSettings        = "bot_settings"
 	CollectionState           = "bot_state"
-	CollectionUsers           = "matrix_users"
-	CollectionRooms           = "matrix_rooms"
-	CollectionRoomMembers     = "room_members"
 	CollectionInbox           = "matrix_inbox"
 	CollectionOutbox          = "bot_outbox"
 	CollectionCryptoStatus    = "bot_crypto_status"
@@ -63,47 +60,10 @@ const (
 	FieldStateValue = "value"
 )
 
-// matrix_users fields.
+// Shared Matrix identifiers used by durable protocol rows.
 const (
-	FieldMXID        = "mxid"
-	FieldDisplayName = "display_name"
-	FieldMembership  = "membership"
-	FieldLastSeen    = "last_seen"
-)
-
-// matrix_rooms fields.
-const (
-	FieldRoomID             = "room_id"
-	FieldAliases            = "aliases"
-	FieldName               = "name"
-	FieldTopic              = "topic"
-	FieldAvatarURL          = "avatar_url"
-	FieldRoomType           = "room_type"
-	FieldIsDirect           = "is_direct"
-	FieldEncrypted          = "encrypted"
-	FieldJoinRules          = "join_rules"
-	FieldBotPowerLevel      = "bot_power_level"
-	FieldPowerLevels        = "power_levels"
-	FieldCreator            = "creator"
-	FieldAdditionalCreators = "additional_creators"
-	FieldMemberCount        = "member_count"
-	FieldSpaceChildren      = "space_children"
-	FieldSpaceParents       = "space_parents"
-	FieldCallSlots          = "call_slots"
-	FieldCallMembers        = "call_members"
-	FieldJoinSource         = "join_source"
-	FieldBlockedReason      = "join_blocked_reason"
-	FieldTombstoneOf        = "tombstone_of"
-	FieldUpgradedTo         = "upgraded_to"
-	FieldOwnerKicked        = "owner_kicked"
-	FieldLastEventAt        = "last_event_at"
-)
-
-// room_members fields.
-const (
-	FieldRoom       = "room"
-	FieldUserID     = "user_id"
-	FieldPowerLevel = "power_level"
+	FieldRoomID = "room_id"
+	FieldUserID = "user_id"
 )
 
 // matrix_inbox fields.

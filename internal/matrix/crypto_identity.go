@@ -66,7 +66,7 @@ func (b *Bot) prepareCryptoDevice(
 		return "", false, fmt.Errorf("read stored Olm account: %w", err)
 	}
 
-	if hasActive && activeID != legacyCryptoDeviceID && storedID == activeID && account != nil && account.Shared {
+	if hasActive && storedID == activeID && account != nil && account.Shared {
 		published, err := b.cryptoDevicePublished(ctx, cli, activeID, account)
 		if err != nil {
 			return "", false, err
@@ -79,10 +79,6 @@ func (b *Bot) prepareCryptoDevice(
 		b.log.Warn().
 			Str("device_id", activeID.String()).
 			Msg("homeserver E2EE device keys are missing or do not match local state; generating a new device identity")
-	} else if hasActive && activeID == legacyCryptoDeviceID {
-		b.log.Info().
-			Str("device_id", activeID.String()).
-			Msg("replacing legacy fixed E2EE device identity with a generated device")
 	} else {
 		b.log.Warn().
 			Str("stored_device_id", storedID.String()).
@@ -110,32 +106,6 @@ func (b *Bot) prepareCryptoDevice(
 	}
 	b.log.Info().Str("device_id", newID.String()).Msg("created new E2EE device identity")
 	return newID, true, nil
-}
-
-// legacyCryptoDeviceID was the fixed identifier used by older releases before
-// device identities became persisted random values. It is no longer accepted:
-// startup replaces it when active and removes it from the homeserver otherwise.
-const legacyCryptoDeviceID id.DeviceID = "BUTLER"
-
-func (b *Bot) removeLegacyCryptoDevice(ctx context.Context, cli *mautrix.Client, active id.DeviceID) {
-	if b.legacyCryptoCleanupDone.Load() || cli == nil {
-		return
-	}
-	if active == legacyCryptoDeviceID {
-		return
-	}
-	existing, ok := b.listCryptoDevices(ctx, cli)
-	if !ok {
-		return
-	}
-	if _, exists := existing[legacyCryptoDeviceID]; exists {
-		if err := b.deleteCryptoDevice(ctx, cli, legacyCryptoDeviceID); err != nil {
-			b.log.Warn().Err(err).Str("device_id", string(legacyCryptoDeviceID)).Msg("failed to remove legacy E2EE device")
-			return
-		}
-		b.log.Info().Str("device_id", string(legacyCryptoDeviceID)).Msg("removed legacy E2EE device identity")
-	}
-	b.legacyCryptoCleanupDone.Store(true)
 }
 
 // cryptoDevicePublished verifies that the homeserver still publishes the

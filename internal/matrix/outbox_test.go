@@ -3,13 +3,10 @@
 package matrix
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,20 +37,15 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 		t.Fatalf("client: %v", err)
 	}
 	b := &Bot{
-		cfg:            config.Defaults(),
-		app:            app,
-		log:            zerolog.Nop(),
-		cli:            cli,
-		settings:       pb.DefaultSettings(config.Defaults()),
-		rooms:          map[id.RoomID]*RoomInfo{},
-		members:        map[id.RoomID]map[id.UserID]MemberState{},
-		roomIDs:        map[id.RoomID]string{},
-		pendingCount:   map[id.RoomID]struct{}{},
-		lastCountWrite: map[id.RoomID]time.Time{},
-		intentional:    map[id.RoomID]time.Time{},
-		userSeen:       map[string]string{},
-		memberCh:       make(chan MemberUpdate, 8),
-		quarantined:    map[id.RoomID]string{},
+		cfg:         config.Defaults(),
+		app:         app,
+		log:         zerolog.Nop(),
+		cli:         cli,
+		settings:    pb.DefaultSettings(config.Defaults()),
+		rooms:       map[id.RoomID]*RoomInfo{},
+		members:     map[id.RoomID]map[id.UserID]MemberState{},
+		intentional: map[id.RoomID]time.Time{},
+		quarantined: map[id.RoomID]string{},
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
@@ -90,54 +82,6 @@ func TestOutboxClassifiesMautrixHTTPErrors(t *testing.T) {
 // TestOutboxRefusesPlaintextInEncryptedRoom is the security regression test:
 // with E2EE unavailable, the message must be dead-lettered and nothing may
 // reach the homeserver.
-func TestPersistRoomSerializesConcurrentMirrorWrites(t *testing.T) {
-	b, app := newMatrixTestBot(t, "http://127.0.0.1:1")
-	var logs bytes.Buffer
-	b.log = zerolog.New(&logs)
-	roomID := id.RoomID("!concurrent:example.org")
-
-	const writers = 16
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for i := 0; i < writers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			b.UpdateRoomMeta(roomID, func(info *RoomInfo) {
-				info.Name = "Concurrent"
-				info.Membership = event.MembershipJoin
-			})
-		}()
-	}
-	close(start)
-	wg.Wait()
-
-	if strings.Contains(logs.String(), "failed to mirror room") {
-		t.Fatalf("concurrent persist failed: %s", logs.String())
-	}
-	records, err := app.FindAllRecords(pb.CollectionRooms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(records) != 1 {
-		t.Fatalf("room records = %d, want 1", len(records))
-	}
-
-	// A slower writer holding an older snapshot must not overwrite a newer row.
-	oldSnapshot := b.mutateRoom(roomID, func(info *RoomInfo) { info.Name = "Older" })
-	snap := b.mutateRoom(roomID, func(info *RoomInfo) { info.Name = "Newer" })
-	b.persistRoom(snap)
-	b.persistRoom(oldSnapshot)
-	rec, err := app.FindFirstRecordByFilter(pb.CollectionRooms, "room_id = {:r}", map[string]any{"r": string(roomID)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := rec.GetString(pb.FieldName); got != "Newer" {
-		t.Fatalf("stale snapshot overwrote room name: %q", got)
-	}
-}
-
 func TestOutboxRefusesPlaintextInEncryptedRoom(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
