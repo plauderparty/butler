@@ -84,6 +84,12 @@ func (f *Feature) commands() []framework.CommandSpec {
 	}
 }
 
+var errActiveReminder = errors.New("you already have an active reminder; cancel it before setting another")
+
+func cooldownError(remaining time.Duration) error {
+	return fmt.Errorf("reminder cooldown: try again in %s", formatDuration(remainingCeil(remaining)))
+}
+
 func (f *Feature) configure(ctx context.Context, actor id.UserID, rawDuration string, now time.Time) (time.Duration, time.Time, error) {
 	duration, err := parseDuration(rawDuration)
 	if err != nil {
@@ -96,10 +102,10 @@ func (f *Feature) configure(ctx context.Context, actor id.UserID, rawDuration st
 	if _, exists, err := f.ownReminder(ctx, actor); err != nil {
 		return 0, time.Time{}, err
 	} else if exists {
-		return 0, time.Time{}, errors.New("you already have an active reminder; cancel it before setting another")
+		return 0, time.Time{}, errActiveReminder
 	}
 	if remaining := f.cooldownRemaining(actor, now); remaining > 0 {
-		return 0, time.Time{}, fmt.Errorf("reminder cooldown: try again in %s", formatDuration(remainingCeil(remaining)))
+		return 0, time.Time{}, cooldownError(remaining)
 	}
 	return duration, due, nil
 }
@@ -134,14 +140,14 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 	defer f.setMu.Unlock()
 	f.pruneCooldownsLocked(now)
 	if until, ok := f.cooldowns[c.Actor]; ok && now.Before(until) {
-		return framework.Response{}, fmt.Errorf("reminder cooldown: try again in %s", formatDuration(remainingCeil(until.Sub(now))))
+		return framework.Response{}, cooldownError(until.Sub(now))
 	}
 	// Recheck under the creation lock so two simultaneous sets cannot both
 	// pass the read-only check. The database key remains the final arbiter.
 	if _, exists, err := f.ownReminder(ctx, c.Actor); err != nil {
 		return framework.Response{}, err
 	} else if exists {
-		return framework.Response{}, errors.New("you already have an active reminder; cancel it before setting another")
+		return framework.Response{}, errActiveReminder
 	}
 	err = f.scheduled().Put(ctx, framework.ScheduledMessage{
 		Key:       string(c.Actor),
@@ -152,7 +158,7 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 		Text:      c.Arguments.String("content"),
 	})
 	if errors.Is(err, framework.ErrScheduledExists) {
-		return framework.Response{}, errors.New("you already have an active reminder; cancel it before setting another")
+		return framework.Response{}, errActiveReminder
 	}
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("save reminder: %w", err)
