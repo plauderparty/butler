@@ -671,7 +671,7 @@ func (f *Feature) observedBan(evt framework.Event, target id.UserID) {
 		if err == nil && allowed {
 			policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
 				Action: framework.ModerationBan, ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
-				Reason: reason, Source: "native", SourceEventID: evt.ID, CreatedAt: evt.Timestamp,
+				Reason: reason, CreatedAt: evt.Timestamp,
 			})
 			if err == nil {
 				f.enforceBan(ctx, policy)
@@ -756,7 +756,7 @@ func (f *Feature) observedKick(evt framework.Event, target id.UserID) {
 	}
 	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
 		Action: framework.ModerationKick, ScopeKind: kind, ScopeID: scopeID, UserID: target, Actor: evt.Actor,
-		Source: "native", SourceEventID: evt.ID, CreatedAt: evt.Timestamp,
+		CreatedAt: evt.Timestamp,
 	})
 	if err == nil {
 		f.enforceKick(ctx, policy)

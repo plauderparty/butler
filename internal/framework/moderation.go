@@ -35,17 +35,15 @@ const (
 // It is not a cache of Matrix state: Matrix supplies the current hierarchy and
 // membership whenever the policy is applied.
 type ModerationPolicy struct {
-	ID            string           `json:"id"`
-	ScopeKind     Kind             `json:"scope_kind"`
-	ScopeID       id.RoomID        `json:"scope_id"`
-	UserID        id.UserID        `json:"user_id"`
-	Actor         id.UserID        `json:"actor"`
-	Reason        string           `json:"reason,omitempty"`
-	Source        string           `json:"source"`
-	SourceEventID string           `json:"source_event_id,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
-	ExpiresAt     time.Time        `json:"expires_at,omitempty"`
-	Action        ModerationAction `json:"action"`
+	ID        string           `json:"id"`
+	ScopeKind Kind             `json:"scope_kind"`
+	ScopeID   id.RoomID        `json:"scope_id"`
+	UserID    id.UserID        `json:"user_id"`
+	Actor     id.UserID        `json:"actor"`
+	Reason    string           `json:"reason,omitempty"`
+	CreatedAt time.Time        `json:"created_at"`
+	ExpiresAt time.Time        `json:"expires_at,omitempty"`
+	Action    ModerationAction `json:"action"`
 }
 
 // ModerationAPI is the framework-owned moderation boundary. Features receive

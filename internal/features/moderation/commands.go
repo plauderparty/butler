@@ -34,7 +34,7 @@ func (f *Feature) cmdBan(ctx context.Context, c *framework.CommandContext) (fram
 	}
 	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
 		Action: framework.ModerationBan, ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
-		Reason: reason, Source: "command", CreatedAt: now, ExpiresAt: expires,
+		Reason: reason, CreatedAt: now, ExpiresAt: expires,
 	})
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("save moderation ban: %w", err)
@@ -113,7 +113,7 @@ func (f *Feature) cmdKick(ctx context.Context, c *framework.CommandContext) (fra
 	now := f.now().UTC()
 	policy, err := f.savePolicy(ctx, framework.ModerationPolicy{
 		Action: framework.ModerationKick, ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: c.Actor,
-		Reason: f.baseReason(), Source: "command", CreatedAt: now,
+		Reason: f.baseReason(), CreatedAt: now,
 	})
 	if err != nil {
 		return framework.Response{}, err
