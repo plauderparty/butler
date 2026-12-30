@@ -4,7 +4,6 @@ package voicerooms
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -152,39 +151,11 @@ func (r *RoomRecord) visibility() string {
 	return "private"
 }
 
-// roomMarker is embedded as a custom state event when a temporary room is
-// created so crash recovery can recognize rooms owned by this feature.
-type roomMarker struct {
-	Version       int    `json:"version"`
-	Owner         string `json:"owner"`
-	SpaceID       string `json:"space_id"`
-	DestinationID string `json:"destination_id"`
-	Visibility    string `json:"visibility"`
-}
-
-func (m roomMarker) content() map[string]any {
-	raw, _ := json.Marshal(m)
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
-	return out
-}
-
+// parseMarker recognizes room-state markers owned by this feature so crash
+// recovery can rediscover active rooms without duplicating runtime state.
 func parseMarker(roomID id.RoomID, content map[string]any) (RoomRecord, bool) {
-	if content == nil {
-		return RoomRecord{}, false
-	}
-	raw, err := json.Marshal(content)
-	if err != nil {
-		return RoomRecord{}, false
-	}
-	var marker roomMarker
-	if err := json.Unmarshal(raw, &marker); err != nil {
-		return RoomRecord{}, false
-	}
-	if marker.Version != markerVersion || marker.Owner == "" || marker.SpaceID == "" || marker.DestinationID == "" {
-		return RoomRecord{}, false
-	}
-	if marker.Visibility != "public" && marker.Visibility != "private" {
+	marker, ok := framework.ParseTemporaryRoomMarker(content)
+	if !ok {
 		return RoomRecord{}, false
 	}
 	return RoomRecord{
@@ -192,7 +163,7 @@ func parseMarker(roomID id.RoomID, content map[string]any) (RoomRecord, bool) {
 		Owner:         marker.Owner,
 		SpaceID:       marker.SpaceID,
 		DestinationID: marker.DestinationID,
-		Public:        marker.Visibility == "public",
+		Public:        marker.Public(),
 	}, true
 }
 

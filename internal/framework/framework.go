@@ -8,6 +8,7 @@ package framework
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -672,13 +673,64 @@ const (
 	RTCCallSlotID            = matrix.RTCCallSlotID
 	RTCCallSlotIDCompat      = matrix.RTCCallSlotIDClient
 	// TemporaryRoomMarkerType marks Butler-managed temporary rooms (currently
-	// temporary voice rooms) so other features can exclude them explicitly.
-	TemporaryRoomMarkerType = "de.plauderparty.butler.voice_room"
+	// temporary voice rooms) so other features can inspect them explicitly.
+	TemporaryRoomMarkerType    = "de.plauderparty.butler.voice_room"
+	TemporaryRoomMarkerVersion = 1
+	// Temporary-room marker visibility values.
+	TemporaryRoomVisibilityPublic  = "public"
+	TemporaryRoomVisibilityPrivate = "private"
 
 	JoinRulePublic     = event.JoinRulePublic
 	JoinRuleInvite     = event.JoinRuleInvite
 	JoinRuleRestricted = event.JoinRuleRestricted
 )
+
+// TemporaryRoomMarker is the state-event payload Butler writes on managed
+// temporary rooms. Keeping the wire shape here gives every feature that
+// inspects marked rooms one authoritative definition.
+type TemporaryRoomMarker struct {
+	Version       int    `json:"version"`
+	Owner         string `json:"owner"`
+	SpaceID       string `json:"space_id"`
+	DestinationID string `json:"destination_id"`
+	Visibility    string `json:"visibility"`
+}
+
+func (m TemporaryRoomMarker) Valid() bool {
+	return m.Version == TemporaryRoomMarkerVersion && m.Owner != "" && m.SpaceID != "" && m.DestinationID != "" &&
+		(m.Visibility == TemporaryRoomVisibilityPublic || m.Visibility == TemporaryRoomVisibilityPrivate)
+}
+
+func (m TemporaryRoomMarker) Public() bool {
+	return m.Valid() && m.Visibility == TemporaryRoomVisibilityPublic
+}
+
+func (m TemporaryRoomMarker) Content() map[string]any {
+	raw, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// ParseTemporaryRoomMarker decodes and validates a temporary-room marker. A
+// missing or malformed marker returns false so callers can fail closed.
+func ParseTemporaryRoomMarker(content map[string]any) (TemporaryRoomMarker, bool) {
+	if content == nil {
+		return TemporaryRoomMarker{}, false
+	}
+	raw, err := json.Marshal(content)
+	if err != nil {
+		return TemporaryRoomMarker{}, false
+	}
+	var marker TemporaryRoomMarker
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		return TemporaryRoomMarker{}, false
+	}
+	if !marker.Valid() {
+		return TemporaryRoomMarker{}, false
+	}
+	return marker, true
+}
 
 // RTCOpenCallSlotContent is the initial state content for an open unencrypted
 // m.call MatrixRTC slot.

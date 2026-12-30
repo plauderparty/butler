@@ -16,9 +16,9 @@ import (
 func visibilityParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:    "visibility",
-		Summary: "public (all Space members can join) or private (invite only); defaults to private",
+		Summary: "public (all Space members can join) or private (invite only); defaults to public unless invitees are named",
 		Type:    framework.ParameterEnum,
-		Values:  []string{"private", "public"},
+		Values:  []string{framework.TemporaryRoomVisibilityPrivate, framework.TemporaryRoomVisibilityPublic},
 	}
 }
 
@@ -67,7 +67,8 @@ func moveSubspaceParameter() framework.Parameter {
 // model. Bound channels and single-destination Spaces omit the choice entirely;
 // the handler resolves their unique default. Multiple destinations become a
 // required enum of current labels, so the model can neither invent a room name
-// nor choose an unconfigured Space.
+// nor choose an unconfigured Space. Visibility is required for the model so an
+// action cannot silently fall back to a default instead of asking the user.
 func (f *Feature) modelCreateParameters(ctx context.Context, q framework.TargetQuery) ([]framework.Parameter, error) {
 	entry, channel, ok, err := f.findRequestConfig(q.SourceRoom)
 	if err != nil {
@@ -76,7 +77,9 @@ func (f *Feature) modelCreateParameters(ctx context.Context, q framework.TargetQ
 	if !ok {
 		return nil, errors.New("voice-rooms: source is not an enabled request channel")
 	}
-	params := []framework.Parameter{visibilityParameter()}
+	visibility := visibilityParameter()
+	visibility.Required = true
+	params := []framework.Parameter{visibility}
 	if channel.SubspaceID == "" && len(entry.Config.Destinations) > 1 {
 		choices, err := f.modelDestinationChoices(ctx, entry.SpaceID, entry.Config)
 		if err != nil {

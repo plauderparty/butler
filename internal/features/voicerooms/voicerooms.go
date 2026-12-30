@@ -21,9 +21,7 @@ import (
 const (
 	Key = "voice-rooms"
 
-	markerType    = framework.TemporaryRoomMarkerType
-	markerVersion = 1
-	invitesQueue  = "invites"
+	invitesQueue = "invites"
 
 	defaultPrefix  = "voice-"
 	emptyGrace     = time.Minute

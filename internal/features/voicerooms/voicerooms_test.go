@@ -316,6 +316,107 @@ func TestConfigureAndCreatePrivateRoom(t *testing.T) {
 	}
 }
 
+func TestCreateVisibilityDefaultsFromVisibilityAndInvitees(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	ctx := context.Background()
+
+	// Without visibility or invitees, creation defaults to public.
+	resp, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.global, map[string]string{
+		"subspace": "Gaming",
+	}))
+	if err != nil {
+		t.Fatalf("public default create: %v", err)
+	}
+	publicRoom := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	publicInfo, _ := fx.fx.Bot.RoomInfo(publicRoom)
+	if publicInfo.JoinRules.Rule != event.JoinRuleRestricted || len(publicInfo.JoinRules.Allows) != 1 || publicInfo.JoinRules.Allows[0] != fx.root {
+		t.Fatalf("default public join rules = %+v, want restricted to root Space", publicInfo.JoinRules)
+	}
+	if rec, ok, err := fx.f.getRecord(ctx, fx.alice); err != nil || !ok || !rec.Public {
+		t.Fatalf("default public record = %+v ok=%v err=%v", rec, ok, err)
+	}
+	if !strings.Contains(resp.Text, "public") {
+		t.Fatalf("default public response = %q", resp.Text)
+	}
+
+	// Naming invitees without visibility implies a private room.
+	resp, err = createForTest(fx.f, ctx, userCtx(fx.bob, fx.global, map[string]string{
+		"subspace": "Gaming", "users": string(fx.remote),
+	}))
+	if err != nil {
+		t.Fatalf("invitee default create: %v", err)
+	}
+	privateRoom := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	privateInfo, _ := fx.fx.Bot.RoomInfo(privateRoom)
+	if privateInfo.JoinRules.Rule != event.JoinRuleInvite {
+		t.Fatalf("invitee default join rule = %q, want invite", privateInfo.JoinRules.Rule)
+	}
+	if rec, ok, err := fx.f.getRecord(ctx, fx.bob); err != nil || !ok || rec.Public {
+		t.Fatalf("invitee default record = %+v ok=%v err=%v", rec, ok, err)
+	}
+	if !strings.Contains(resp.Text, "private") || !strings.Contains(resp.Text, "Queued 1 invitation") {
+		t.Fatalf("invitee default response = %q", resp.Text)
+	}
+
+	// An explicit public visibility wins even when invitees are named.
+	resp, err = createForTest(fx.f, ctx, userCtx(fx.owner, fx.global, map[string]string{
+		"visibility": "public", "subspace": "Gaming", "users": string(fx.remote),
+	}))
+	if err != nil {
+		t.Fatalf("explicit public with invitees: %v", err)
+	}
+	explicitRoom := fx.hs.CreatedRooms()[len(fx.hs.CreatedRooms())-1]
+	explicitInfo, _ := fx.fx.Bot.RoomInfo(explicitRoom)
+	if explicitInfo.JoinRules.Rule != event.JoinRuleRestricted {
+		t.Fatalf("explicit public join rule = %q, want restricted", explicitInfo.JoinRules.Rule)
+	}
+	if rec, ok, err := fx.f.getRecord(ctx, fx.owner); err != nil || !ok || !rec.Public {
+		t.Fatalf("explicit public record = %+v ok=%v err=%v", rec, ok, err)
+	}
+	if !strings.Contains(resp.Text, "public") || !strings.Contains(resp.Text, "Queued 1 invitation") {
+		t.Fatalf("explicit public response = %q", resp.Text)
+	}
+}
+
+func TestCreateModelRequiresAndGuidesVisibility(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	ctx := context.Background()
+
+	params, err := fx.f.modelCreateParameters(ctx, framework.TargetQuery{Actor: fx.alice, SourceRoom: fx.global})
+	if err != nil {
+		t.Fatalf("model create parameters: %v", err)
+	}
+	var visibility *framework.Parameter
+	for i := range params {
+		if params[i].Name == "visibility" {
+			visibility = &params[i]
+		}
+	}
+	if visibility == nil || !visibility.Required || strings.Join(visibility.Values, "|") != "private|public" {
+		t.Fatalf("visibility model parameter = %+v (all=%+v)", visibility, params)
+	}
+	var createSpec framework.CommandSpec
+	for _, spec := range fx.f.commands() {
+		if spec.Name == "create" {
+			createSpec = spec
+		}
+	}
+	if createSpec.Model == nil {
+		t.Fatal("create command lacks model metadata")
+	}
+	description := createSpec.Model.Description
+	for _, want := range []string{"ask private or public", "invitees imply private", "default public"} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("model description missing %q: %s", want, description)
+		}
+	}
+	if len([]rune(description)) > framework.MaxModelActionDescriptionLength {
+		t.Fatalf("model description length = %d, want <= %d", len([]rune(description)), framework.MaxModelActionDescriptionLength)
+	}
+}
+
 func TestPerSubspaceRequestChannelBindingAndMove(t *testing.T) {
 	fx := newFixture(t, 12, false)
 	fx.configure(t, "voice-")
@@ -716,8 +817,8 @@ func TestOrphanMarkerRoomIsAdoptedAndExpired(t *testing.T) {
 	roomID, err := fx.f.host.Actions().CreateRoom(context.Background(), framework.RoomCreateRequest{
 		Name: "voice-orphan", RoomType: framework.CallRoomType, JoinRule: framework.JoinRuleInvite,
 		Owner: fx.alice, InitialState: []framework.RoomStateEvent{{
-			Type: markerType, StateKey: "", Content: map[string]any{
-				"version": markerVersion, "owner": string(fx.alice), "space_id": string(fx.root),
+			Type: framework.TemporaryRoomMarkerType, StateKey: "", Content: map[string]any{
+				"version": framework.TemporaryRoomMarkerVersion, "owner": string(fx.alice), "space_id": string(fx.root),
 				"destination_id": string(fx.sub1), "visibility": "private",
 			},
 		}},
@@ -1010,10 +1111,10 @@ func TestModelParametersExposeOnlyConfiguredDestinationPhrases(t *testing.T) {
 		t.Fatalf("destination choices = %v", destination.Values)
 	}
 	spec := framework.CommandSpec{Parameters: params}
-	if _, err := spec.ValidateArguments(map[string]string{"destination": "Voice Channel"}); err != nil {
+	if _, err := spec.ValidateArguments(map[string]string{"visibility": "public", "destination": "Voice Channel"}); err != nil {
 		t.Fatalf("phrase destination rejected: %v", err)
 	}
-	if _, err := spec.ValidateArguments(map[string]string{"destination": "Invented Room"}); err == nil {
+	if _, err := spec.ValidateArguments(map[string]string{"visibility": "public", "destination": "Invented Room"}); err == nil {
 		t.Fatal("unconfigured destination passed model argument validation")
 	}
 

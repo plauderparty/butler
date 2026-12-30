@@ -32,6 +32,34 @@ func TestListParameterCanonicalisationAndBounds(t *testing.T) {
 	}
 }
 
+func TestTemporaryRoomMarkerRoundTripAndValidation(t *testing.T) {
+	public := TemporaryRoomMarker{
+		Version: TemporaryRoomMarkerVersion, Owner: "@owner:test", SpaceID: "!space:test",
+		DestinationID: "!dest:test", Visibility: TemporaryRoomVisibilityPublic,
+	}
+	parsed, ok := ParseTemporaryRoomMarker(public.Content())
+	if !ok || parsed != public || !parsed.Public() {
+		t.Fatalf("public marker round trip = %+v ok=%v", parsed, ok)
+	}
+	private := public
+	private.Visibility = TemporaryRoomVisibilityPrivate
+	parsed, ok = ParseTemporaryRoomMarker(private.Content())
+	if !ok || parsed.Public() {
+		t.Fatalf("private marker round trip = %+v ok=%v", parsed, ok)
+	}
+	for _, content := range []map[string]any{
+		nil,
+		{},
+		{"version": TemporaryRoomMarkerVersion, "owner": "@owner:test", "space_id": "!space:test", "destination_id": "!dest:test", "visibility": "secret"},
+		{"version": TemporaryRoomMarkerVersion + 1, "owner": "@owner:test", "space_id": "!space:test", "destination_id": "!dest:test", "visibility": "public"},
+		{"version": TemporaryRoomMarkerVersion, "owner": "", "space_id": "!space:test", "destination_id": "!dest:test", "visibility": "public"},
+	} {
+		if _, ok := ParseTemporaryRoomMarker(content); ok {
+			t.Fatalf("accepted invalid marker content: %+v", content)
+		}
+	}
+}
+
 func TestListParameterMustBeLast(t *testing.T) {
 	spec := CommandSpec{
 		Name: "bad", Summary: "bad", Effect: EffectChange,

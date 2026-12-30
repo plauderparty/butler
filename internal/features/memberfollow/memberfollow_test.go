@@ -654,30 +654,47 @@ func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 	}
 }
 
-func TestOnlyMarkedTemporaryCallRoomsAreExcludedFromMemberEnrollment(t *testing.T) {
+func TestMemberFollowExcludesOnlyPrivateTemporaryCallRooms(t *testing.T) {
 	fx := newFixture(t, true)
 	permanent := id.RoomID("!permanent-call:test")
-	temporary := id.RoomID("!temporary-voice:test")
 	testsupport.Room(t, fx.fx.Bot, permanent, "Permanent Call", feature.CallRoomType, event.JoinRuleInvite, fx.owner, map[id.UserID]int{fx.owner: 100})
 	testsupport.Child(t, fx.fx.Bot, fx.root, permanent, true)
-	var err error
-	temporary, err = fx.f.host.Actions().CreateRoom(context.Background(), feature.RoomCreateRequest{
-		Name: "voice-Kalle", RoomType: feature.CallRoomType, JoinRule: event.JoinRuleInvite, Owner: fx.owner,
-		InitialState: []feature.RoomStateEvent{{
-			Type: feature.TemporaryRoomMarkerType, StateKey: "", Content: map[string]any{
-				"version": 1, "owner": string(fx.owner), "space_id": string(fx.root), "destination_id": string(fx.root), "visibility": "private",
-			},
-		}},
-	})
-	if err != nil {
-		t.Fatalf("create temporary room: %v", err)
+	makeTemporary := func(name string, visibility any, joinRule event.JoinRule, allowed []id.RoomID) id.RoomID {
+		t.Helper()
+		marker := map[string]any{
+			"version": 1, "owner": string(fx.owner), "space_id": string(fx.root), "destination_id": string(fx.root),
+		}
+		if visibility != nil {
+			marker["visibility"] = visibility
+		}
+		roomID, err := fx.f.host.Actions().CreateRoom(context.Background(), feature.RoomCreateRequest{
+			Name: name, RoomType: feature.CallRoomType, JoinRule: joinRule, AllowedRoomIDs: allowed, Owner: fx.owner,
+			InitialState: []feature.RoomStateEvent{{
+				Type: feature.TemporaryRoomMarkerType, StateKey: "", Content: marker,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("create temporary room %s: %v", name, err)
+		}
+		testsupport.Child(t, fx.fx.Bot, fx.root, roomID, true)
+		return roomID
 	}
-	testsupport.Child(t, fx.fx.Bot, fx.root, temporary, true)
+	private := makeTemporary("voice-private", "private", event.JoinRuleInvite, nil)
+	public := makeTemporary("voice-public", "public", event.JoinRuleRestricted, []id.RoomID{fx.root})
+	malformed := makeTemporary("voice-malformed", "secret", event.JoinRuleInvite, nil)
 	fx.hs.SetMemberState(permanent, fx.owner, event.MembershipJoin)
-	fx.hs.SetMemberState(temporary, fx.owner, event.MembershipJoin)
+	fx.hs.SetMemberState(private, fx.owner, event.MembershipJoin)
+	fx.hs.SetMemberState(public, fx.owner, event.MembershipJoin)
+	fx.hs.SetMemberState(malformed, fx.owner, event.MembershipJoin)
 	cache := fx.f.spaceCache(context.Background(), fx.root)
-	if cache.targets[temporary] {
-		t.Fatal("marked temporary voice room was included in member-follow targets")
+	if cache.targets[private] {
+		t.Fatal("private marked temporary voice room was included in member-follow targets")
+	}
+	if cache.targets[malformed] {
+		t.Fatal("malformed temporary voice room marker was included in member-follow targets")
+	}
+	if !cache.targets[public] {
+		t.Fatal("public marked temporary voice room was missing from member-follow targets")
 	}
 	if !cache.targets[permanent] {
 		t.Fatal("permanent call room was incorrectly excluded from member-follow targets")
@@ -687,13 +704,58 @@ func TestOnlyMarkedTemporaryCallRoomsAreExcludedFromMemberEnrollment(t *testing.
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	if _, err := findJobRecord(t, fx.fx.App, temporary, fx.alice); err == nil {
-		t.Fatal("member-follow queued an enrollment job for a marked temporary room")
+	if _, err := findJobRecord(t, fx.fx.App, private, fx.alice); err == nil {
+		t.Fatal("member-follow queued an enrollment job for a private temporary room")
+	}
+	if _, err := findJobRecord(t, fx.fx.App, malformed, fx.alice); err == nil {
+		t.Fatal("member-follow queued an enrollment job for a malformed temporary room")
+	}
+	publicJob, err := findJobRecord(t, fx.fx.App, public, fx.alice)
+	if err != nil {
+		t.Fatalf("member-follow did not enroll public temporary room: %v", err)
+	}
+	if publicJob.GetString(pb.FieldStatus) != pb.JobDone || publicJob.GetString("mode") != "forced" {
+		t.Fatalf("public job status=%q mode=%q err=%q", publicJob.GetString(pb.FieldStatus), publicJob.GetString("mode"), publicJob.GetString(pb.FieldLastError))
 	}
 	if _, err := findJobRecord(t, fx.fx.App, permanent, fx.alice); err != nil {
 		t.Fatalf("member-follow did not enroll the permanent call room: %v", err)
 	}
-	if fx.hs.Invites(temporary) != 0 {
-		t.Fatal("temporary room received member-follow invitations")
+	if fx.hs.Invites(private) != 0 || fx.hs.Invites(malformed) != 0 {
+		t.Fatal("private or malformed temporary room received member-follow invitations")
+	}
+}
+
+func TestNewSpaceMemberIsEnrolledInPublicTemporaryRoom(t *testing.T) {
+	fx := newFixture(t, true)
+	public, err := fx.f.host.Actions().CreateRoom(context.Background(), feature.RoomCreateRequest{
+		Name: "voice-public", RoomType: feature.CallRoomType, JoinRule: event.JoinRuleRestricted, AllowedRoomIDs: []id.RoomID{fx.root}, Owner: fx.owner,
+		InitialState: []feature.RoomStateEvent{{
+			Type: feature.TemporaryRoomMarkerType, StateKey: "", Content: map[string]any{
+				"version": 1, "owner": string(fx.owner), "space_id": string(fx.root), "destination_id": string(fx.root), "visibility": "public",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create public temporary room: %v", err)
+	}
+	testsupport.Child(t, fx.fx.Bot, fx.root, public, true)
+	fx.hs.SetMemberState(public, fx.owner, event.MembershipJoin)
+
+	// Existing members are enrolled during the first reconciliation.
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+
+	// A user who joins the Space later is enrolled into the public room too.
+	bob := id.UserID("@bob:test")
+	testsupport.Member(t, fx.fx.Bot, fx.root, bob, "join")
+	fx.hs.SetMemberState(fx.root, bob, event.MembershipJoin)
+	fx.f.reconcile(context.Background())
+	fx.f.processJobs(context.Background())
+	job, err := findJobRecord(t, fx.fx.App, public, bob)
+	if err != nil {
+		t.Fatalf("new Space member was not enrolled into public temporary room: %v", err)
+	}
+	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
+		t.Fatalf("new member job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
 	}
 }

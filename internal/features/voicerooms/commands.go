@@ -99,10 +99,10 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Group: []string{"voice", "room"}, Order: 10,
-			Name: "create", Summary: "Create your temporary voice room (private by default)",
+			Name: "create", Summary: "Create your temporary voice room (public by default; private when inviting specific users)",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
-			Model:      &framework.ModelHint{Name: "voice_create", Description: "Create your own temporary voice room", Priority: framework.ModelPriorityCommon},
+			Model:      &framework.ModelHint{Name: "voice_create", Description: "Create a temporary voice room: ask private or public only when neither visibility nor invitees are given; invitees imply private; default public", Priority: framework.ModelPriorityCommon},
 			Parameters: []framework.Parameter{visibilityParameter(), createDestinationParameter(), usersParameter()},
 			Handler:    f.cmdCreate,
 		},
@@ -265,15 +265,22 @@ func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, s
 		return createPlan{}, err
 	}
 	visibility := strings.ToLower(strings.TrimSpace(c.Arguments.String("visibility")))
-	if visibility == "" {
-		visibility = "private"
-	}
-	if visibility != "public" && visibility != "private" {
+	if visibility != "" && visibility != framework.TemporaryRoomVisibilityPublic && visibility != framework.TemporaryRoomVisibilityPrivate {
 		return createPlan{}, errors.New("visibility must be public or private")
 	}
 	users, err := f.parseUsers(usersRaw, c.Actor)
 	if err != nil {
 		return createPlan{}, err
+	}
+	if visibility == "" {
+		// Naming invitees implies a private room; otherwise public is the
+		// default, including when the assistant asks and the user does not
+		// choose a visibility explicitly.
+		if len(users) > 0 {
+			visibility = framework.TemporaryRoomVisibilityPrivate
+		} else {
+			visibility = framework.TemporaryRoomVisibilityPublic
+		}
 	}
 	if len(users) > f.maxInvites {
 		return createPlan{}, fmt.Errorf("at most %d explicit invitations are allowed per temporary voice room", f.maxInvites)
@@ -310,7 +317,7 @@ func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, s
 	}
 	return createPlan{
 		request: reqCtx, destination: destID, destinationName: destName,
-		visibility: visibility, public: visibility == "public", users: users,
+		visibility: visibility, public: visibility == framework.TemporaryRoomVisibilityPublic, users: users,
 	}, nil
 }
 
@@ -348,8 +355,8 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		return framework.Response{}, errors.New("temporary voice-room creation is busy; please try again shortly")
 	}
 	roomName := f.buildRoomName(reqCtx.Config.Prefix, c.Actor, c.SourceRoom, reqCtx.SpaceID)
-	marker := roomMarker{
-		Version: markerVersion, Owner: string(c.Actor), SpaceID: string(reqCtx.SpaceID),
+	marker := framework.TemporaryRoomMarker{
+		Version: framework.TemporaryRoomMarkerVersion, Owner: string(c.Actor), SpaceID: string(reqCtx.SpaceID),
 		DestinationID: string(plan.destination), Visibility: plan.visibility,
 	}
 	joinRule := framework.JoinRuleInvite
@@ -366,7 +373,7 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		AllowedRoomIDs: allowed,
 		Owner:          c.Actor,
 		InitialState: append([]framework.RoomStateEvent{
-			{Type: markerType, StateKey: "", Content: marker.content()},
+			{Type: framework.TemporaryRoomMarkerType, StateKey: "", Content: marker.Content()},
 		}, framework.RTCOpenCallSlotStateEvents()...),
 	})
 	if err != nil {

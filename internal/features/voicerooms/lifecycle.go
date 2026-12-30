@@ -331,7 +331,7 @@ func (f *Feature) reconcileOrphans(ctx context.Context) {
 		if byRoom[roomID] {
 			continue
 		}
-		content, found, err := f.host.Rooms().StateEvent(ctx, roomID, markerType, "")
+		content, found, err := f.host.Rooms().StateEvent(ctx, roomID, framework.TemporaryRoomMarkerType, "")
 		if err != nil {
 			complete = false
 			f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to read voice-room marker")
