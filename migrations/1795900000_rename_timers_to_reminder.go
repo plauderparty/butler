@@ -31,12 +31,87 @@ var featureKeyColumns = []struct {
 	{pb.CollectionOutbox, pb.FieldDeliveryFeature},
 }
 
+func scheduledCollection() *core.Collection {
+	scheduled := core.NewBaseCollection(pb.CollectionScheduled)
+	scheduled.Fields.Add(
+		text(pb.FieldFeature, true),
+		text(pb.FieldScheduledKey, true),
+		text(pb.FieldRoomID, true),
+		text(pb.FieldUserID, true),
+		date(pb.FieldDueAt),
+		text(pb.FieldLead, false),
+		text(pb.FieldText, false),
+	)
+	scheduled.AddIndex("idx_framework_scheduled_unique", true, "feature,dedupe_key", "")
+	scheduled.AddIndex("idx_framework_scheduled_due", false, "due_at", "")
+	return scheduled
+}
+
+func outboxDeliveryFields() []core.Field {
+	return []core.Field{
+		text(pb.FieldDeliveryRecipient, false),
+		text(pb.FieldDeliveryFeature, false),
+	}
+}
+
+// ensureScheduledSchema repairs databases that applied an older baseline
+// before scheduled reminders and delivery metadata were added. Both schema
+// additions are idempotent so upgraded and fresh databases converge.
+func ensureScheduledSchema(app core.App) error {
+	if err := createCollection(app, scheduledCollection()); err != nil {
+		return fmt.Errorf("ensure %s collection: %w", pb.CollectionScheduled, err)
+	}
+	outbox, err := app.FindCollectionByNameOrId(pb.CollectionOutbox)
+	if err != nil {
+		return fmt.Errorf("find %s collection: %w", pb.CollectionOutbox, err)
+	}
+	changed := false
+	for _, field := range outboxDeliveryFields() {
+		if outbox.Fields.GetByName(field.GetName()) == nil {
+			outbox.Fields.Add(field)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := app.Save(outbox); err != nil {
+		return fmt.Errorf("ensure %s delivery fields: %w", pb.CollectionOutbox, err)
+	}
+	return nil
+}
+
+func removeScheduledSchema(app core.App) error {
+	outbox, err := app.FindCollectionByNameOrId(pb.CollectionOutbox)
+	if err == nil {
+		changed := false
+		for _, field := range outboxDeliveryFields() {
+			if outbox.Fields.GetByName(field.GetName()) != nil {
+				outbox.Fields.RemoveByName(field.GetName())
+				changed = true
+			}
+		}
+		if changed {
+			if err := app.Save(outbox); err != nil {
+				return fmt.Errorf("remove %s delivery fields: %w", pb.CollectionOutbox, err)
+			}
+		}
+	}
+	return dropCollection(app, pb.CollectionScheduled)
+}
+
 func upRenameTimersToReminder(app core.App) error {
+	if err := ensureScheduledSchema(app); err != nil {
+		return err
+	}
 	return renameFeatureKey(app, "timers", "reminder")
 }
 
 func downRenameTimersToReminder(app core.App) error {
-	return renameFeatureKey(app, "reminder", "timers")
+	if err := renameFeatureKey(app, "reminder", "timers"); err != nil {
+		return err
+	}
+	return removeScheduledSchema(app)
 }
 
 func renameFeatureKey(app core.App, from, to string) error {
