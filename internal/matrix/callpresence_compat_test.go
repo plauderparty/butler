@@ -280,6 +280,56 @@ func TestStartupCallPresenceRefreshTargetsSlotRooms(t *testing.T) {
 	}
 }
 
+func TestRTCJoinTimePersistsAcrossRenewalsAndResetsOnRejoin(t *testing.T) {
+	bot, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	roomID := id.RoomID("!voice:test")
+	alice := id.UserID("@alice:test")
+	seedCallTestMember(t, bot, roomID, alice, "Alice")
+	now := time.Now().Truncate(time.Millisecond)
+	seedUnstableRTCSlot(t, bot, roomID, RTCCallSlotID, "", now)
+
+	join := elementCallRTCMember("$join", roomID, alice, "join", "member-1", now, 10*time.Minute)
+	recordTestEvent(t, bot, join)
+	if got := bot.ActiveCallMembers(roomID, now)[alice].JoinedAt; !got.Equal(now) {
+		t.Fatalf("initial join time = %v, want %v", got, now)
+	}
+	renewalTime := now.Add(5 * time.Minute)
+	renewal := elementCallRTCMember("$renew", roomID, alice, "join", "member-1", renewalTime, 10*time.Minute)
+	recordTestEvent(t, bot, renewal)
+	active := bot.ActiveCallMembers(roomID, renewalTime)[alice]
+	if !active.JoinedAt.Equal(now) {
+		t.Fatalf("renewal reset join time to %v, want %v", active.JoinedAt, now)
+	}
+	if !active.ExpiresAt.Equal(renewalTime.Add(10 * time.Minute)) {
+		t.Fatalf("renewal expiry = %v", active.ExpiresAt)
+	}
+	leaveTime := now.Add(6 * time.Minute)
+	recordTestEvent(t, bot, elementCallRTCMember("$leave", roomID, alice, "leave", "member-1", leaveTime, 10*time.Minute))
+	rejoinTime := now.Add(7 * time.Minute)
+	recordTestEvent(t, bot, elementCallRTCMember("$rejoin", roomID, alice, "join", "member-1", rejoinTime, 10*time.Minute))
+	if got := bot.ActiveCallMembers(roomID, rejoinTime)[alice].JoinedAt; !got.Equal(rejoinTime) {
+		t.Fatalf("rejoin time = %v, want %v", got, rejoinTime)
+	}
+}
+
+func TestRTCUserAggregatesEarliestJoinAndLatestExpiry(t *testing.T) {
+	bot, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
+	roomID := id.RoomID("!voice:test")
+	alice := id.UserID("@alice:test")
+	seedCallTestMember(t, bot, roomID, alice, "Alice")
+	now := time.Now().Truncate(time.Millisecond)
+	seedUnstableRTCSlot(t, bot, roomID, RTCCallSlotID, "", now)
+	recordTestEvent(t, bot, elementCallRTCMember("$device-a", roomID, alice, "join", "device-a", now, 5*time.Minute))
+	recordTestEvent(t, bot, elementCallRTCMember("$device-b", roomID, alice, "join", "device-b", now.Add(2*time.Minute), 20*time.Minute))
+	active := bot.ActiveCallMembers(roomID, now.Add(3*time.Minute))[alice]
+	if !active.JoinedAt.Equal(now) {
+		t.Fatalf("aggregated join time = %v, want earliest %v", active.JoinedAt, now)
+	}
+	if !active.ExpiresAt.Equal(now.Add(22 * time.Minute)) {
+		t.Fatalf("aggregated expiry = %v, want latest %v", active.ExpiresAt, now.Add(22*time.Minute))
+	}
+}
+
 func TestLegacyCallMemberStatePresenceAndExpiry(t *testing.T) {
 	bot, _ := newMatrixTestBot(t, "http://127.0.0.1:1")
 	roomID := id.RoomID("!voice:test")
@@ -301,6 +351,9 @@ func TestLegacyCallMemberStatePresenceAndExpiry(t *testing.T) {
 	active := bot.ActiveCallMembers(roomID, now)
 	if len(active) != 1 || active[alice].DeviceID != "DEVICE" {
 		t.Fatalf("legacy call member presence = %+v", active)
+	}
+	if got := active[alice].JoinedAt; !got.Equal(now) {
+		t.Fatalf("legacy join time = %v, want %v", got, now)
 	}
 	if active = bot.ActiveCallMembers(roomID, now.Add(11*time.Minute)); len(active) != 0 {
 		t.Fatalf("expired legacy call member survived: %+v", active)
@@ -327,6 +380,16 @@ func TestLegacyCallMemberStatePresenceAndExpiry(t *testing.T) {
 		event.Type{Type: eventTypeCallMemberUnstable, Class: event.StateEventType}, content, now.Add(3*time.Second).UnixMilli()))
 	if active = bot.ActiveCallMembers(roomID, now.Add(3*time.Second)); len(active) != 1 {
 		t.Fatalf("legacy rejoin missing: %+v", active)
+	}
+	// A renewal that keeps created_ts preserves the original join time.
+	renewed := map[string]any{
+		"application": "m.call", "call_id": "", "device_id": "DEVICE",
+		"created_ts": now.UnixMilli(), "expires": (20 * time.Minute).Milliseconds(),
+	}
+	recordTestEvent(t, bot, testStateEvent(roomID, alice, stateKey,
+		event.Type{Type: eventTypeCallMemberUnstable, Class: event.StateEventType}, renewed, now.Add(3500*time.Millisecond).UnixMilli()))
+	if got := bot.ActiveCallMembers(roomID, now.Add(3500*time.Millisecond))[alice].JoinedAt; !got.Equal(now) {
+		t.Fatalf("legacy renewal join time = %v, want %v", got, now)
 	}
 	recordTestEvent(t, bot, testStateEvent(roomID, alice, stateKey,
 		event.Type{Type: eventTypeCallMemberUnstable, Class: event.StateEventType}, map[string]any{}, now.Add(4*time.Second).UnixMilli()))
@@ -370,7 +433,7 @@ func TestLegacyCallMemberIsRebuiltByStateSnapshot(t *testing.T) {
 	}
 }
 
-func TestLegacyCallMemberSourceIsRequestedByRefreshRoomSelection(t *testing.T) {
+func TestStartupCallPresenceRefreshIncludesSlotlessCallRoom(t *testing.T) {
 	// Keep a small assertion that call rooms without MatrixRTC slots are still
 	// included in the startup sticky refresh selection.
 	bot, _ := newMatrixTestBot(t, "http://127.0.0.1:1")

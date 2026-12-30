@@ -34,7 +34,8 @@ var ErrWaitingForMatrix = errors.New("public directory is waiting for Matrix roo
 // Participant is a display-only, room-scoped call participant. Matrix user,
 // device and call identifiers deliberately never enter the public snapshot.
 type Participant struct {
-	Name string
+	Name     string
+	JoinedAt time.Time
 }
 
 type Entry struct {

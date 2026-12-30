@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"fmt"
 	"html/template"
 	"sort"
 	"strings"
@@ -99,18 +100,25 @@ type cardView struct {
 	External bool
 }
 
+type participantView struct {
+	Name      string
+	SinceUnix int64
+	SinceISO  string
+	Duration  string
+}
+
 type communityNodeView struct {
 	*publicsite.Entry
 	Children            []*communityNodeView
-	VisibleParticipants []publicsite.Participant
-	MoreParticipants    []publicsite.Participant
+	VisibleParticipants []participantView
+	MoreParticipants    []participantView
 }
 
 type activityChannelView struct {
-	Name   string
-	Anchor string
-	Count  int
-	Names  []string
+	Name         string
+	Anchor       string
+	Count        int
+	Participants []participantView
 }
 
 type communityView struct {
@@ -275,18 +283,61 @@ func footerEmptyKey(state directoryState) string {
 	return "footer.communitiesUnavailable"
 }
 
-func buildCommunityView(locz localizer, entry *publicsite.Entry) *communityView {
+func buildCommunityView(locz localizer, entry *publicsite.Entry, now time.Time) *communityView {
 	if entry == nil {
 		return nil
 	}
 	return &communityView{
 		Space:          entry,
-		Nodes:          buildCommunityNodes(entry.Children),
-		ActiveChannels: collectActiveChannels(entry.Children, locz),
+		Nodes:          buildCommunityNodes(entry.Children, now),
+		ActiveChannels: collectActiveChannels(entry.Children, locz, now),
 	}
 }
 
-func buildCommunityNodes(entries []*publicsite.Entry) []*communityNodeView {
+func participantViewFor(participant publicsite.Participant, now time.Time) participantView {
+	view := participantView{Name: strings.TrimSpace(participant.Name)}
+	if !participant.JoinedAt.IsZero() {
+		view.SinceUnix = participant.JoinedAt.Unix()
+		view.SinceISO = participant.JoinedAt.UTC().Format(time.RFC3339)
+		view.Duration = formatCallDuration(now.Sub(participant.JoinedAt))
+	}
+	return view
+}
+
+func participantViewsFor(participants []publicsite.Participant, now time.Time) []participantView {
+	out := make([]participantView, len(participants))
+	for i, participant := range participants {
+		out[i] = participantViewFor(participant, now)
+	}
+	return out
+}
+
+// formatCallDuration renders a compact duration. Keep its output format in
+// sync with assets/js/call-duration.js, which refreshes rendered values.
+func formatCallDuration(duration time.Duration) string {
+	seconds := max(int64(duration/time.Second), 0)
+	days := seconds / 86400
+	hours := (seconds % 86400) / 3600
+	minutes := (seconds % 3600) / 60
+	switch {
+	case days > 0:
+		if hours > 0 {
+			return fmt.Sprintf("%dd %dh", days, hours)
+		}
+		return fmt.Sprintf("%dd", days)
+	case hours > 0:
+		if minutes > 0 {
+			return fmt.Sprintf("%dh %dm", hours, minutes)
+		}
+		return fmt.Sprintf("%dh", hours)
+	case minutes > 0:
+		return fmt.Sprintf("%dm", minutes)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
+}
+
+func buildCommunityNodes(entries []*publicsite.Entry, now time.Time) []*communityNodeView {
 	out := make([]*communityNodeView, 0, len(entries))
 	for _, entry := range entries {
 		if entry == nil {
@@ -294,22 +345,19 @@ func buildCommunityNodes(entries []*publicsite.Entry) []*communityNodeView {
 		}
 		node := &communityNodeView{Entry: entry}
 		if entry.IsSpace() {
-			node.Children = buildCommunityNodes(entry.Children)
+			node.Children = buildCommunityNodes(entry.Children, now)
 		}
 		if !entry.IsSpace() && len(entry.Participants) > 0 {
-			if len(entry.Participants) > participantPreviewLimit {
-				node.VisibleParticipants = append([]publicsite.Participant(nil), entry.Participants[:participantPreviewLimit]...)
-				node.MoreParticipants = append([]publicsite.Participant(nil), entry.Participants[participantPreviewLimit:]...)
-			} else {
-				node.VisibleParticipants = append([]publicsite.Participant(nil), entry.Participants...)
-			}
+			limit := min(len(entry.Participants), participantPreviewLimit)
+			node.VisibleParticipants = participantViewsFor(entry.Participants[:limit], now)
+			node.MoreParticipants = participantViewsFor(entry.Participants[limit:], now)
 		}
 		out = append(out, node)
 	}
 	return out
 }
 
-func collectActiveChannels(entries []*publicsite.Entry, locz localizer) []activityChannelView {
+func collectActiveChannels(entries []*publicsite.Entry, locz localizer, now time.Time) []activityChannelView {
 	var out []activityChannelView
 	var walk func([]*publicsite.Entry)
 	walk = func(items []*publicsite.Entry) {
@@ -318,20 +366,13 @@ func collectActiveChannels(entries []*publicsite.Entry, locz localizer) []activi
 				continue
 			}
 			if !entry.IsSpace() && len(entry.Participants) > 0 {
-				names := make([]string, 0, len(entry.Participants))
-				for _, participant := range entry.Participants {
-					name := strings.TrimSpace(participant.Name)
-					if name == "" {
-						name = locz.T("community.unnamedParticipant")
-					}
-					names = append(names, name)
-				}
 				name := strings.TrimSpace(entry.Name)
 				if name == "" {
 					name = locz.T("community.unnamedChannel")
 				}
 				out = append(out, activityChannelView{
-					Name: name, Anchor: entry.Anchor, Count: len(entry.Participants), Names: names,
+					Name: name, Anchor: entry.Anchor, Count: len(entry.Participants),
+					Participants: participantViewsFor(entry.Participants, now),
 				})
 			}
 			if len(entry.Children) > 0 {

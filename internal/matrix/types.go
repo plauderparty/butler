@@ -40,6 +40,7 @@ type CallSlot struct {
 type CallMember struct {
 	UserID          id.UserID `json:"user_id,omitempty"`
 	Active          bool      `json:"active"`
+	JoinedAt        time.Time `json:"joined_at,omitempty"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	SlotID          string    `json:"slot_id,omitempty"`
 	ApplicationType string    `json:"application_type,omitempty"`

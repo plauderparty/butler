@@ -643,6 +643,35 @@ func TestCommunityPageUsesTSViewerLikeTreeAndSidebar(t *testing.T) {
 	assertNotContains(t, missing.Body.String(), "The public directory is disabled.")
 }
 
+func TestCommunityPageRendersLiveCallDuration(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	space := testSpace("!space:test", "Garden", "", 0, 1, 0)
+	channel := &publicsite.Entry{
+		RoomID: "!channel:test", Name: "Voice", Kind: pb.RoomTypeRoom, Public: true,
+		Participants: []publicsite.Participant{
+			{Name: "Alice", JoinedAt: now.Add(-90 * time.Minute)},
+			{Name: "Bob", JoinedAt: now.Add(-30 * time.Second)},
+		},
+	}
+	space.Children = []*publicsite.Entry{channel}
+	f := newWebsiteFixture(t, &publicsite.Snapshot{Communities: []*publicsite.Entry{space}}, true, nil)
+	body := f.get(t, "/en/communities/garden").Body.String()
+	since := fmt.Sprintf(`data-since="%d"`, now.Add(-90*time.Minute).Unix())
+	assertContains(t, body, `class="call-duration participant-duration"`, since,
+		`/assets/js/call-duration.js?v=test`, "1h 30m", "Alice", "Bob",
+	)
+	script := f.get(t, "/assets/js/call-duration.js")
+	if script.Code != http.StatusOK || !strings.Contains(script.Body.String(), "formatDuration") {
+		t.Fatalf("call duration script = %d %q", script.Code, script.Body.String())
+	}
+	if got := formatCallDuration(25 * time.Hour); got != "1d 1h" {
+		t.Fatalf("formatCallDuration(25h) = %q", got)
+	}
+	if got := formatCallDuration(59 * time.Second); got != "59s" {
+		t.Fatalf("formatCallDuration(59s) = %q", got)
+	}
+}
+
 func TestCommunityPageParticipantOverflowAndEmptyChannels(t *testing.T) {
 	space := testSpace("!space:test", "Garden", "", 0, 0, 0)
 	channel := &publicsite.Entry{RoomID: "!channel:test", Name: "Voice", Kind: pb.RoomTypeRoom, Public: true}

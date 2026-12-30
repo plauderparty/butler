@@ -47,7 +47,9 @@ and duration, and aggregate per user across devices.
 
 Butler creates open slots in both stable and pre-standard event types and both
 standard slot-ID spellings so all supported Element Call generations find the
-same room call slot.
+same room call slot. An active membership keeps its original join timestamp
+across renewals, and aggregated devices of one user use the earliest join time
+and latest expiry.
 
 ## mautrix compatibility
 

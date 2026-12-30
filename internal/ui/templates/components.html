@@ -47,6 +47,11 @@
 </a>
 {{end}}
 
+{{define "participant-label"}}
+<span class="participant-name">{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span>
+{{- if .Duration }} <time class="call-duration participant-duration" datetime="{{ .SinceISO }}" data-since="{{ .SinceUnix }}">{{ .Duration }}</time>{{ end }}
+{{end}}
+
 {{define "pagination"}}
 {{ if .Show }}
 <nav class="pagination" aria-label="{{ T "pagination.label" }}">

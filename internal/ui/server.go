@@ -393,7 +393,7 @@ func (s *Server) handleCommunity(re *core.RequestEvent) error {
 	if data.Description == "" {
 		data.Description = locz.T("space.topicFallback")
 	}
-	data.Community = buildCommunityView(locz, target.Community)
+	data.Community = buildCommunityView(locz, target.Community, time.Now())
 	return s.writePage(re, page.locale, "community", data, http.StatusOK, pageCacheTTL, "")
 }
 

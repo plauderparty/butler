@@ -99,7 +99,7 @@
                   <span class="badge badge-live"><i class="fa-solid fa-phone" aria-hidden="true"></i>{{ P "community.callCount" .Count }}</span>
                 </div>
                 <ul class="voice-names" aria-label="{{ T "community.participantsLabel" }}">
-                  {{ range .Names }}<li>{{ . }}</li>{{ end }}
+                  {{ range .Participants }}<li class="voice-participant">{{ template "participant-label" . }}</li>{{ end }}
                 </ul>
               </li>
             {{ end }}
@@ -155,7 +155,7 @@
           {{ range .VisibleParticipants }}
             <li class="participant-chip">
               <i class="fa-solid fa-user" aria-hidden="true"></i>
-              <span>{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span>
+              {{ template "participant-label" . }}
             </li>
           {{ end }}
         </ul>
@@ -166,7 +166,7 @@
               {{ range .MoreParticipants }}
                 <li class="participant-chip">
                   <i class="fa-solid fa-user" aria-hidden="true"></i>
-                  <span>{{ if .Name }}{{ .Name }}{{ else }}{{ T "community.unnamedParticipant" }}{{ end }}</span>
+                  {{ template "participant-label" . }}
                 </li>
               {{ end }}
             </ul>

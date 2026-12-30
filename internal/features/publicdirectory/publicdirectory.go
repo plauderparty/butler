@@ -510,9 +510,9 @@ func (d *directoryBuild) entryFromInfo(info framework.RoomInfo) *publicsite.Entr
 		Kind: info.Kind(), MemberCount: info.MemberCount,
 	}
 	type activeParticipant struct {
-		name      string
-		userID    id.UserID
-		expiresAt time.Time
+		name     string
+		userID   id.UserID
+		joinedAt time.Time
 	}
 	active := d.f.host.Rooms().ActiveCallMembers(info.RoomID, d.now)
 	participants := make([]activeParticipant, 0, len(active))
@@ -526,7 +526,7 @@ func (d *directoryBuild) entryFromInfo(info framework.RoomInfo) *publicsite.Entr
 			d.nextExpiry = presence.ExpiresAt
 		}
 		participants = append(participants, activeParticipant{
-			name: strings.TrimSpace(member.DisplayName), userID: userID, expiresAt: presence.ExpiresAt,
+			name: strings.TrimSpace(member.DisplayName), userID: userID, joinedAt: presence.JoinedAt,
 		})
 		userIDs = append(userIDs, userID)
 	}
@@ -542,7 +542,9 @@ func (d *directoryBuild) entryFromInfo(info framework.RoomInfo) *publicsite.Entr
 	})
 	entry.Participants = make([]publicsite.Participant, 0, len(participants))
 	for _, participant := range participants {
-		entry.Participants = append(entry.Participants, publicsite.Participant{Name: participant.name})
+		entry.Participants = append(entry.Participants, publicsite.Participant{
+			Name: participant.name, JoinedAt: participant.joinedAt,
+		})
 	}
 	d.users[entry] = userIDs
 	return entry

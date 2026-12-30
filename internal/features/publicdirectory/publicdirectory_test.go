@@ -741,6 +741,9 @@ func TestCommunityUsesAliasAndCarriesOnlyParticipantDisplayNames(t *testing.T) {
 	if len(entry.Participants) != 2 || entry.Participants[0].Name != "Alice" || entry.Participants[1].Name != "Bob" {
 		t.Fatalf("participant display names = %+v", entry.Participants)
 	}
+	if !entry.Participants[0].JoinedAt.Equal(now) || !entry.Participants[1].JoinedAt.Equal(now) {
+		t.Fatalf("participant join times = %+v, want %v", entry.Participants, now)
+	}
 	if root.ActivePeople != 2 {
 		t.Fatalf("community active people = %d, want 2", root.ActivePeople)
 	}
@@ -835,6 +838,9 @@ func TestCommunityPresenceSupportsElementCallTuwunelShape(t *testing.T) {
 	entry := child(buildSnapshot(t, fx.f), fx.private)
 	if entry == nil || len(entry.Participants) != 1 || entry.Participants[0].Name != "Alice" {
 		t.Fatalf("Element Call presence in public directory = %+v", entry)
+	}
+	if !entry.Participants[0].JoinedAt.Equal(now) {
+		t.Fatalf("Element Call participant join time = %v, want %v", entry.Participants[0].JoinedAt, now)
 	}
 }
 

@@ -57,8 +57,15 @@ func applyLegacyCallMemberStateEvent(info *RoomInfo, evt *event.Event, stateKey 
 	member.UserID = evt.Sender
 	member.Active = true
 	member.ApplicationType = callApplicationType
-	if current, exists := info.CallMembers[key]; exists && current == member {
-		return pruned
+	if current, exists := info.CallMembers[key]; exists {
+		if current.Active && !current.JoinedAt.IsZero() {
+			if _, hasCreated := evt.Content.Raw["created_ts"]; !hasCreated || !member.JoinedAt.After(current.JoinedAt) {
+				member.JoinedAt = current.JoinedAt
+			}
+		}
+		if current == member {
+			return pruned
+		}
 	}
 	info.CallMembers[key] = member
 	return true
@@ -106,6 +113,7 @@ func parseLegacyCallMemberState(evt *event.Event, now time.Time) (CallMember, bo
 	deviceID, _ := raw["device_id"].(string)
 	callID, _ := raw["call_id"].(string)
 	return CallMember{
+		JoinedAt:  time.UnixMilli(base),
 		ExpiresAt: expiry,
 		DeviceID:  deviceID,
 		CallID:    callID,

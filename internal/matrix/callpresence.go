@@ -157,8 +157,13 @@ func applyStickyCallMember(info *RoomInfo, evt *event.Event, now time.Time) bool
 	if !ok {
 		return pruned
 	}
-	if current, exists := info.CallMembers[key]; exists && !stickyCallMemberOutranks(member, current) {
-		return pruned
+	if current, exists := info.CallMembers[key]; exists {
+		if member.Active && current.Active && !current.JoinedAt.IsZero() {
+			member.JoinedAt = current.JoinedAt
+		}
+		if !stickyCallMemberOutranks(member, current) {
+			return pruned
+		}
 	}
 	info.CallMembers[key] = member
 	return true
@@ -225,6 +230,7 @@ func parseRTCMembership(evt *event.Event, now time.Time) (string, CallMember, bo
 	return callMemberStickyKey(evt.Sender, stickyKey), CallMember{
 		UserID:          evt.Sender,
 		Active:          membership == "join",
+		JoinedAt:        time.UnixMilli(evt.Timestamp),
 		ExpiresAt:       expiresAt,
 		SlotID:          slotID,
 		ApplicationType: appType,
@@ -324,11 +330,29 @@ func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]C
 		if membership, ok := members[member.UserID]; !ok || membership.Membership != event.MembershipJoin {
 			continue
 		}
-		if current, ok := out[member.UserID]; !ok || member.ExpiresAt.After(current.ExpiresAt) {
+		if current, ok := out[member.UserID]; ok {
+			out[member.UserID] = mergeCallMemberPresence(current, member)
+		} else {
 			out[member.UserID] = member
 		}
 	}
 	return out
+}
+
+// mergeCallMemberPresence aggregates devices of one user: the later expiry
+// keeps presence alive longest, while the earliest join time represents how
+// long the user has been in the call.
+func mergeCallMemberPresence(existing, candidate CallMember) CallMember {
+	joinedAt := existing.JoinedAt
+	if joinedAt.IsZero() || (!candidate.JoinedAt.IsZero() && candidate.JoinedAt.Before(joinedAt)) {
+		joinedAt = candidate.JoinedAt
+	}
+	chosen := existing
+	if candidate.ExpiresAt.After(existing.ExpiresAt) {
+		chosen = candidate
+	}
+	chosen.JoinedAt = joinedAt
+	return chosen
 }
 
 // slotAllowsRTCApplication reports whether an open slot is compatible with

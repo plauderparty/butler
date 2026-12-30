@@ -1195,6 +1195,18 @@
   overflow-wrap: anywhere;
 }
 
+.participant-duration {
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.participant-duration::before {
+  content: "·";
+  margin-right: 0.25rem;
+  color: var(--color-muted);
+}
+
 .participant-more > summary {
   display: inline-flex;
   align-items: center;
@@ -1297,6 +1309,8 @@
 }
 
 .voice-names li {
+  display: inline-flex;
+  align-items: center;
   padding: 0.1rem 0.4rem;
   border: 1px solid var(--color-border);
   border-radius: 999px;
