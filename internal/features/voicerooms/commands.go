@@ -383,7 +383,7 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		ManagedInvites: managed,
 	}
 	if err := f.putRecord(ctx, rec); err != nil {
-		f.abortCreatedRoom(roomID, plan.destination, "failed to persist voice room record")
+		f.abortCreatedRoom(roomID, plan.destination, "failed to track voice room")
 		return framework.Response{}, fmt.Errorf("save temporary voice room: %w", err)
 	}
 	f.mu.Lock()

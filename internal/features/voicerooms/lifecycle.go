@@ -241,7 +241,7 @@ func (f *Feature) reconcile(ctx context.Context) {
 					current.EmptySince = nil
 					return true, nil
 				}); err != nil {
-					f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to persist voice room call activity")
+					f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to update voice room call activity")
 				}
 			}
 			continue
@@ -262,7 +262,7 @@ func (f *Feature) reconcile(ctx context.Context) {
 				return true, nil
 			})
 			if err != nil {
-				f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to persist voice room empty timestamp")
+				f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to update voice room empty timestamp")
 				continue
 			}
 			if !exists {

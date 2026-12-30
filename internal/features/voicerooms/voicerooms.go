@@ -21,10 +21,9 @@ import (
 const (
 	Key = "voice-rooms"
 
-	markerType       = framework.TemporaryRoomMarkerType
-	markerVersion    = 1
-	recordsNamespace = "voice-rooms"
-	invitesQueue     = "invites"
+	markerType    = framework.TemporaryRoomMarkerType
+	markerVersion = 1
+	invitesQueue  = "invites"
 
 	defaultPrefix  = "voice-"
 	emptyGrace     = time.Minute
@@ -56,6 +55,8 @@ type Feature struct {
 	replyLimit        *framework.RateLimiter
 
 	mu        sync.Mutex
+	recordMu  sync.Mutex
+	records   map[string]RoomRecord
 	creating  map[id.UserID]bool
 	closing   map[id.RoomID]bool
 	refreshed map[id.RoomID]bool
@@ -71,6 +72,7 @@ func New(maxInvites int) *Feature {
 	return &Feature{
 		maxInvites:        maxInvites,
 		now:               time.Now,
+		records:           make(map[string]RoomRecord),
 		creating:          make(map[id.UserID]bool),
 		closing:           make(map[id.RoomID]bool),
 		refreshed:         make(map[id.RoomID]bool),

@@ -121,9 +121,9 @@ func (c *SpaceConfig) removeRequestChannel(roomID string) {
 	c.RequestChannels = kept
 }
 
-// RoomRecord is the durable state of one active (or closing) temporary voice
-// room. Documents are keyed by owner MXID, enforcing one active room globally
-// per user.
+// RoomRecord is the in-memory projection of one active temporary voice room.
+// Records are keyed by owner MXID, enforcing one active room per user. Static
+// ownership is rediscovered from the current Matrix room-state marker.
 type RoomRecord struct {
 	RoomID         string     `json:"room_id"`
 	Owner          string     `json:"owner"`
@@ -305,79 +305,62 @@ func (f *Feature) findMappedRequestConfig(roomID id.RoomID, enabledOnly bool) (s
 	return found, foundChannel, true, nil
 }
 
-func (f *Feature) recordsDocs() *framework.FeatureDocuments {
-	return f.host.Documents(recordsNamespace)
-}
-
 var errRecordMissing = errors.New("voice-room record no longer exists")
 
-func decodeRoomRecord(raw json.RawMessage) (RoomRecord, error) {
-	var rec RoomRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return RoomRecord{}, fmt.Errorf("decode voice-room record: %w", err)
+// cloneRecord detaches slice fields from the in-memory record map.
+func cloneRecord(rec RoomRecord) RoomRecord {
+	rec.ManagedInvites = append([]string(nil), rec.ManagedInvites...)
+	if rec.EmptySince != nil {
+		value := *rec.EmptySince
+		rec.EmptySince = &value
 	}
-	if rec.Owner == "" || rec.RoomID == "" {
-		return RoomRecord{}, errors.New("voice-room record is incomplete")
-	}
-	return rec, nil
+	return rec
 }
 
-func (f *Feature) getRecord(ctx context.Context, owner id.UserID) (RoomRecord, bool, error) {
-	raw, ok, err := f.recordsDocs().GetRaw(ctx, string(owner))
-	if err != nil || !ok {
-		return RoomRecord{}, ok, err
+// getRecord reads the disposable in-memory projection. Active rooms and their
+// immutable ownership metadata are rediscovered from Matrix room-state markers
+// after a restart.
+func (f *Feature) getRecord(_ context.Context, owner id.UserID) (RoomRecord, bool, error) {
+	f.recordMu.Lock()
+	defer f.recordMu.Unlock()
+	rec, ok := f.records[string(owner)]
+	if !ok {
+		return RoomRecord{}, false, nil
 	}
-	rec, err := decodeRoomRecord(raw)
-	if err != nil {
-		return RoomRecord{}, false, err
-	}
-	return rec, true, nil
+	return cloneRecord(rec), true, nil
 }
 
-// updateRecord atomically mutates an existing record. The callback receives a
-// fresh snapshot and returns whether the mutation should be written; side
-// effects must be performed by the caller after this returns.
-func (f *Feature) updateRecord(ctx context.Context, owner id.UserID, mutate func(*RoomRecord) (bool, error)) (RoomRecord, error) {
-	var result RoomRecord
-	found := false
-	err := f.recordsDocs().Update(ctx, string(owner), func(current json.RawMessage, exists bool) (any, bool, error) {
-		if !exists {
-			return nil, false, errRecordMissing
-		}
-		rec, err := decodeRoomRecord(current)
-		if err != nil {
-			return nil, false, err
-		}
-		write, err := mutate(&rec)
-		if err != nil {
-			return nil, false, err
-		}
-		result = rec
-		found = true
-		if !write {
-			return nil, false, nil
-		}
-		return rec, true, nil
-	})
+// updateRecord mutates one projected record under the feature lock. Callback
+// side effects must be performed by the caller after this returns.
+func (f *Feature) updateRecord(_ context.Context, owner id.UserID, mutate func(*RoomRecord) (bool, error)) (RoomRecord, error) {
+	f.recordMu.Lock()
+	defer f.recordMu.Unlock()
+	rec, ok := f.records[string(owner)]
+	if !ok {
+		return RoomRecord{}, errRecordMissing
+	}
+	write, err := mutate(&rec)
 	if err != nil {
 		return RoomRecord{}, err
 	}
-	if !found {
-		return RoomRecord{}, errRecordMissing
+	if write {
+		f.records[string(owner)] = cloneRecord(rec)
 	}
-	return result, nil
+	return cloneRecord(rec), nil
 }
 
-func (f *Feature) putRecord(ctx context.Context, rec RoomRecord) error {
+func (f *Feature) putRecord(_ context.Context, rec RoomRecord) error {
 	if rec.Owner == "" || rec.RoomID == "" {
 		return errors.New("voice-room record requires owner and room ID")
 	}
-	return f.recordsDocs().Put(ctx, rec.Owner, rec)
+	f.recordMu.Lock()
+	f.records[rec.Owner] = cloneRecord(rec)
+	f.recordMu.Unlock()
+	return nil
 }
 
-// mutateRecordIfRoom atomically mutates the record only when it still
-// describes rec.RoomID. The boolean reports whether the record was present and
-// matched; missing or replaced records are safe no-ops for reconciliation.
+// mutateRecordIfRoom mutates the projection only when it still describes
+// rec.RoomID. Missing or replaced records are safe no-ops for reconciliation.
 func (f *Feature) mutateRecordIfRoom(
 	ctx context.Context,
 	rec RoomRecord,
@@ -398,32 +381,23 @@ func (f *Feature) mutateRecordIfRoom(
 	return updated, true, nil
 }
 
-// deleteRecordIfRoom removes the owner's record only if it still describes
-// roomID, so an older cleanup pass cannot delete a newly created replacement.
-func (f *Feature) deleteRecordIfRoom(ctx context.Context, owner id.UserID, roomID id.RoomID) error {
-	_, err := f.recordsDocs().DeleteIf(ctx, string(owner), func(current json.RawMessage) (bool, error) {
-		rec, err := decodeRoomRecord(current)
-		if err != nil {
-			return false, err
-		}
-		return rec.RoomID == string(roomID), nil
-	})
-	return err
+// deleteRecordIfRoom removes the owner's projection only if it still describes
+// roomID, so an older cleanup pass cannot delete a newer room.
+func (f *Feature) deleteRecordIfRoom(_ context.Context, owner id.UserID, roomID id.RoomID) error {
+	f.recordMu.Lock()
+	defer f.recordMu.Unlock()
+	if rec, ok := f.records[string(owner)]; ok && rec.RoomID == string(roomID) {
+		delete(f.records, string(owner))
+	}
+	return nil
 }
 
-func (f *Feature) listRecords(ctx context.Context) ([]RoomRecord, error) {
-	docs, err := f.recordsDocs().List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]RoomRecord, 0, len(docs))
-	for _, doc := range docs {
-		var rec RoomRecord
-		if err := json.Unmarshal(doc.Value, &rec); err != nil || rec.Owner == "" || rec.RoomID == "" {
-			f.log.Warn().Str("record_key", doc.Key).Msg("ignoring invalid voice-room record")
-			continue
-		}
-		out = append(out, rec)
+func (f *Feature) listRecords(_ context.Context) ([]RoomRecord, error) {
+	f.recordMu.Lock()
+	defer f.recordMu.Unlock()
+	out := make([]RoomRecord, 0, len(f.records))
+	for _, rec := range f.records {
+		out = append(out, cloneRecord(rec))
 	}
 	return out, nil
 }
