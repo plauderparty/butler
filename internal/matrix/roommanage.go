@@ -294,7 +294,7 @@ func (b *Bot) RemoveSpaceLink(ctx context.Context, parentID, childID id.RoomID) 
 	if err := b.RemoveSpaceChild(ctx, parentID, childID); err != nil {
 		errs = append(errs, fmt.Errorf("remove m.space.child: %w", err))
 	}
-	if err := b.sendAndApplyState(ctx, childID, event.StateSpaceParent, string(parentID), map[string]any{}); err != nil {
+	if err := b.RemoveSpaceParent(ctx, childID, parentID); err != nil {
 		errs = append(errs, fmt.Errorf("remove m.space.parent: %w", err))
 	}
 	return errors.Join(errs...)

@@ -57,9 +57,12 @@ func promptChoiceFor(t *testing.T, h *harness, prompt string, roomID id.RoomID) 
 	return ""
 }
 
-func chatViewCommand(view command.ChatView, feature, name string) (command.ChatCommand, bool) {
+func chatViewCommand(view command.ChatView, feature, id string) (command.ChatCommand, bool) {
+	if !strings.Contains(id, "/") {
+		id = feature + "/" + id
+	}
 	for _, item := range view.Commands {
-		if item.Feature == feature && item.Command == name {
+		if item.Feature == feature && item.Command == id {
 			return item, true
 		}
 	}
@@ -87,7 +90,7 @@ func TestSpaceOwnerScopeIsBoundToLocationButNotInDM(t *testing.T) {
 	if !ok {
 		t.Fatalf("space command not advertised for its Space: %+v", view.Commands)
 	}
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, s1, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"}); !sent {
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, s1, owner, "scan"), command.ToolCall{Feature: "probe", Command: "probe/spaceshow"}); !sent {
 		t.Fatal("Space tool call was not answered")
 	}
 	if len(h.probe.spaceCalls) != 1 || h.probe.spaceCalls[0].Target.ID != s1 {
@@ -110,7 +113,7 @@ func TestSpaceOwnerScopeIsBoundToLocationButNotInDM(t *testing.T) {
 	if !ok {
 		t.Fatalf("space command missing in child room: %+v", roomView.Commands)
 	}
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, child, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"}); !sent {
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, child, owner, "scan"), command.ToolCall{Feature: "probe", Command: "probe/spaceshow"}); !sent {
 		t.Fatal("child-room tool call was not answered")
 	}
 	if len(h.probe.spaceCalls) != 2 || h.probe.spaceCalls[1].Target.ID != s1 {
@@ -130,7 +133,7 @@ func TestSpaceOwnerScopeIsBoundToLocationButNotInDM(t *testing.T) {
 	// through a framework-owned prompt, never a model-supplied target.
 	dm := id.RoomID("!dm:test")
 	addDM(t, h, dm, owner)
-	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"})
+	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "scan"), command.ToolCall{Feature: "probe", Command: "probe/spaceshow"})
 	if !sent || !contains(prompt, "Space One") || !contains(prompt, "Space Two") {
 		t.Fatalf("DM prompt did not list authorized Spaces: sent=%v prompt=%q", sent, prompt)
 	}
@@ -160,7 +163,7 @@ func TestGroupTargetChoiceIsServerOwnedAndSurvivesNoMention(t *testing.T) {
 	addRoomUnder(t, h, room, "Both", a, owner)
 	testsupport.Child(t, h.fx.Bot, b, room, true)
 
-	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "scan"), command.ToolCall{Feature: "probe", Command: "spaceshow"})
+	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "scan"), command.ToolCall{Feature: "probe", Command: "probe/spaceshow"})
 	if !sent || !contains(prompt, "1. A") || !contains(prompt, "2. B") {
 		t.Fatalf("multi-parent prompt missing: sent=%v prompt=%q", sent, prompt)
 	}
@@ -197,7 +200,7 @@ func TestGroupConfirmationConsumesPlainReplyAndRechecksEverything(t *testing.T) 
 	spaceID := id.RoomID("!space:test")
 	addSpace(t, h, spaceID, "Space", owner)
 	msg := chatMsg(t, h, spaceID, owner, "change")
-	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "spacechange"})
+	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "probe/spacechange"})
 	if !sent || !contains(preview, "This will change Space.") || !contains(preview, "Reply yes") || len(h.probe.spaceChanges) != 0 {
 		t.Fatalf("preview failed: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.spaceChanges))
 	}
@@ -239,7 +242,7 @@ func TestCommandCooldownIsSharedAcrossSurfacesAndPerActor(t *testing.T) {
 	admin := id.UserID("@admin:test")
 	testsupport.Room(t, h.fx.Bot, room, "Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100, admin: 50})
 	msg := chatMsg(t, h, room, owner, "show")
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "show"}); !sent || len(h.probe.calls) != 1 {
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "probe/show"}); !sent || len(h.probe.calls) != 1 {
 		t.Fatalf("first read-only command failed: calls=%d", len(h.probe.calls))
 	}
 	// A typed command from the same actor is rejected by the same gate.
@@ -253,7 +256,7 @@ func TestCommandCooldownIsSharedAcrossSurfacesAndPerActor(t *testing.T) {
 		t.Fatalf("other actor was blocked: calls=%d reply=%q", len(h.probe.calls), h.lastReply(t, room))
 	}
 	now = now.Add(time.Second)
-	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "run"})
+	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "probe/run"})
 	if !sent || !contains(preview, "Reply yes") {
 		t.Fatalf("preview failed: sent=%v preview=%q", sent, preview)
 	}
@@ -282,7 +285,7 @@ func TestMixedTargetCommandPromptsInsteadOfSilentlyEscalating(t *testing.T) {
 	if _, ok := chatViewCommand(view, "probe", "localowner"); !ok {
 		t.Fatalf("mixed command availability = %+v", view.Commands)
 	}
-	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "change"), command.ToolCall{Feature: "probe", Command: "localowner"})
+	prompt, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, room, owner, "change"), command.ToolCall{Feature: "probe", Command: "probe/localowner"})
 	if !sent || !contains(prompt, "1. Space") || len(h.probe.calls) != 0 {
 		t.Fatalf("mixed command did not prompt: sent=%v prompt=%q calls=%d", sent, prompt, len(h.probe.calls))
 	}
@@ -303,7 +306,7 @@ func TestToolArgumentsCannotSmuggleATarget(t *testing.T) {
 	h.enableChat()
 	root, _, owner, _ := setupSpace(t, h)
 	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, root, owner, "show"), command.ToolCall{
-		Feature: "probe", Command: "show", Arguments: map[string]string{"target": "!other:test"},
+		Feature: "probe", Command: "probe/show", Arguments: map[string]string{"target": "!other:test"},
 	})
 	if !sent || len(h.probe.calls) != 0 || !contains(h.lastReply(t, root), "Invalid arguments") {
 		t.Fatalf("target argument was not rejected: calls=%d reply=%q", len(h.probe.calls), h.lastReply(t, root))
@@ -336,6 +339,9 @@ func TestManagedTargetsExcludeProtectedRoomsAndPreflightBeforeConfirmation(t *te
 	}
 	propose := func(featureKey, commandName string) string {
 		t.Helper()
+		if !strings.Contains(commandName, "/") {
+			commandName = featureKey + "/" + commandName
+		}
 		_, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{
 			Feature: featureKey, Command: commandName,
 		})
@@ -450,7 +456,7 @@ func TestProtectedRoomIsNeverOfferedOrExecuted(t *testing.T) {
 	}
 	dm := id.RoomID("!dm:test")
 	addDM(t, h, dm, owner)
-	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "show a room"), command.ToolCall{Feature: "probe", Command: "roomshow"})
+	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "show a room"), command.ToolCall{Feature: "probe", Command: "probe/roomshow"})
 	if !sent {
 		t.Fatal("room prompt was not sent")
 	}

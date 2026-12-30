@@ -50,6 +50,9 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	f.wake = make(chan struct{}, 1)
 	f.log = host.Log()
+	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"space", "member"}, Summary: "Enroll Space members in channels and sub-Spaces", Order: 50}); err != nil {
+		return err
+	}
 	host.Subscribe(framework.Subscription{
 		Name:    Key,
 		Kinds:   framework.RoomChangeKinds(),
@@ -57,6 +60,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	})
 	host.OnStart(f.run)
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "member"}, Order: 10,
 		Name:       "enable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable member enrollment for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -66,6 +70,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "member"}, Order: 20,
 		Name:       "disable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop enrolling members (existing memberships stay)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -75,6 +80,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "member"}, Order: 30,
 		Name:       "join",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Join all eligible local Space members, or one specified local user, into every verified channel and declared sub-Space",
 		Targets: []framework.Kind{framework.KindSpace}, Default: true, Effect: framework.EffectChange,
@@ -85,6 +91,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
+		Group: []string{"space", "member"}, Order: 40,
 		Name:       "status",
 		DirectOnly: true, HiddenFromChat: true, Summary: "Show enrollment state and mode",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,

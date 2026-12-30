@@ -250,6 +250,10 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
+	return newHarnessWith(t)
+}
+
+func newHarnessWith(t *testing.T, extra ...feature.Feature) *harness {
 	fx := testsupport.NewBot(t)
 	log := zerolog.Nop()
 	sp := spaces.New(fx.Bot, log)
@@ -261,6 +265,11 @@ func newHarness(t *testing.T) *harness {
 	probe := &probeFeature{}
 	if err := reg.Add(probe); err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range extra {
+		if err := reg.Add(f); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, store); err != nil {
 		t.Fatal(err)
@@ -658,7 +667,7 @@ func TestServerlessRoomIDTargetsAndConfirmation(t *testing.T) {
 	testsupport.Room(t, h.fx.Bot, dm, "DM", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
 	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
 	msg := chatMsg(t, h, dm, owner, "change voice space")
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "spacechange"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/spacechange"})
 	if !sent || !contains(reply, "1. Voice Space") {
 		t.Fatalf("serverless target prompt: sent=%v reply=%q", sent, reply)
 	}
@@ -805,7 +814,7 @@ func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	h.enableChat()
 	root, _, owner, _ := setupSpace(t, h)
 	resp, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, root, owner, "show"), commands.ToolCall{
-		Feature: "probe", Command: "show", Arguments: map[string]string{},
+		Feature: "probe", Command: "probe/show", Arguments: map[string]string{},
 	})
 	if !sent || resp != "ok" || len(h.probe.calls) != 1 {
 		t.Fatalf("read-only action: sent=%v resp=%q calls=%d", sent, resp, len(h.probe.calls))
@@ -813,7 +822,7 @@ func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 
 	// Confirmation is sender-scoped and successful only for the same actor.
 	confirm := chatMsg(t, h, root, owner, "run it")
-	action := commands.ToolCall{Feature: "probe", Command: "run", Arguments: map[string]string{"who": "kalle"}}
+	action := commands.ToolCall{Feature: "probe", Command: "probe/run", Arguments: map[string]string{"who": "kalle"}}
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), confirm, action)
 	if !sent || !contains(preview, "Reply yes") || !contains(preview, "Details: who: kalle") || !contains(preview, "Space") || len(h.probe.defaultCalls) != 0 {
 		t.Fatalf("mutation ran before confirmation: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.defaultCalls))
@@ -845,7 +854,7 @@ func TestToolCallTargetPromptInDMAndCancellation(t *testing.T) {
 	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
 
 	msg := chatMsg(t, h, dm, owner, "show")
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/show"})
 	if !sent || !contains(reply, "Which Space or room") || len(h.probe.calls) != 0 {
 		t.Fatalf("missing target prompt: sent=%v reply=%q calls=%d", sent, reply, len(h.probe.calls))
 	}
@@ -855,7 +864,7 @@ func TestToolCallTargetPromptInDMAndCancellation(t *testing.T) {
 		t.Fatal("cancel was not consumed")
 	}
 	// A second proposal can be resolved with the room ID.
-	_, _ = h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"})
+	_, _ = h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/show"})
 	target := chatMsg(t, h, dm, owner, string(channel))
 	if !h.cmd.HandleChatFollowUp(context.Background(), target) {
 		t.Fatal("target reply was not consumed")
@@ -875,7 +884,7 @@ func TestChatTargetFollowUpAcceptsTrailingPunctuationAndNames(t *testing.T) {
 	h.fx.Bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
 
 	msg := chatMsg(t, h, dm, owner, "show")
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"}); !sent {
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/show"}); !sent {
 		t.Fatal("target prompt was not sent")
 	}
 	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "1.")) {
@@ -885,7 +894,7 @@ func TestChatTargetFollowUpAcceptsTrailingPunctuationAndNames(t *testing.T) {
 		t.Fatalf("punctuated number target = %+v", h.probe.calls)
 	}
 
-	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "show"}); !sent {
+	if _, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/show"}); !sent {
 		t.Fatal("second target prompt was not sent")
 	}
 	if !h.cmd.HandleChatFollowUp(context.Background(), chatMsg(t, h, dm, owner, "Channel")) {
@@ -905,7 +914,7 @@ func TestChatConfirmationRechecksRoleBeforeExecuting(t *testing.T) {
 	testsupport.Room(t, h.fx.Bot, room, "Room", "room", event.JoinRuleInvite, founder,
 		map[id.UserID]int{founder: 100, operator: 50})
 	msg := chatMsg(t, h, room, operator, "change")
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "run"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/run"})
 	if !sent || !contains(reply, "Reply yes") {
 		t.Fatalf("preview = %q sent=%v", reply, sent)
 	}
@@ -936,7 +945,7 @@ func TestToolCallsNeverCarryModelTargetsAndUseLocationScope(t *testing.T) {
 	}
 	// A channel belongs to its enclosing Space and current room; the chat
 	// command in a Space still resolves to that Space without a model target.
-	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, channel, owner, "show"), commands.ToolCall{Feature: "probe", Command: "show"})
+	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, channel, owner, "show"), commands.ToolCall{Feature: "probe", Command: "probe/show"})
 	if !sent || len(h.probe.calls) != 2 || h.probe.calls[1].Target.ID != channel {
 		t.Fatalf("unique in-scope target failed: sent=%v calls=%+v", sent, h.probe.calls)
 	}
@@ -972,7 +981,7 @@ func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
 	root, channel, owner, _ := setupSpace(t, h)
 	ctx := context.Background()
 	if err := h.store.SetPolicy(ctx, frameworkstore.Policy{
-		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"show"}, Chat: "deny", ChangedBy: owner,
+		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"probe/show"}, Chat: "deny", ChangedBy: owner,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -993,7 +1002,7 @@ func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
 		t.Fatalf("chat policy deny still offered message: %+v", h.chat.offers)
 	}
 	if err := h.store.SetPolicy(ctx, frameworkstore.Policy{
-		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"show"}, Chat: "allow", ChangedBy: owner,
+		Feature: "probe", RoomID: channel, Allowed: true, Commands: []string{"probe/show"}, Chat: "allow", ChangedBy: owner,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1014,7 @@ func TestChannelPolicyNarrowsCommandsAndChat(t *testing.T) {
 		t.Fatalf("chat policy allow did not offer message: %d", len(h.chat.offers))
 	}
 	view := h.cmd.ChatView(context.Background(), h.chat.offers[0])
-	if len(view.Commands) != 1 || view.Commands[0].Command != "show" {
+	if len(view.Commands) != 1 || view.Commands[0].Command != "probe/show" {
 		t.Fatalf("filtered chat view leaked commands: %+v", view.Commands)
 	}
 	_ = root
@@ -1095,7 +1104,7 @@ func TestSkipConfirmationExecutesAdditiveChangeWithPreflight(t *testing.T) {
 	spaceID := id.RoomID("!space:test")
 	addSpace(t, h, spaceID, "Space", owner)
 	msg := chatMsg(t, h, spaceID, owner, "create it")
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "directchange"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{Feature: "probe", Command: "probe/directchange"})
 	if !sent || reply != "direct ok" || len(h.probe.directCalls) != 1 || h.probe.directPreflights != 1 {
 		t.Fatalf("direct change reply=%q sent=%v calls=%d preflights=%d", reply, sent, len(h.probe.directCalls), h.probe.directPreflights)
 	}
@@ -1117,13 +1126,13 @@ func TestDynamicModelParametersConstrainAndRevalidateConfirmation(t *testing.T) 
 	}
 	msg := chatMsg(t, h, room, owner, "change it")
 	bad, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{
-		Feature: "probe", Command: "dynamicchange", Arguments: map[string]string{"choice": "Invented Room"},
+		Feature: "probe", Command: "probe/dynamicchange", Arguments: map[string]string{"choice": "Invented Room"},
 	})
 	if !sent || !contains(bad, "Invalid arguments") || len(h.probe.dynamicCalls) != 0 {
 		t.Fatalf("invented dynamic choice accepted: sent=%v reply=%q calls=%d", sent, bad, len(h.probe.dynamicCalls))
 	}
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, commands.ToolCall{
-		Feature: "probe", Command: "dynamicchange", Arguments: map[string]string{"choice": "Alpha Room"},
+		Feature: "probe", Command: "probe/dynamicchange", Arguments: map[string]string{"choice": "Alpha Room"},
 	})
 	if !sent || !contains(preview, "Reply yes") || !contains(preview, "choice: Alpha Room") || len(h.probe.dynamicCalls) != 0 {
 		t.Fatalf("dynamic confirmation preview=%q sent=%v calls=%d", preview, sent, len(h.probe.dynamicCalls))

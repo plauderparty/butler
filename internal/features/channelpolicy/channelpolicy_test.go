@@ -61,12 +61,12 @@ func TestChannelPolicyFeatureManagesNarrowingPolicies(t *testing.T) {
 	room := id.RoomID("!room:test")
 	owner := id.UserID("@owner:test")
 	testsupport.Room(t, fx.Bot, room, "Room", "room", event.JoinRuleInvite, owner, map[id.UserID]int{owner: 100})
-	ctx := &framework.CommandContext{Feature: Key, Actor: owner, Role: access.Owner, Target: framework.Target{Kind: framework.KindRoom, ID: room}, Arguments: framework.Arguments{"feature": "probe", "commands": "show"}}
+	ctx := &framework.CommandContext{Feature: Key, Actor: owner, Role: access.Owner, Target: framework.Target{Kind: framework.KindRoom, ID: room}, Arguments: framework.Arguments{"feature": "probe", "commands": "probe/show"}}
 	if _, err := host.cmdAllow(context.Background(), ctx); err != nil {
 		t.Fatal(err)
 	}
 	policy, ok, err := host.host.GetChannelPolicy(context.Background(), "probe", room)
-	if err != nil || !ok || !policy.Allowed || len(policy.Commands) != 1 || policy.Commands[0] != "show" {
+	if err != nil || !ok || !policy.Allowed || len(policy.Commands) != 1 || policy.Commands[0] != "probe/show" {
 		t.Fatalf("policy=%+v ok=%v err=%v", policy, ok, err)
 	}
 	ctx.Arguments = framework.Arguments{"feature": "probe", "mode": "deny"}

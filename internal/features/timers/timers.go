@@ -62,6 +62,9 @@ func (f *Feature) Register(host *framework.Host) error {
 		return nil
 	}
 	f.host = host
+	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"timer"}, Summary: "Timers", Order: 30}); err != nil {
+		return err
+	}
 	for _, spec := range f.commands() {
 		if err := host.Command(spec); err != nil {
 			return err

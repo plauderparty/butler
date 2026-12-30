@@ -588,7 +588,7 @@ func TestHiddenCommandsNeverEnterPromptOrSchema(t *testing.T) {
 			t.Fatalf("hidden command %q leaked: prompt=%s schema=%s", leaked, prompt, schema)
 		}
 	}
-	reply, sent := f.router.SubmitToolCall(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ToolCall{Feature: "probe", Command: "hidden"})
+	reply, sent := f.router.SubmitToolCall(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ToolCall{Feature: "probe", Command: "probe/hidden"})
 	if !sent || !strings.Contains(reply, "not available") {
 		t.Fatalf("hidden command proposal was not rejected: sent=%t reply=%q", sent, reply)
 	}

@@ -36,7 +36,7 @@ func TestDirectOnlyCommandsExistOnlyInTheAdministrationSurface(t *testing.T) {
 	if len(h.probe.adminCalls) != 0 || !strings.Contains(h.lastReply(t, space), "direct chat") {
 		t.Fatalf("group invocation was not refused: calls=%d reply=%q", len(h.probe.adminCalls), h.lastReply(t, space))
 	}
-	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, space, owner, "admin"), command.ToolCall{Feature: "probe", Command: "adminonly"})
+	_, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, space, owner, "admin"), command.ToolCall{Feature: "probe", Command: "probe/adminonly"})
 	if !sent || len(h.probe.adminCalls) != 0 {
 		t.Fatalf("group model proposal executed: sent=%v calls=%d", sent, len(h.probe.adminCalls))
 	}
@@ -50,7 +50,7 @@ func TestDirectOnlyCommandsExistOnlyInTheAdministrationSurface(t *testing.T) {
 		t.Fatalf("direct help omitted a direct-only command: %q", h.lastReply(t, dm))
 	}
 
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "admin"), command.ToolCall{Feature: "probe", Command: "adminonly"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "admin"), command.ToolCall{Feature: "probe", Command: "probe/adminonly"})
 	if !sent || reply != "admin ok" || len(h.probe.adminCalls) != 1 || h.probe.adminCalls[0].Target.ID != space {
 		t.Fatalf("direct invocation failed: sent=%v reply=%q calls=%+v", sent, reply, h.probe.adminCalls)
 	}
@@ -72,7 +72,7 @@ func TestApplicableFiltersDiscoveryAndChoicesButNotExplicitCommands(t *testing.T
 	if _, ok := chatViewCommand(view, "probe", "conditional"); !ok {
 		t.Fatal("applicable command was not advertised")
 	}
-	reply, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "conditional"), command.ToolCall{Feature: "probe", Command: "conditional"})
+	reply, sent := h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "conditional"), command.ToolCall{Feature: "probe", Command: "probe/conditional"})
 	if !sent || reply != "conditional ok" || len(h.probe.conditionalCalls) != 1 || h.probe.conditionalCalls[0].Target.ID != first {
 		t.Fatalf("sole applicable choice was not used: sent=%v reply=%q calls=%+v", sent, reply, h.probe.conditionalCalls)
 	}
@@ -83,7 +83,7 @@ func TestApplicableFiltersDiscoveryAndChoicesButNotExplicitCommands(t *testing.T
 		t.Fatal("inapplicable command was advertised")
 	}
 	before := len(h.probe.conditionalCalls)
-	_, sent = h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "conditional"), command.ToolCall{Feature: "probe", Command: "conditional"})
+	_, sent = h.cmd.SubmitToolCall(context.Background(), chatMsg(t, h, dm, owner, "conditional"), command.ToolCall{Feature: "probe", Command: "probe/conditional"})
 	if !sent || len(h.probe.conditionalCalls) != before {
 		t.Fatalf("inapplicable model proposal executed: sent=%v calls=%+v", sent, h.probe.conditionalCalls)
 	}

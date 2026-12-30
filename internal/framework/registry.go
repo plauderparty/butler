@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
@@ -25,6 +26,18 @@ type RegisteredTrigger struct {
 	Match   func(text string) (remaining string, matched bool)
 }
 
+// RegisteredCommand pairs one executable command with the feature that owns
+// its authorization, policy and handler.
+type RegisteredCommand struct {
+	Spec     CommandSpec
+	Manifest Manifest
+}
+
+type routeEntry struct {
+	tokens []string
+	id     string
+}
+
 type Registry struct {
 	mu        sync.RWMutex
 	features  map[string]Feature
@@ -36,6 +49,12 @@ type Registry struct {
 	triggers  []RegisteredTrigger
 	order     []string
 	wg        sync.WaitGroup
+
+	byID       map[string]RegisteredCommand
+	routes     []routeEntry
+	defaults   map[string]string
+	groups     map[string]CommandGroupSpec
+	groupPaths [][]string
 }
 
 func NewRegistry() *Registry {
@@ -44,6 +63,8 @@ func NewRegistry() *Registry {
 		manifests: make(map[string]Manifest),
 		commands:  make(map[string]map[string]CommandSpec),
 		hosts:     make(map[string]*Host),
+		byID:      make(map[string]RegisteredCommand),
+		groups:    make(map[string]CommandGroupSpec),
 	}
 }
 
@@ -80,6 +101,7 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 	r.mu.RUnlock()
 	registeredTriggers := make([]RegisteredTrigger, 0)
 	triggerNames := make(map[string]string)
+	groupSpecs := make([]CommandGroupSpec, 0)
 	for _, key := range keys {
 		f := features[key]
 		host := newHost(key, bot, sp, fj, bus, st, r)
@@ -95,10 +117,14 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 				Feature: key, Name: trigger.Name, Match: trigger.Match,
 			})
 		}
+		groupSpecs = append(groupSpecs, host.groups...)
 		r.mu.Lock()
 		r.commands[key] = host.commands
 		r.hosts[key] = host
 		r.mu.Unlock()
+	}
+	if err := r.buildCommandIndex(keys, groupSpecs); err != nil {
+		return err
 	}
 	if err := validateModelCatalog(keys, r.manifests, r.commands); err != nil {
 		return err
@@ -134,6 +160,186 @@ func validateModelCatalog(keys []string, manifests map[string]Manifest, commands
 		}
 	}
 	return nil
+}
+
+func pathKey(path []string) string { return strings.Join(path, "\x00") }
+
+func (r *Registry) buildCommandIndex(keys []string, declared []CommandGroupSpec) error {
+	groups := make(map[string]CommandGroupSpec)
+	for _, group := range declared {
+		key := pathKey(group.Path)
+		if existing, ok := groups[key]; ok {
+			if existing.Summary != group.Summary || existing.Order != group.Order {
+				return fmt.Errorf("command group %s has conflicting declarations", strings.Join(group.Path, " "))
+			}
+			continue
+		}
+		groups[key] = CommandGroupSpec{
+			Path: append([]string(nil), group.Path...), Summary: group.Summary, Order: group.Order,
+		}
+	}
+	byID := make(map[string]RegisteredCommand)
+	commandPaths := make(map[string]string)
+	groupPaths := make(map[string][]string)
+	defaults := make(map[string]string)
+	routes := make([]routeEntry, 0)
+
+	for _, key := range keys {
+		for _, spec := range r.commands[key] {
+			if existing, ok := byID[spec.ID()]; ok {
+				return fmt.Errorf("command %s is registered by both %s and %s", spec.ID(), existing.Manifest.Key, key)
+			}
+			byID[spec.ID()] = RegisteredCommand{Spec: spec, Manifest: r.manifests[key]}
+			commandPaths[pathKey(spec.Path())] = spec.ID()
+			routes = append(routes, routeEntry{tokens: spec.Path(), id: spec.ID()})
+			for depth := 1; depth < len(spec.Path()); depth++ {
+				path := append([]string(nil), spec.Path()[:depth]...)
+				groupPaths[pathKey(path)] = path
+				if _, ok := groups[pathKey(path)]; !ok {
+					groups[pathKey(path)] = CommandGroupSpec{Path: path}
+				}
+			}
+			if spec.Default {
+				parentPath := spec.Path()[:len(spec.Path())-1]
+				parent := pathKey(parentPath)
+				if existing, ok := defaults[parent]; ok {
+					return fmt.Errorf("command group %s has multiple defaults: %s and %s", strings.Join(parentPath, " "), existing, spec.ID())
+				}
+				defaults[parent] = spec.ID()
+			}
+		}
+	}
+	for id, entry := range byID {
+		pathTokens := entry.Spec.Path()
+		for depth := 1; depth < len(pathTokens); depth++ {
+			if leaf, ok := commandPaths[pathKey(pathTokens[:depth])]; ok {
+				return fmt.Errorf("command %s cannot also contain command %s", leaf, id)
+			}
+		}
+	}
+	for key := range groups {
+		if _, command := commandPaths[key]; command {
+			return fmt.Errorf("command path %s is both a command and a group", strings.Join(groups[key].Path, " "))
+		}
+	}
+	groupPathList := make([][]string, 0, len(groupPaths))
+	for key := range groupPaths {
+		groupPathList = append(groupPathList, groups[key].Path)
+	}
+	sort.Slice(groupPathList, func(i, j int) bool {
+		if len(groupPathList[i]) != len(groupPathList[j]) {
+			return len(groupPathList[i]) > len(groupPathList[j])
+		}
+		return pathKey(groupPathList[i]) < pathKey(groupPathList[j])
+	})
+
+	r.mu.Lock()
+	r.byID = byID
+	r.routes = routes
+	r.defaults = defaults
+	r.groups = groups
+	r.groupPaths = groupPathList
+	r.mu.Unlock()
+	return nil
+}
+
+// Command resolves the single canonical command identifier.
+func (r *Registry) Command(id string) (CommandSpec, Manifest, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, ok := r.byID[id]
+	if !ok {
+		return CommandSpec{}, Manifest{}, false
+	}
+	return entry.Spec, entry.Manifest, true
+}
+
+// MatchCommand returns the longest canonical command path prefix.
+func (r *Registry) MatchCommand(tokens []string) (CommandSpec, Manifest, int, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	bestLen := -1
+	bestID := ""
+	for _, route := range r.routes {
+		if len(route.tokens) > len(tokens) || len(route.tokens) <= bestLen {
+			continue
+		}
+		matched := true
+		for i := range route.tokens {
+			if !strings.EqualFold(route.tokens[i], tokens[i]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			bestLen, bestID = len(route.tokens), route.id
+		}
+	}
+	if bestLen < 0 {
+		return CommandSpec{}, Manifest{}, 0, false
+	}
+	entry := r.byID[bestID]
+	return entry.Spec, entry.Manifest, bestLen, true
+}
+
+// MatchGroup returns the longest canonical group prefix of tokens.
+func (r *Registry) MatchGroup(tokens []string) ([]string, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, path := range r.groupPaths {
+		if len(path) > len(tokens) {
+			continue
+		}
+		matched := true
+		for i := range path {
+			if !strings.EqualFold(path[i], tokens[i]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return append([]string(nil), path...), true
+		}
+	}
+	return nil, false
+}
+
+// Group returns presentation metadata for a group path.
+func (r *Registry) Group(path []string) (CommandGroupSpec, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	group, ok := r.groups[pathKey(path)]
+	if !ok {
+		return CommandGroupSpec{}, false
+	}
+	group.Path = append([]string(nil), group.Path...)
+	return group, true
+}
+
+// DefaultCommandAt returns the unique default command directly under path.
+func (r *Registry) DefaultCommandAt(path []string) (CommandSpec, Manifest, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	id, ok := r.defaults[pathKey(path)]
+	if !ok {
+		return CommandSpec{}, Manifest{}, false
+	}
+	entry := r.byID[id]
+	return entry.Spec, entry.Manifest, true
+}
+
+// AllCommands returns every executable command with its owning manifest.
+func (r *Registry) AllCommands() []RegisteredCommand {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]RegisteredCommand, 0, len(r.byID))
+	for _, entry := range r.byID {
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return pathKey(out[i].Spec.Path()) < pathKey(out[j].Spec.Path())
+	})
+	return out
 }
 
 // StartAll starts feature workers registered through Host.OnStart.
@@ -172,29 +378,6 @@ func (r *Registry) Manifest(key string) (Manifest, bool) {
 	return m, ok
 }
 
-func (r *Registry) Command(featureKey, name string) (CommandSpec, Manifest, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	spec, ok := r.commands[featureKey][name]
-	if !ok {
-		return CommandSpec{}, Manifest{}, false
-	}
-	m, ok := r.manifests[featureKey]
-	return spec, m, ok
-}
-
-func (r *Registry) DefaultCommand(featureKey string) (CommandSpec, Manifest, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, spec := range r.commands[featureKey] {
-		if spec.Default {
-			m, ok := r.manifests[featureKey]
-			return spec, m, ok
-		}
-	}
-	return CommandSpec{}, Manifest{}, false
-}
-
 func (r *Registry) Commands(featureKey string) []CommandSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -202,7 +385,12 @@ func (r *Registry) Commands(featureKey string) []CommandSpec {
 	for _, spec := range r.commands[featureKey] {
 		out = append(out, spec)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		return pathKey(out[i].Path()) < pathKey(out[j].Path())
+	})
 	return out
 }
 

@@ -53,7 +53,11 @@ func (f *Feature) Manifest() framework.Manifest {
 func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	f.log = host.Log()
+	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"space", "cleanup"}, Summary: "Find and remove stale Space links", Order: 30}); err != nil {
+		return err
+	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "cleanup"}, Order: 10,
 		Name:       "scan",
 		DirectOnly: true,
 		Summary:    "Report stale room references in a Space and its sub-Spaces without changing anything",
@@ -66,6 +70,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
+		Group: []string{"space", "cleanup"}, Order: 20,
 		Name:       "prune",
 		DirectOnly: true,
 		Summary:    "Remove stale room references found by scan (requires explicit confirm)",
@@ -74,7 +79,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Effect:     framework.EffectDestructive,
 		Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 			if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
-				return errors.New("usage: !butler space-cleanup prune confirm")
+				return errors.New("usage: !butler space cleanup prune confirm")
 			}
 			_, err := f.scan(ctx, c.Target.ID, c.Actor)
 			return err
@@ -157,7 +162,7 @@ type pruneOutcome struct {
 
 func (f *Feature) cmdPrune(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if !strings.EqualFold(c.Arguments.String("confirm"), "confirm") {
-		return framework.Response{}, errors.New("usage: !butler space-cleanup prune confirm")
+		return framework.Response{}, errors.New("usage: !butler space cleanup prune confirm")
 	}
 	result, err := f.scan(ctx, c.Target.ID, c.Actor)
 	if err != nil {

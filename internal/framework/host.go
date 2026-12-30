@@ -24,21 +24,23 @@ import (
 // Host is a feature's scoped access to framework services. It intentionally
 // exposes no Matrix client, PocketBase app or raw transport methods.
 type Host struct {
-	key       string
-	log       zerolog.Logger
-	bot       *matrix.Bot
-	spacesSvc *spaces.Service
-	store     *store.Store
-	registry  *Registry
-	bus       *events.Bus
-	rooms     *RoomsAPI
-	spaceAPI  *SpaceAPI
-	actions   *ActionsAPI
-	members   *MembersAPI
-	mu        sync.Mutex
-	commands  map[string]CommandSpec
-	triggers  []ChatTrigger
-	starters  []func(context.Context)
+	key        string
+	log        zerolog.Logger
+	bot        *matrix.Bot
+	spacesSvc  *spaces.Service
+	store      *store.Store
+	registry   *Registry
+	bus        *events.Bus
+	rooms      *RoomsAPI
+	spaceAPI   *SpaceAPI
+	spaceLinks *SpaceLinksAPI
+	actions    *ActionsAPI
+	members    *MembersAPI
+	mu         sync.Mutex
+	commands   map[string]CommandSpec
+	groups     []CommandGroupSpec
+	triggers   []ChatTrigger
+	starters   []func(context.Context)
 }
 
 func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Service, bus *events.Bus, st *store.Store, registry *Registry) *Host {
@@ -49,18 +51,20 @@ func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Ser
 	}
 	h.rooms = &RoomsAPI{bot: bot}
 	h.spaceAPI = &SpaceAPI{service: sp}
+	h.spaceLinks = &SpaceLinksAPI{bot: bot, spaces: sp}
 	h.actions = &ActionsAPI{bot: bot}
 	h.members = &MembersAPI{bot: bot, forced: fj}
 	return h
 }
 
-func (h *Host) Log() zerolog.Logger  { return h.log }
-func (h *Host) UserID() id.UserID    { return h.bot.UserID() }
-func (h *Host) Rooms() *RoomsAPI     { return h.rooms }
-func (h *Host) Spaces() *SpaceAPI    { return h.spaceAPI }
-func (h *Host) Actions() *ActionsAPI { return h.actions }
-func (h *Host) Members() *MembersAPI { return h.members }
-func (h *Host) Ready() bool          { return h.bot.Ready() }
+func (h *Host) Log() zerolog.Logger        { return h.log }
+func (h *Host) UserID() id.UserID          { return h.bot.UserID() }
+func (h *Host) Rooms() *RoomsAPI           { return h.rooms }
+func (h *Host) Spaces() *SpaceAPI          { return h.spaceAPI }
+func (h *Host) SpaceLinks() *SpaceLinksAPI { return h.spaceLinks }
+func (h *Host) Actions() *ActionsAPI       { return h.actions }
+func (h *Host) Members() *MembersAPI       { return h.members }
+func (h *Host) Ready() bool                { return h.bot.Ready() }
 
 // Label returns the user-facing name for a room or Space of the given kind.
 // It never exposes the opaque Matrix room ID.
@@ -294,6 +298,8 @@ func (h *Host) FeatureKeys() []string {
 	return out
 }
 
+// FeatureCommandNames returns canonical command IDs accepted by channel
+// command allowlists for a feature.
 func (h *Host) FeatureCommandNames(key string) []string {
 	if h.registry == nil {
 		return nil
@@ -301,7 +307,7 @@ func (h *Host) FeatureCommandNames(key string) []string {
 	commands := h.registry.Commands(key)
 	out := make([]string, 0, len(commands))
 	for _, spec := range commands {
-		out = append(out, spec.Name)
+		out = append(out, spec.ID())
 	}
 	return out
 }

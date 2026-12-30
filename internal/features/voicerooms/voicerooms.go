@@ -110,6 +110,15 @@ func (f *Feature) Register(host *framework.Host) error {
 		Handler: func(context.Context, framework.Event) error { f.Wake(); return nil },
 	})
 	host.OnStart(f.run)
+	for _, group := range []framework.CommandGroupSpec{
+		{Path: []string{"space", "voice"}, Summary: "Configure temporary voice rooms", Order: 60},
+		{Path: []string{"voice"}, Summary: "Use temporary voice rooms", Order: 20},
+		{Path: []string{"voice", "room"}, Summary: "Create and manage your temporary voice room", Order: 10},
+	} {
+		if err := host.CommandGroup(group); err != nil {
+			return err
+		}
+	}
 	for _, spec := range f.commands() {
 		if err := host.Command(spec); err != nil {
 			return err

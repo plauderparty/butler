@@ -17,7 +17,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 	admin := &framework.AccessRule{Role: framework.Admin}
 	return []framework.CommandSpec{
 		{
-			Name: "set", Summary: "Set your timer for 1 minute to 24 hours from now",
+			Group: []string{"timer"}, Order: 10, Name: "set", Summary: "Set your timer for 1 minute to 24 hours from now",
 			ContextOnly: true, Effect: framework.EffectChange, Default: true,
 			Applicable: f.setApplicable, Preflight: f.preflightSet,
 			Model: &framework.ModelHint{
@@ -32,7 +32,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdSet,
 		},
 		{
-			Name: "status", Summary: "Show your active timer",
+			Group: []string{"timer"}, Order: 20, Name: "status", Summary: "Show your active timer",
 			ContextOnly: true, Effect: framework.EffectReadOnly,
 			Model: &framework.ModelHint{
 				Name:        "timer_status",
@@ -42,7 +42,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdStatus,
 		},
 		{
-			Name: "cancel", Summary: "Cancel your active timer",
+			Group: []string{"timer"}, Order: 30, Name: "cancel", Summary: "Cancel your active timer",
 			ContextOnly: true, Effect: framework.EffectDestructive,
 			Applicable: f.cancelApplicable, Preflight: f.preflightCancel,
 			Model: &framework.ModelHint{
@@ -53,7 +53,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdCancel,
 		},
 		{
-			Name: "list", Summary: "List all active timers in a room or Space",
+			Group: []string{"timer"}, Order: 40, Name: "list", Summary: "List all active timers in a room or Space",
 			DirectOnly: true, Effect: framework.EffectReadOnly, Access: admin,
 			Applicable: f.scopeApplicable,
 			Model: &framework.ModelHint{
@@ -63,7 +63,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdList,
 		},
 		{
-			Name: "remove", Summary: "Remove active timers for one or more users in a room or Space",
+			Group: []string{"timer"}, Order: 50, Name: "remove", Summary: "Remove active timers for one or more users in a room or Space",
 			DirectOnly: true, Effect: framework.EffectDestructive, Access: admin,
 			Applicable: f.scopeApplicable, Preflight: f.preflightRemove,
 			Model: &framework.ModelHint{
@@ -76,7 +76,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdRemove,
 		},
 		{
-			Name: "clear", Summary: "Remove every active timer in a room or Space",
+			Group: []string{"timer"}, Order: 60, Name: "clear", Summary: "Remove every active timer in a room or Space",
 			Confirm: "remove all active timers in {target}", DirectOnly: true,
 			Effect: framework.EffectDestructive, Access: admin,
 			Applicable: f.scopeApplicable, Preflight: f.preflightClear,

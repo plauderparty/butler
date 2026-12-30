@@ -275,7 +275,7 @@ func rejectedActionSummary(call *command.ToolCall) string {
 	raw, err := json.Marshal(struct {
 		Action    string            `json:"action"`
 		Arguments map[string]string `json:"args,omitempty"`
-	}{Action: call.Feature + "." + call.Command, Arguments: call.Arguments})
+	}{Action: strings.ReplaceAll(call.Command, "/", "."), Arguments: call.Arguments})
 	if err != nil {
 		return ""
 	}

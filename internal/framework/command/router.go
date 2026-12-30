@@ -161,43 +161,44 @@ func messageBody(evt *event.Event) string {
 
 func (r *Router) handleCommand(ctx context.Context, evt *event.Event, isDM bool, text string) {
 	args := strings.Fields(text)
-	if len(args) == 0 || strings.EqualFold(args[0], "help") {
+	if len(args) == 0 {
 		r.reply(ctx, evt, r.helpText(isDM))
 		return
 	}
-	featureKey := strings.ToLower(args[0])
-	if _, ok := r.registry.Manifest(featureKey); !ok {
-		r.reply(ctx, evt, fmt.Sprintf("Unknown feature %q. Use !butler help.", featureKey))
-		return
-	}
-	if len(args) < 2 || strings.EqualFold(args[1], "help") {
+	if strings.EqualFold(args[0], "help") {
 		if len(args) == 1 {
-			if spec, manifest, ok := r.registry.DefaultCommand(featureKey); ok {
-				r.dispatchParsed(ctx, evt, isDM, featureKey, spec, manifest, nil, nil)
-				return
-			}
-		}
-		r.reply(ctx, evt, r.featureHelp(featureKey, isDM))
-		return
-	}
-	command := strings.ToLower(args[1])
-	rawArgs := args[2:]
-	spec, manifest, ok := r.registry.Command(featureKey, command)
-	if !ok {
-		var hasDefault bool
-		spec, manifest, hasDefault = r.registry.DefaultCommand(featureKey)
-		if !hasDefault {
-			r.reply(ctx, evt, fmt.Sprintf("Unknown command %s for %s.\n%s", command, featureKey, r.featureHelp(featureKey, isDM)))
+			r.reply(ctx, evt, r.helpText(isDM))
 			return
 		}
-		rawArgs = args[1:]
-	}
-	rest, explicit, err := parseTargetFlags(rawArgs)
-	if err != nil {
-		r.reply(ctx, evt, err.Error())
+		r.reply(ctx, evt, r.pathHelp(args[1:], isDM))
 		return
 	}
-	r.dispatchParsed(ctx, evt, isDM, featureKey, spec, manifest, rest, explicit)
+	if len(args) > 1 && strings.EqualFold(args[1], "help") {
+		r.reply(ctx, evt, r.pathHelp(args[:1], isDM))
+		return
+	}
+	if spec, manifest, consumed, ok := r.registry.MatchCommand(args); ok {
+		r.dispatchParsed(ctx, evt, isDM, spec, manifest, args[consumed:], nil)
+		return
+	}
+	if group, ok := r.registry.MatchGroup(args); ok {
+		if spec, manifest, ok := r.registry.DefaultCommandAt(group); ok {
+			r.dispatchParsed(ctx, evt, isDM, spec, manifest, args[len(group):], nil)
+			return
+		}
+		if len(args) == len(group) {
+			r.reply(ctx, evt, r.pathHelp(group, isDM))
+			return
+		}
+		r.reply(ctx, evt, fmt.Sprintf("Unknown command %q under %s.\n%s",
+			strings.Join(args[len(group):], " "), strings.Join(group, " "), r.pathHelp(group, isDM)))
+		return
+	}
+	if _, ok := r.registry.Manifest(args[0]); ok {
+		r.reply(ctx, evt, r.featureHelp(args[0], isDM))
+		return
+	}
+	r.reply(ctx, evt, fmt.Sprintf("Unknown command %q. Use !butler help.", strings.Join(args, " ")))
 }
 
 func parseCLIArguments(spec framework.CommandSpec, positional []string) (framework.Arguments, error) {
@@ -229,14 +230,19 @@ func parseCLIArguments(spec framework.CommandSpec, positional []string) (framewo
 	return spec.ValidateArguments(input)
 }
 
-func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, featureKey string, spec framework.CommandSpec, manifest framework.Manifest, rest []string, explicit *explicitTarget) {
+func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool, spec framework.CommandSpec, manifest framework.Manifest, rest []string, _ *explicitTarget) {
 	if spec.DirectOnly && !isDM {
 		r.reply(ctx, evt, "This command is only available in a direct chat with Butler.")
 		return
 	}
+	rest, explicit, err := parseTargetFlags(rest)
+	if err != nil {
+		r.reply(ctx, evt, err.Error())
+		return
+	}
 	arguments, err := parseCLIArguments(spec, rest)
 	if err != nil {
-		r.reply(ctx, evt, fmt.Sprintf("%s\nUsage: %s", err.Error(), commandUsage(featureKey, spec)))
+		r.reply(ctx, evt, fmt.Sprintf("%s\nUsage: %s", err.Error(), commandUsage(spec)))
 		return
 	}
 	o, ok := r.originForEvent(evt, isDM)
@@ -274,7 +280,7 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 	choices := capChoices(plan.choices)
 	if r.setPending(key, pendingFlow{
 		kind: pendingTarget, surface: surfaceCommand,
-		feature: manifest.Key, command: spec.Name, arguments: arguments,
+		feature: manifest.Key, command: spec.ID(), arguments: arguments,
 		candidates: choices, expires: r.now().Add(pendingTTL),
 	}) {
 		r.reply(ctx, evt, targetPrompt(manifest, choices))
@@ -289,8 +295,8 @@ func (r *Router) resolvePendingReply(ctx context.Context, evt *event.Event, isDM
 		r.reply(ctx, evt, "Cancelled.")
 		return
 	}
-	spec, manifest, ok := r.registry.Command(pending.feature, pending.command)
-	if !ok {
+	spec, manifest, ok := r.registry.Command(pending.command)
+	if !ok || manifest.Key != pending.feature {
 		r.reply(ctx, evt, "That command is no longer available.")
 		return
 	}

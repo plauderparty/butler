@@ -18,6 +18,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 	memberAccess := &framework.AccessRule{Role: framework.Member}
 	return []framework.CommandSpec{
 		{
+			Group: []string{"space", "voice"}, Order: 10,
 			Name: "setup", Summary: "Set up voice rooms in this Space, optionally naming a destination Space and request channel, then enable",
 			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceUnconfigured),
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -27,6 +28,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdSetup,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 20,
 			Name: "enable", Summary: "Enable voice rooms in this Space",
 			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceDisabled), ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -35,6 +37,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:   f.cmdEnable,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 30,
 			Name: "disable", Summary: "Disable new temporary voice rooms (existing rooms still expire)",
 			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceEnabled), ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -42,6 +45,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdDisable,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 40,
 			Name: "destination-add", Summary: "Add a Space that may contain temporary voice rooms",
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -51,6 +55,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdDestinationAdd,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 50,
 			Name: "destination-remove", Summary: "Remove a destination Space from temporary voice-room configuration",
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -60,6 +65,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdDestinationRemove,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 60,
 			Name: "request-channel-set", Summary: "Configure a request channel for this Space; omit subspace for the global channel",
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -72,6 +78,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdRequestChannelSet,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 70,
 			Name: "request-channel-remove", Summary: "Remove a configured request channel",
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -81,6 +88,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdRequestChannelRemove,
 		},
 		{
+			Group: []string{"space", "voice"}, Order: 80,
 			Name: "prefix-set", Summary: "Set the room-name prefix for temporary voice rooms (default voice-)",
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -90,6 +98,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdPrefixSet,
 		},
 		{
+			Group: []string{"voice", "room"}, Order: 10,
 			Name: "create", Summary: "Create your temporary voice room (private by default)",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
@@ -98,6 +107,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdCreate,
 		},
 		{
+			Group: []string{"voice", "room"}, Order: 20,
 			Name: "invite", Summary: "Invite or add more Space members to your active temporary voice room",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Access: memberAccess,
 			Model:      &framework.ModelHint{Name: "voice_invite", Description: "Invite users to your voice room", Priority: framework.ModelPriorityCommon},
@@ -105,6 +115,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdInvite,
 		},
 		{
+			Group: []string{"voice", "room"}, Order: 30,
 			Name: "move", Summary: "Move your active temporary voice room to another configured destination Space",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectChange, Access: memberAccess,
 			ModelParameters: f.modelMoveParameters,
@@ -113,6 +124,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:         f.cmdMove,
 		},
 		{
+			Group: []string{"voice", "room"}, Order: 40,
 			Name: "close", Summary: "Delete your temporary voice room now (Space owners may name a managed room)",
 			Confirm:     "delete this temporary voice room",
 			ContextOnly: true, ContextAvailable: f.closeAvailable, Effect: framework.EffectDestructive, Access: memberAccess,
@@ -122,6 +134,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler:    f.cmdClose,
 		},
 		{
+			Group: []string{"voice", "room"}, Order: 50,
 			Name: "mine", Summary: "Show your voice room",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectReadOnly, Access: memberAccess,
 			Model:   &framework.ModelHint{Name: "voice_mine", Description: "Show your voice room", Priority: framework.ModelPriorityCommon},

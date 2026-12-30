@@ -221,13 +221,13 @@ func TestUnverifiedSpaceLinkIsNotInScope(t *testing.T) {
 func TestCommandSurfaces(t *testing.T) {
 	ff := newFixture(t)
 	for _, name := range []string{"set", "status", "cancel"} {
-		spec, _, ok := ff.reg.Command(Key, name)
+		spec, _, ok := ff.reg.Command("timer/" + name)
 		if !ok || spec.DirectOnly || !spec.ContextOnly {
 			t.Fatalf("member command %s = %+v, ok=%v", name, spec, ok)
 		}
 	}
 	for _, name := range []string{"list", "remove", "clear"} {
-		spec, _, ok := ff.reg.Command(Key, name)
+		spec, _, ok := ff.reg.Command("timer/" + name)
 		if !ok || !spec.DirectOnly || spec.ContextOnly || spec.Access == nil || spec.Access.Role != framework.Admin {
 			t.Fatalf("admin command %s = %+v, ok=%v", name, spec, ok)
 		}
@@ -302,7 +302,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 		return content.Body
 	}
 
-	send(ff.room1, ff.alice, "!butler timers set 10m take the pizza out")
+	send(ff.room1, ff.alice, "!butler timer set 10m take the pizza out")
 	if reply := lastReply(ff.room1); !strings.Contains(reply, "Timer set") {
 		t.Fatalf("set reply = %q", reply)
 	}
@@ -310,7 +310,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 	if err != nil || len(items) != 1 || items[0].RoomID != ff.room1 || items[0].Text != "take the pizza out" {
 		t.Fatalf("timer after command = %+v, %v", items, err)
 	}
-	send(ff.room1, ff.owner, "!butler timers list")
+	send(ff.room1, ff.owner, "!butler timer list")
 	if reply := lastReply(ff.room1); !strings.Contains(reply, "direct chat") || strings.Contains(reply, "@alice") {
 		t.Fatalf("group admin list reply = %q", reply)
 	}
@@ -318,7 +318,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 	dm := id.RoomID("!admin-dm:test")
 	testsupport.Room(t, ff.bot, dm, "DM", "room", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100})
 	ff.bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
-	send(dm, ff.owner, "!butler timers list")
+	send(dm, ff.owner, "!butler timer list")
 	if reply := lastReply(dm); !strings.Contains(reply, "should I use") {
 		t.Fatalf("direct admin target prompt = %q", reply)
 	}

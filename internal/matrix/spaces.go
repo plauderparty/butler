@@ -20,3 +20,13 @@ func (b *Bot) RemoveSpaceChild(ctx context.Context, parentID, childID id.RoomID)
 	}
 	return b.sendAndApplyState(ctx, parentID, event.StateSpaceChild, string(childID), map[string]any{})
 }
+
+// RemoveSpaceParent removes the reciprocal m.space.parent reference from a
+// child without touching the parent's authoritative m.space.child event.
+// Callers use it for best-effort cleanup after unlinking from a Space.
+func (b *Bot) RemoveSpaceParent(ctx context.Context, childID, parentID id.RoomID) error {
+	if parentID == "" || childID == "" {
+		return errors.New("parent and child room IDs are required")
+	}
+	return b.sendAndApplyState(ctx, childID, event.StateSpaceParent, string(parentID), map[string]any{})
+}

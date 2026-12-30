@@ -34,8 +34,17 @@ func (f *Feature) Manifest() framework.Manifest {
 
 func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
+	for _, group := range []framework.CommandGroupSpec{
+		{Path: []string{"channel"}, Summary: "Channel settings", Order: 50},
+		{Path: []string{"channel", "policy"}, Summary: "Feature and command policies", Order: 10},
+	} {
+		if err := host.CommandGroup(group); err != nil {
+			return err
+		}
+	}
 	specs := []framework.CommandSpec{
 		{
+			Group: []string{"channel", "policy"}, Order: 10,
 			Name: "show", Summary: "Show channel policies for one feature or all features", Default: true, HiddenFromChat: true,
 			DirectOnly: true,
 			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectReadOnly,
@@ -43,6 +52,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Handler:    f.cmdShow,
 		},
 		{
+			Group: []string{"channel", "policy"}, Order: 20,
 			Name: "allow", Summary: "Allow a feature in this channel, optionally only for comma-separated commands",
 			DirectOnly: true,
 			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
@@ -53,6 +63,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Handler: f.cmdAllow,
 		},
 		{
+			Group: []string{"channel", "policy"}, Order: 30,
 			Name: "deny", Summary: "Disable a feature in this channel",
 			DirectOnly: true,
 			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
@@ -60,6 +71,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Handler:    f.cmdDeny,
 		},
 		{
+			Group: []string{"channel", "policy"}, Order: 40,
 			Name: "chat", Summary: "Set whether a feature may be used through natural-language chat in this channel",
 			DirectOnly: true,
 			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
@@ -70,6 +82,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Handler: f.cmdChat,
 		},
 		{
+			Group: []string{"channel", "policy"}, Order: 50,
 			Name: "reset", Summary: "Remove a channel policy override for a feature",
 			DirectOnly: true,
 			Targets:    []framework.Kind{framework.KindRoom}, Effect: framework.EffectChange,
@@ -177,11 +190,14 @@ func (f *Feature) cmdAllow(ctx context.Context, c *framework.CommandContext) (fr
 		seen := map[string]bool{}
 		for _, name := range strings.Split(raw, ",") {
 			name = strings.TrimSpace(name)
-			if name == "" || seen[name] {
+			if name == "" {
 				continue
 			}
 			if err := f.validateFeature(feature, name); err != nil {
 				return framework.Response{}, err
+			}
+			if seen[name] {
+				continue
 			}
 			seen[name] = true
 			commands = append(commands, name)

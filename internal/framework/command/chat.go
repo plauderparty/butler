@@ -89,7 +89,7 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 			}
 			view.Commands = append(view.Commands, ChatCommand{
 				Feature:    manifest.Key,
-				Command:    resolved.Name,
+				Command:    resolved.ID(),
 				Parameters: append([]framework.Parameter(nil), resolved.Parameters...),
 				Model:      model,
 			})
@@ -109,11 +109,11 @@ func (r *Router) resolveModelSpec(ctx context.Context, o origin, manifest framew
 		Actor: o.Actor, SourceRoom: o.RoomID, InDM: o.IsDM,
 	})
 	if err != nil {
-		r.log.Debug().Err(err).Str("feature", manifest.Key).Str("command", spec.Name).Msg("model parameter resolver failed; hiding command")
+		r.log.Debug().Err(err).Str("feature", manifest.Key).Str("command", spec.ID()).Msg("model parameter resolver failed; hiding command")
 		return framework.CommandSpec{}, false
 	}
 	if err := framework.ValidateParameters(params); err != nil {
-		r.log.Warn().Err(err).Str("feature", manifest.Key).Str("command", spec.Name).Msg("model parameter resolver returned invalid parameters; hiding command")
+		r.log.Warn().Err(err).Str("feature", manifest.Key).Str("command", spec.ID()).Msg("model parameter resolver returned invalid parameters; hiding command")
 		return framework.CommandSpec{}, false
 	}
 	spec.Parameters = params
@@ -127,7 +127,7 @@ func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomI
 	if isDM {
 		return true
 	}
-	ok, _ := r.channelPolicy(manifest, roomID, "", true)
+	ok, _ := r.channelPolicy(manifest, roomID, nil, true)
 	return ok
 }
 
@@ -165,7 +165,7 @@ func (r *Router) chatPlan(ctx context.Context, o origin, manifest framework.Mani
 		if !ok || info.Membership != event.MembershipJoin || r.bot.IsProtectedRoom(o.RoomID) {
 			return targetPlan{}, false
 		}
-		if ok, _ := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
+		if ok, _ := r.channelPolicy(manifest, o.RoomID, &spec, false); !ok {
 			return targetPlan{}, false
 		}
 	}
@@ -380,8 +380,8 @@ func (r *Router) prepareToolCall(ctx context.Context, msg ChatMessage, call Tool
 	if msg.Feature != "" && call.Feature != msg.Feature {
 		return preparedToolCall{problem: "That feature is not available in this conversation."}
 	}
-	spec, manifest, ok := r.registry.Command(call.Feature, call.Command)
-	if !ok {
+	spec, manifest, ok := r.registry.Command(call.Command)
+	if !ok || manifest.Key != call.Feature {
 		return preparedToolCall{problem: "That command is not available."}
 	}
 	spec, ok = r.resolveModelSpec(ctx, o, manifest, spec)
@@ -424,7 +424,7 @@ func (r *Router) promptChatTarget(ctx context.Context, msg ChatMessage, manifest
 	choices = capChoices(choices)
 	if !r.setPending(key, pendingFlow{
 		kind: pendingTarget, surface: surfaceAssistant,
-		feature: manifest.Key, command: spec.Name, arguments: args, candidates: choices,
+		feature: manifest.Key, command: spec.ID(), arguments: args, candidates: choices,
 		expires: r.now().Add(pendingTTL),
 	}) {
 		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
@@ -450,7 +450,7 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	if !r.setPending(key, pendingFlow{
 		kind: pendingConfirm, surface: surfaceAssistant,
-		feature: manifest.Key, command: spec.Name, arguments: args,
+		feature: manifest.Key, command: spec.ID(), arguments: args,
 		targetKind: target.Kind, targetID: target.ID,
 		expires: r.now().Add(pendingTTL),
 	}) {
@@ -597,8 +597,8 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 	case pendingConfirm:
 		switch answer {
 		case "yes":
-			spec, manifest, exists := r.registry.Command(flow.feature, flow.command)
-			if !exists {
+			spec, manifest, exists := r.registry.Command(flow.command)
+			if !exists || manifest.Key != flow.feature {
 				return r.replyFollowUp(ctx, msg, "That command is no longer available.")
 			}
 			spec, exists = r.resolveModelSpec(ctx, o, manifest, spec)
@@ -625,8 +625,8 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 		if answer == "no" || answer == "cancel" {
 			return r.replyFollowUp(ctx, msg, "Cancelled.")
 		}
-		spec, manifest, exists := r.registry.Command(flow.feature, flow.command)
-		if !exists {
+		spec, manifest, exists := r.registry.Command(flow.command)
+		if !exists || manifest.Key != flow.feature {
 			return r.replyFollowUp(ctx, msg, "That command is no longer available.")
 		}
 		spec, exists = r.resolveModelSpec(ctx, o, manifest, spec)

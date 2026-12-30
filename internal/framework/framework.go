@@ -209,7 +209,21 @@ type ChatTrigger struct {
 	Match func(text string) (remaining string, matched bool)
 }
 
+// CommandGroupSpec describes an intermediate CLI path used only to organize
+// and render commands. Groups never own commands or grant authority.
+type CommandGroupSpec struct {
+	Path    []string
+	Summary string
+	Order   int
+}
+
 type CommandSpec struct {
+	// Group is the optional CLI path before Name. An empty Group keeps the
+	// historical <feature-key> prefix. Multiple features may register
+	// commands under the same Group; full command paths are globally unique.
+	Group []string
+	// Order controls sibling order in help. Equal orders sort by path.
+	Order   int
 	Name    string
 	Summary string
 	// Confirm is an optional trusted, user-facing confirmation phrase for
@@ -266,14 +280,21 @@ type CommandSpec struct {
 	// HiddenFromChat removes the command from the filtered AI catalog even
 	// when the feature has a chat policy.
 	HiddenFromChat bool
-	// Hidden removes a compatibility command from user-facing help while it
-	// remains callable by explicit name.
-	Hidden bool
 	// Model is the handcrafted assistant-facing name and description. It is
 	// required for every command exposed to chat.
 	Model   *ModelHint
 	Handler CommandHandler
 }
+
+// Path returns the registered CLI words after !butler, excluding parameters.
+func (s CommandSpec) Path() []string {
+	path := append([]string(nil), s.Group...)
+	return append(path, s.Name)
+}
+
+// ID is the single canonical command identifier used by chat, pending flows
+// and channel command allowlists.
+func (s CommandSpec) ID() string { return strings.Join(s.Path(), "/") }
 
 func (s CommandSpec) UsesLocalRoomAuthority() bool {
 	return s.Access != nil && s.Access.RoomLocal
@@ -395,23 +416,65 @@ func (h *Host) Command(spec CommandSpec) error {
 	if err := validateCommandSpec(spec); err != nil {
 		return fmt.Errorf("feature %s: %w", h.key, err)
 	}
+	if len(spec.Group) == 0 {
+		// Ungrouped commands keep the feature key as their path prefix.
+		spec.Group = []string{h.key}
+	}
+	for _, segment := range spec.Group {
+		if !validIdentifier(segment) {
+			return fmt.Errorf("feature %s: command %s has invalid group %q", h.key, spec.Name, segment)
+		}
+	}
+	spec.Group = append([]string(nil), spec.Group...)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.commands == nil {
 		h.commands = make(map[string]CommandSpec)
 	}
-	if _, exists := h.commands[spec.Name]; exists {
-		return fmt.Errorf("feature %s: duplicate command %s", h.key, spec.Name)
+	if _, exists := h.commands[spec.ID()]; exists {
+		return fmt.Errorf("feature %s: duplicate command %s", h.key, spec.ID())
 	}
 	if spec.Default {
-		for name, existing := range h.commands {
-			if existing.Default {
-				return fmt.Errorf("feature %s: commands %s and %s cannot both be the default", h.key, name, spec.Name)
+		parent := spec.Path()[:len(spec.Path())-1]
+		for _, existing := range h.commands {
+			if existing.Default && samePath(existing.Path()[:len(existing.Path())-1], parent) {
+				return fmt.Errorf("feature %s: commands %s and %s cannot both be the default", h.key, existing.ID(), spec.ID())
 			}
 		}
 	}
-	h.commands[spec.Name] = spec
+	h.commands[spec.ID()] = spec
 	return nil
+}
+
+// CommandGroup declares presentation metadata for an intermediate path.
+// Declarations are global metadata, not ownership: another feature may attach
+// commands under the group without being able to change its authorization.
+func (h *Host) CommandGroup(spec CommandGroupSpec) error {
+	if len(spec.Path) == 0 || strings.TrimSpace(spec.Summary) == "" {
+		return fmt.Errorf("feature %s: command group requires a path and summary", h.key)
+	}
+	for _, segment := range spec.Path {
+		if !validIdentifier(segment) {
+			return fmt.Errorf("feature %s: invalid command group segment %q", h.key, segment)
+		}
+	}
+	spec.Path = append([]string(nil), spec.Path...)
+	h.mu.Lock()
+	h.groups = append(h.groups, spec)
+	h.mu.Unlock()
+	return nil
+}
+
+func samePath(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func validIdentifier(value string) bool {

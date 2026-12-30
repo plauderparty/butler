@@ -53,6 +53,9 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	f.wake = make(chan struct{}, 1)
 	f.log = host.Log()
+	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"space", "bot"}, Summary: "Automatically follow new Space children", Order: 40}); err != nil {
+		return err
+	}
 	host.Subscribe(framework.Subscription{
 		Name:    Key,
 		Kinds:   framework.RoomChangeKinds(),
@@ -60,6 +63,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	})
 	host.OnStart(f.run)
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "bot"}, Order: 10,
 		Name:       "enable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable automatic bot membership following for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -69,6 +73,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"space", "bot"}, Order: 20,
 		Name:       "disable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop following future changes (existing rooms stay joined)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
@@ -78,6 +83,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	return host.Command(framework.CommandSpec{
+		Group: []string{"space", "bot"}, Order: 30,
 		Name:       "status",
 		DirectOnly: true, HiddenFromChat: true, Summary: "Show follow state and join capability",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,

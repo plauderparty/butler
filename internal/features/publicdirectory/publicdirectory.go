@@ -42,7 +42,16 @@ func (f *Feature) Manifest() framework.Manifest {
 
 func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
+	for _, group := range []framework.CommandGroupSpec{
+		{Path: []string{"directory"}, Summary: "Public directory", Order: 40},
+		{Path: []string{"directory", "entry"}, Summary: "Public directory entries", Order: 10},
+	} {
+		if err := host.CommandGroup(group); err != nil {
+			return err
+		}
+	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"directory", "entry"}, Order: 10,
 		Name:       "list",
 		DirectOnly: true, Summary: "List a non-public Space or channel; public entries are listed automatically",
 		Confirm: "list {target} in the public directory",
@@ -53,6 +62,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"directory", "entry"}, Order: 20,
 		Name:       "unlist",
 		DirectOnly: true, Summary: "Hide a Space or channel even when it is public",
 		Confirm: "hide {target} from the public directory",
@@ -63,6 +73,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return err
 	}
 	if err := host.Command(framework.CommandSpec{
+		Group: []string{"directory", "entry"}, Order: 30,
 		Name:       "status",
 		DirectOnly: true, HiddenFromChat: true, Summary: "Show whether an entry is automatically, explicitly or not listed",
 		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},

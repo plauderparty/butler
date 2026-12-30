@@ -55,7 +55,7 @@ func (r *Router) actorInDM(actor id.UserID) bool {
 
 // channelPolicy evaluates an owner-configured channel policy. It only narrows
 // permissions: Matrix role checks remain mandatory.
-func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, command string, chat bool) (bool, string) {
+func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, command *framework.CommandSpec, chat bool) (bool, string) {
 	st := r.registry.Store()
 	if st == nil {
 		return manifest.ChannelAccess != framework.ChannelAllowlist, "channel policies unavailable"
@@ -75,10 +75,10 @@ func (r *Router) channelPolicy(manifest framework.Manifest, roomID id.RoomID, co
 	if !policy.Allowed {
 		return false, "feature is disabled in this channel"
 	}
-	if command != "" && len(policy.Commands) > 0 {
+	if command != nil && len(policy.Commands) > 0 {
 		allowed := false
 		for _, name := range policy.Commands {
-			if name == command {
+			if name == command.ID() {
 				allowed = true
 				break
 			}
@@ -122,7 +122,7 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 			return access.Member, fmt.Sprintf("Target error: %s is not an eligible target for this command.", r.targetLabel(target.Kind, target.ID))
 		}
 		if !o.IsDM {
-			if ok, reason := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
+			if ok, reason := r.channelPolicy(manifest, o.RoomID, &spec, false); !ok {
 				return access.Member, "Permission denied: " + reason + "."
 			}
 		}
@@ -134,7 +134,7 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 		if !r.targetInSourceScope(o, target) {
 			return access.Member, fmt.Sprintf("Target error: %s is outside this conversation's scope. Use a direct chat to manage another Space.", r.targetLabel(target.Kind, target.ID))
 		}
-		if ok, reason := r.channelPolicy(manifest, o.RoomID, spec.Name, false); !ok {
+		if ok, reason := r.channelPolicy(manifest, o.RoomID, &spec, false); !ok {
 			return access.Member, "Permission denied: " + reason + "."
 		}
 	}
