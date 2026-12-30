@@ -182,8 +182,9 @@ func (h *Host) visibleSettings(items []Setting) []Setting {
 	return out
 }
 
-// Documents returns a feature-scoped JSON state namespace persisted through
-// PocketBase. It is intended for small ordered feature state, not queues.
+// Documents returns a feature-scoped namespace for small durable commitments
+// that cannot be represented in Matrix. It must not store observed room state,
+// caches or completed history; see docs/data-policy.md.
 func (h *Host) Documents(namespace string) *FeatureDocuments {
 	return &FeatureDocuments{store: h.store, feature: h.key, namespace: namespace}
 }

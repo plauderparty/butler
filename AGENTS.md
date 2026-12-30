@@ -4,6 +4,7 @@ Matrix bot on PocketBase. Behavior is defined by code and tests; docs are an ove
 
 ## Invariants
 
+- PocketBase stores intent and unfinished obligations, never observations copied from Matrix. Read [docs/data-policy.md](docs/data-policy.md) before adding durable state. Room, member, hierarchy and presence data are disposable in-memory projections; settings and protocol/work obligations are durable and must be deleted when settled. The public room snapshot may be cached in memory for at most 60 seconds and must fail closed when expired.
 - Never reuse an E2EE device ID with new keys or change `MATRIX_CRYPTO_PICKLE_KEY` after first start. Butler generates random device IDs, persists them in `bot_crypto_status`, rotates them only through its E2EE reset path (delete the `cryptostatus001` row and restart), and preserves encrypted cross-signing seeds in `crypto_secrets` across device rotation.
 - Never send plaintext to encrypted rooms or call `/send` outside the outbox; never advance the sync token before a batch is processed.
 - Permissions come from Matrix room power levels for the target scope, resolved by the framework. No configurable grants or allowlists. Channel policies only narrow permissions. Unverified/private parent links fail closed.
