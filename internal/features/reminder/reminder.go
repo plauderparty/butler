@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package timers implements user-scoped countdown notifications. A pending
-// timer is one durable scheduled notification keyed by its owner; delivery is
+// Package reminder implements user-scoped countdown notifications. A pending
+// reminder is one durable scheduled notification keyed by its owner; delivery is
 // performed by the framework at the next full minute, without the assistant.
-package timers
+package reminder
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	Key = "timers"
+	Key = "reminder"
 
 	minDuration = time.Minute
 	maxDuration = 24 * time.Hour
@@ -50,8 +50,8 @@ func New() *Feature {
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
 		Key:         Key,
-		Name:        "Timers",
-		Description: "Set one personal timer and get notified in the same conversation when it finishes.",
+		Name:        "Reminders",
+		Description: "Set one personal reminder and get notified in the same conversation when it finishes.",
 		Role:        framework.Member,
 		Chat:        true,
 	}
@@ -62,7 +62,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		return nil
 	}
 	f.host = host
-	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"timer"}, Summary: "Timers", Order: 30}); err != nil {
+	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"reminder"}, Summary: "Reminders", Order: 30}); err != nil {
 		return err
 	}
 	for _, spec := range f.commands() {
@@ -77,10 +77,10 @@ func (f *Feature) scheduled() *framework.ScheduledMessagesAPI {
 	return f.host.ScheduledMessages()
 }
 
-func (f *Feature) timers(ctx context.Context) ([]framework.ScheduledMessage, error) {
+func (f *Feature) reminders(ctx context.Context) ([]framework.ScheduledMessage, error) {
 	items, err := f.scheduled().List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load timers: %w", err)
+		return nil, fmt.Errorf("load reminders: %w", err)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].DueAt.Equal(items[j].DueAt) {
@@ -91,8 +91,8 @@ func (f *Feature) timers(ctx context.Context) ([]framework.ScheduledMessage, err
 	return items, nil
 }
 
-func (f *Feature) ownTimer(ctx context.Context, actor id.UserID) (framework.ScheduledMessage, bool, error) {
-	items, err := f.timers(ctx)
+func (f *Feature) ownReminder(ctx context.Context, actor id.UserID) (framework.ScheduledMessage, bool, error) {
+	items, err := f.reminders(ctx)
 	if err != nil {
 		return framework.ScheduledMessage{}, false, err
 	}
@@ -126,10 +126,10 @@ func (f *Feature) pruneCooldownsLocked(now time.Time) {
 // maximum is checked after rounding so the actual wait can never exceed 24h.
 func roundUpMinute(now time.Time, duration time.Duration) (time.Time, error) {
 	if duration < minDuration {
-		return time.Time{}, fmt.Errorf("timers must be at least %s long", formatDuration(minDuration))
+		return time.Time{}, fmt.Errorf("reminders must be at least %s long", formatDuration(minDuration))
 	}
 	if duration > maxDuration {
-		return time.Time{}, fmt.Errorf("timers must be at most %s long", formatDuration(maxDuration))
+		return time.Time{}, fmt.Errorf("reminders must be at most %s long", formatDuration(maxDuration))
 	}
 	now = now.UTC()
 	target := now.Add(duration)
@@ -138,7 +138,7 @@ func roundUpMinute(now time.Time, duration time.Duration) (time.Time, error) {
 		due = due.Add(time.Minute)
 	}
 	if due.Sub(now) > maxDuration {
-		return time.Time{}, errors.New("after rounding to a full minute, the timer would exceed 24 hours; choose a slightly shorter duration")
+		return time.Time{}, errors.New("after rounding to a full minute, the reminder would exceed 24 hours; choose a slightly shorter duration")
 	}
 	return due.UTC(), nil
 }

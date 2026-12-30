@@ -110,7 +110,7 @@ func (s *Store) DeleteScheduled(ctx context.Context, feature, key string) (bool,
 }
 
 // DeleteScheduledExact removes an obligation only if it still names the same
-// room and due time. An administrator removing a reviewed timer cannot delete
+// room and due time. An administrator removing a reviewed reminder cannot delete
 // a replacement created afterwards for the same user.
 func (s *Store) DeleteScheduledExact(ctx context.Context, m ScheduledMessage) (bool, error) {
 	return s.deleteScheduledWhere(ctx, m.Feature, m.Key, func(current ScheduledMessage) bool {

@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package timers
+package reminder
 
 import (
 	"crypto/rand"
 	"math/big"
 )
 
-// funnyLines are fixed application copy selected when a timer is created.
+// funnyLines are fixed application copy selected when a reminder is created.
 // Delivery never calls a model, so these cannot fail because inference is
 // unavailable or produce inconsistent text.
 var funnyLines = []string{
 	"Time's up!",
-	"Ding ding ding — your timer is done!",
-	"That's the timer!",
-	"Your timer has finished. You may now panic gracefully.",
+	"Ding ding ding — your reminder is done!",
+	"That's the reminder!",
+	"Your reminder has finished. You may now panic gracefully.",
 	"Beep boop, time is up!",
 	"The clock has spoken.",
-	"Timer complete — no snooze button included.",
+	"Reminder complete — no snooze button included.",
 	"All done counting!",
 }
 

@@ -334,7 +334,7 @@ func TestMentionNotificationEscapesContentAndSettlesWithoutDestination(t *testin
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!room:example.org")
 	recipient := id.UserID("@alice:example.org")
-	if err := b.QueueMentionInTx(app, roomID, recipient, "timers", "Time's up!", `<a href="https://matrix.to/#/@bob:example.org">@bob</a>`); err != nil {
+	if err := b.QueueMentionInTx(app, roomID, recipient, "reminder", "Time's up!", `<a href="https://matrix.to/#/@bob:example.org">@bob</a>`); err != nil {
 		t.Fatalf("queue mention: %v", err)
 	}
 	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:room}", map[string]any{"room": string(roomID)})
@@ -378,7 +378,7 @@ func TestConditionalNotificationRetriesGuardFailure(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
-	if err := b.QueueMentionInTx(app, roomID, "@alice:example.org", "timers", "Time is up", ""); err != nil {
+	if err := b.QueueMentionInTx(app, roomID, "@alice:example.org", "reminder", "Time is up", ""); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := app.FindFirstRecordByFilter(pb.CollectionOutbox, "room_id = {:room}", map[string]any{"room": string(roomID)})

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package timers
+package reminder
 
 import (
 	"context"
@@ -17,12 +17,12 @@ func (f *Feature) commands() []framework.CommandSpec {
 	admin := &framework.AccessRule{Role: framework.Admin}
 	return []framework.CommandSpec{
 		{
-			Group: []string{"timer"}, Order: 10, Name: "set", Summary: "Set your timer for 1 minute to 24 hours from now",
+			Group: []string{"reminder"}, Order: 10, Name: "set", Summary: "Set your reminder for 1 minute to 24 hours from now",
 			ContextOnly: true, Effect: framework.EffectChange, Default: true,
 			Applicable: f.setApplicable, Preflight: f.preflightSet,
 			Model: &framework.ModelHint{
-				Name:        "timer_set",
-				Description: "Set the requesting user's timer in this conversation (1m to 24h, one active timer, five-minute cooldown)",
+				Name:        "reminder_set",
+				Description: "Set the requesting user's reminder in this conversation (1m to 24h, one active reminder, five-minute cooldown)",
 				Priority:    framework.ModelPriorityCommon,
 			},
 			Parameters: []framework.Parameter{
@@ -32,57 +32,57 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Handler: f.cmdSet,
 		},
 		{
-			Group: []string{"timer"}, Order: 20, Name: "status", Summary: "Show your active timer",
+			Group: []string{"reminder"}, Order: 20, Name: "status", Summary: "Show your active reminder",
 			ContextOnly: true, Effect: framework.EffectReadOnly,
 			Model: &framework.ModelHint{
-				Name:        "timer_status",
-				Description: "Show the requesting user's active timer",
+				Name:        "reminder_status",
+				Description: "Show the requesting user's active reminder",
 				Priority:    framework.ModelPriorityCommon,
 			},
 			Handler: f.cmdStatus,
 		},
 		{
-			Group: []string{"timer"}, Order: 30, Name: "cancel", Summary: "Cancel your active timer",
+			Group: []string{"reminder"}, Order: 30, Name: "cancel", Summary: "Cancel your active reminder",
 			ContextOnly: true, Effect: framework.EffectDestructive,
 			Applicable: f.cancelApplicable, Preflight: f.preflightCancel,
 			Model: &framework.ModelHint{
-				Name:        "timer_cancel",
-				Description: "Cancel the requesting user's active timer",
+				Name:        "reminder_cancel",
+				Description: "Cancel the requesting user's active reminder",
 				Priority:    framework.ModelPriorityCommon,
 			},
 			Handler: f.cmdCancel,
 		},
 		{
-			Group: []string{"timer"}, Order: 40, Name: "list", Summary: "List all active timers in a room or Space",
+			Group: []string{"reminder"}, Order: 40, Name: "list", Summary: "List all active reminders in a room or Space",
 			DirectOnly: true, Effect: framework.EffectReadOnly, Access: admin,
 			Applicable: f.scopeApplicable,
 			Model: &framework.ModelHint{
-				Name:        "timer_list",
-				Description: "List active timers for an administered room or Space (direct chat only)",
+				Name:        "reminder_list",
+				Description: "List active reminders for an administered room or Space (direct chat only)",
 			},
 			Handler: f.cmdList,
 		},
 		{
-			Group: []string{"timer"}, Order: 50, Name: "remove", Summary: "Remove active timers for one or more users in a room or Space",
+			Group: []string{"reminder"}, Order: 50, Name: "remove", Summary: "Remove active reminders for one or more users in a room or Space",
 			DirectOnly: true, Effect: framework.EffectDestructive, Access: admin,
 			Applicable: f.scopeApplicable, Preflight: f.preflightRemove,
 			Model: &framework.ModelHint{
-				Name:        "timer_remove",
-				Description: "Remove one or more users' active timers in an administered room or Space (direct chat only)",
+				Name:        "reminder_remove",
+				Description: "Remove one or more users' active reminders in an administered room or Space (direct chat only)",
 			},
 			Parameters: []framework.Parameter{
-				{Name: "users", Summary: "Users whose timers to remove", Type: framework.ParameterList, Required: true},
+				{Name: "users", Summary: "Users whose reminders to remove", Type: framework.ParameterList, Required: true},
 			},
 			Handler: f.cmdRemove,
 		},
 		{
-			Group: []string{"timer"}, Order: 60, Name: "clear", Summary: "Remove every active timer in a room or Space",
-			Confirm: "remove all active timers in {target}", DirectOnly: true,
+			Group: []string{"reminder"}, Order: 60, Name: "clear", Summary: "Remove every active reminder in a room or Space",
+			Confirm: "remove all active reminders in {target}", DirectOnly: true,
 			Effect: framework.EffectDestructive, Access: admin,
 			Applicable: f.scopeApplicable, Preflight: f.preflightClear,
 			Model: &framework.ModelHint{
-				Name:        "timer_clear",
-				Description: "Remove every active timer in an administered room or Space (direct chat only)",
+				Name:        "reminder_clear",
+				Description: "Remove every active reminder in an administered room or Space (direct chat only)",
 			},
 			Handler: f.cmdClear,
 		},
@@ -98,13 +98,13 @@ func (f *Feature) configure(ctx context.Context, actor id.UserID, rawDuration st
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	if _, exists, err := f.ownTimer(ctx, actor); err != nil {
+	if _, exists, err := f.ownReminder(ctx, actor); err != nil {
 		return 0, time.Time{}, err
 	} else if exists {
-		return 0, time.Time{}, errors.New("you already have an active timer; cancel it before setting another")
+		return 0, time.Time{}, errors.New("you already have an active reminder; cancel it before setting another")
 	}
 	if remaining := f.cooldownRemaining(actor, now); remaining > 0 {
-		return 0, time.Time{}, fmt.Errorf("timer cooldown: try again in %s", formatDuration(remainingCeil(remaining)))
+		return 0, time.Time{}, fmt.Errorf("reminder cooldown: try again in %s", formatDuration(remainingCeil(remaining)))
 	}
 	return duration, due, nil
 }
@@ -118,7 +118,7 @@ func remainingCeil(d time.Duration) time.Duration {
 }
 
 func (f *Feature) setApplicable(ctx context.Context, c *framework.CommandContext) bool {
-	if _, exists, err := f.ownTimer(ctx, c.Actor); err != nil || exists {
+	if _, exists, err := f.ownReminder(ctx, c.Actor); err != nil || exists {
 		return false
 	}
 	return f.cooldownRemaining(c.Actor, f.now().UTC()) == 0
@@ -139,14 +139,14 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 	defer f.setMu.Unlock()
 	f.pruneCooldownsLocked(now)
 	if until, ok := f.cooldowns[c.Actor]; ok && now.Before(until) {
-		return framework.Response{}, fmt.Errorf("timer cooldown: try again in %s", formatDuration(remainingCeil(until.Sub(now))))
+		return framework.Response{}, fmt.Errorf("reminder cooldown: try again in %s", formatDuration(remainingCeil(until.Sub(now))))
 	}
 	// Recheck under the creation lock so two simultaneous sets cannot both
 	// pass the read-only check. The database key remains the final arbiter.
-	if _, exists, err := f.ownTimer(ctx, c.Actor); err != nil {
+	if _, exists, err := f.ownReminder(ctx, c.Actor); err != nil {
 		return framework.Response{}, err
 	} else if exists {
-		return framework.Response{}, errors.New("you already have an active timer; cancel it before setting another")
+		return framework.Response{}, errors.New("you already have an active reminder; cancel it before setting another")
 	}
 	err = f.scheduled().Put(ctx, framework.ScheduledMessage{
 		Key:       string(c.Actor),
@@ -157,39 +157,39 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 		Text:      c.Arguments.String("content"),
 	})
 	if errors.Is(err, framework.ErrScheduledExists) {
-		return framework.Response{}, errors.New("you already have an active timer; cancel it before setting another")
+		return framework.Response{}, errors.New("you already have an active reminder; cancel it before setting another")
 	}
 	if err != nil {
-		return framework.Response{}, fmt.Errorf("save timer: %w", err)
+		return framework.Response{}, fmt.Errorf("save reminder: %w", err)
 	}
 	f.cooldowns[c.Actor] = now.Add(cooldown)
 	return framework.Response{Text: fmt.Sprintf(
-		"Timer set for %s (in %s). I will notify you in %s when it finishes.",
+		"Reminder set for %s (in %s). I will notify you in %s when it finishes.",
 		formatDue(due), formatDuration(duration), f.roomLabel(c.SourceRoom),
 	)}, nil
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	timer, exists, err := f.ownTimer(ctx, c.Actor)
+	reminder, exists, err := f.ownReminder(ctx, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	if !exists {
-		return framework.Response{Text: "You have no active timer."}, nil
+		return framework.Response{Text: "You have no active reminder."}, nil
 	}
-	return framework.Response{Text: f.renderOwnTimer(timer, f.now().UTC())}, nil
+	return framework.Response{Text: f.renderOwnReminder(reminder, f.now().UTC())}, nil
 }
 
 func (f *Feature) cancelApplicable(ctx context.Context, c *framework.CommandContext) bool {
-	_, exists, err := f.ownTimer(ctx, c.Actor)
+	_, exists, err := f.ownReminder(ctx, c.Actor)
 	return err == nil && exists
 }
 
 func (f *Feature) preflightCancel(ctx context.Context, c *framework.CommandContext) error {
-	if _, exists, err := f.ownTimer(ctx, c.Actor); err != nil {
+	if _, exists, err := f.ownReminder(ctx, c.Actor); err != nil {
 		return err
 	} else if !exists {
-		return errors.New("you have no active timer to cancel")
+		return errors.New("you have no active reminder to cancel")
 	}
 	return nil
 }
@@ -197,24 +197,24 @@ func (f *Feature) preflightCancel(ctx context.Context, c *framework.CommandConte
 func (f *Feature) cmdCancel(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	deleted, err := f.scheduled().Delete(ctx, string(c.Actor))
 	if err != nil {
-		return framework.Response{}, fmt.Errorf("cancel timer: %w", err)
+		return framework.Response{}, fmt.Errorf("cancel reminder: %w", err)
 	}
 	if !deleted {
-		return framework.Response{}, errors.New("you have no active timer to cancel")
+		return framework.Response{}, errors.New("you have no active reminder to cancel")
 	}
-	return framework.Response{Text: "Timer cancelled."}, nil
+	return framework.Response{Text: "Reminder cancelled."}, nil
 }
 
 func (f *Feature) scopeApplicable(ctx context.Context, c *framework.CommandContext) bool {
-	return f.hasScopeTimers(ctx, c.Target)
+	return f.hasScopeReminders(ctx, c.Target)
 }
 
 func (f *Feature) cmdList(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	items, _, err := f.scopeTimers(ctx, c.Target)
+	items, _, err := f.scopeReminders(ctx, c.Target)
 	if err != nil {
 		return framework.Response{}, err
 	}
-	return framework.Response{Text: f.renderTimerList(items, c.Target)}, nil
+	return framework.Response{Text: f.renderReminderList(items, c.Target)}, nil
 }
 
 func (f *Feature) removeMatches(ctx context.Context, c *framework.CommandContext) ([]framework.ScheduledMessage, error) {
@@ -222,7 +222,7 @@ func (f *Feature) removeMatches(ctx context.Context, c *framework.CommandContext
 	if err != nil {
 		return nil, err
 	}
-	items, _, err := f.scopeTimers(ctx, c.Target)
+	items, _, err := f.scopeReminders(ctx, c.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -232,11 +232,11 @@ func (f *Feature) removeMatches(ctx context.Context, c *framework.CommandContext
 	}
 	matches := make([]framework.ScheduledMessage, 0, len(users))
 	for _, user := range users {
-		timer, ok := byUser[string(user)]
+		reminder, ok := byUser[string(user)]
 		if !ok {
-			return nil, fmt.Errorf("%s has no active timer in %s", f.userLabel(user), f.host.TargetLabel(c.Target))
+			return nil, fmt.Errorf("%s has no active reminder in %s", f.userLabel(user), f.host.TargetLabel(c.Target))
 		}
-		matches = append(matches, timer)
+		matches = append(matches, reminder)
 	}
 	return matches, nil
 }
@@ -252,58 +252,58 @@ func (f *Feature) cmdRemove(ctx context.Context, c *framework.CommandContext) (f
 		return framework.Response{}, err
 	}
 	removed := 0
-	for _, timer := range matches {
-		ok, err := f.scheduled().DeleteExact(ctx, timer)
+	for _, reminder := range matches {
+		ok, err := f.scheduled().DeleteExact(ctx, reminder)
 		if err != nil {
-			return framework.Response{}, fmt.Errorf("remove timer: %w", err)
+			return framework.Response{}, fmt.Errorf("remove reminder: %w", err)
 		}
 		if ok {
 			removed++
 		}
 	}
 	if removed == 0 {
-		return framework.Response{}, errors.New("none of those timers are active any more")
+		return framework.Response{}, errors.New("none of those reminders are active any more")
 	}
 	if removed == 1 {
-		return framework.Response{Text: "Removed 1 timer."}, nil
+		return framework.Response{Text: "Removed 1 reminder."}, nil
 	}
-	return framework.Response{Text: fmt.Sprintf("Removed %d timers.", removed)}, nil
+	return framework.Response{Text: fmt.Sprintf("Removed %d reminders.", removed)}, nil
 }
 
 func (f *Feature) preflightClear(ctx context.Context, c *framework.CommandContext) error {
-	items, _, err := f.scopeTimers(ctx, c.Target)
+	items, _, err := f.scopeReminders(ctx, c.Target)
 	if err != nil {
 		return err
 	}
 	if len(items) == 0 {
-		return fmt.Errorf("there are no active timers in %s", f.host.TargetLabel(c.Target))
+		return fmt.Errorf("there are no active reminders in %s", f.host.TargetLabel(c.Target))
 	}
 	return nil
 }
 
 func (f *Feature) cmdClear(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	items, _, err := f.scopeTimers(ctx, c.Target)
+	items, _, err := f.scopeReminders(ctx, c.Target)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	if len(items) == 0 {
-		return framework.Response{}, fmt.Errorf("there are no active timers in %s", f.host.TargetLabel(c.Target))
+		return framework.Response{}, fmt.Errorf("there are no active reminders in %s", f.host.TargetLabel(c.Target))
 	}
 	removed := 0
-	for _, timer := range items {
-		ok, err := f.scheduled().DeleteExact(ctx, timer)
+	for _, reminder := range items {
+		ok, err := f.scheduled().DeleteExact(ctx, reminder)
 		if err != nil {
-			return framework.Response{}, fmt.Errorf("remove timer: %w", err)
+			return framework.Response{}, fmt.Errorf("remove reminder: %w", err)
 		}
 		if ok {
 			removed++
 		}
 	}
 	if removed == 0 {
-		return framework.Response{}, errors.New("the timers changed before they could be removed")
+		return framework.Response{}, errors.New("the reminders changed before they could be removed")
 	}
 	if removed == 1 {
-		return framework.Response{Text: "Removed 1 active timer."}, nil
+		return framework.Response{Text: "Removed 1 active reminder."}, nil
 	}
-	return framework.Response{Text: fmt.Sprintf("Removed %d active timers.", removed)}, nil
+	return framework.Response{Text: fmt.Sprintf("Removed %d active reminders.", removed)}, nil
 }

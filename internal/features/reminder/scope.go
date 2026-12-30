@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package timers
+package reminder
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 )
 
-const maxListedTimers = 100
+const maxListedReminders = 100
 
 func (f *Feature) scopeRooms(ctx context.Context, target framework.Target) (map[id.RoomID]bool, error) {
 	rooms := make(map[id.RoomID]bool)
@@ -23,13 +23,13 @@ func (f *Feature) scopeRooms(ctx context.Context, target framework.Target) (map[
 	}
 	if target.Kind == framework.KindRoom {
 		if f.isDM(target.ID) {
-			return rooms, errors.New("direct-message timers are private to their owner")
+			return rooms, errors.New("direct-message reminders are private to their owner")
 		}
 		rooms[target.ID] = true
 		return rooms, nil
 	}
 	// The Space's own conversation and conversations in verified nested Spaces
-	// are valid timer sources too, not only ordinary child rooms.
+	// are valid reminder sources too, not only ordinary child rooms.
 	rooms[target.ID] = true
 	for _, node := range f.host.Spaces().Tree(ctx, framework.KindSpace, target.ID) {
 		if node.Verified && node.RoomID != "" && !f.isDM(node.RoomID) {
@@ -44,26 +44,26 @@ func (f *Feature) isDM(roomID id.RoomID) bool {
 	return ok && info.IsDM()
 }
 
-func (f *Feature) scopeTimers(ctx context.Context, target framework.Target) ([]framework.ScheduledMessage, map[id.RoomID]bool, error) {
+func (f *Feature) scopeReminders(ctx context.Context, target framework.Target) ([]framework.ScheduledMessage, map[id.RoomID]bool, error) {
 	rooms, err := f.scopeRooms(ctx, target)
 	if err != nil {
 		return nil, nil, err
 	}
-	all, err := f.timers(ctx)
+	all, err := f.reminders(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	scoped := make([]framework.ScheduledMessage, 0, len(all))
-	for _, timer := range all {
-		if rooms[timer.RoomID] {
-			scoped = append(scoped, timer)
+	for _, reminder := range all {
+		if rooms[reminder.RoomID] {
+			scoped = append(scoped, reminder)
 		}
 	}
 	return scoped, rooms, nil
 }
 
-func (f *Feature) hasScopeTimers(ctx context.Context, target framework.Target) bool {
-	items, _, err := f.scopeTimers(ctx, target)
+func (f *Feature) hasScopeReminders(ctx context.Context, target framework.Target) bool {
+	items, _, err := f.scopeReminders(ctx, target)
 	return err == nil && len(items) > 0
 }
 
@@ -115,47 +115,47 @@ func truncate(value string, limit int) string {
 	return string(runes[:limit-1]) + "…"
 }
 
-func (f *Feature) renderTimerList(
+func (f *Feature) renderReminderList(
 	items []framework.ScheduledMessage,
 	target framework.Target,
 ) string {
 	label := f.host.TargetLabel(target)
 	if len(items) == 0 {
-		return fmt.Sprintf("There are no active timers in %s.", label)
+		return fmt.Sprintf("There are no active reminders in %s.", label)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Active timers in %s (%d):\n", label, len(items))
+	fmt.Fprintf(&b, "Active reminders in %s (%d):\n", label, len(items))
 	shown := 0
-	for _, timer := range items {
-		if shown >= maxListedTimers {
+	for _, reminder := range items {
+		if shown >= maxListedReminders {
 			break
 		}
 		shown++
-		fmt.Fprintf(&b, "- %s — %s", f.userLabel(timer.Recipient), formatDue(timer.DueAt))
+		fmt.Fprintf(&b, "- %s — %s", f.userLabel(reminder.Recipient), formatDue(reminder.DueAt))
 		if target.Kind == framework.KindSpace {
-			fmt.Fprintf(&b, " — %s", f.roomLabel(timer.RoomID))
+			fmt.Fprintf(&b, " — %s", f.roomLabel(reminder.RoomID))
 		}
-		if timer.Text != "" {
-			fmt.Fprintf(&b, " — %s", truncate(timer.Text, 100))
+		if reminder.Text != "" {
+			fmt.Fprintf(&b, " — %s", truncate(reminder.Text, 100))
 		}
 		b.WriteByte('\n')
 	}
 	if remaining := len(items) - shown; remaining > 0 {
-		fmt.Fprintf(&b, "… and %d more. Use clear to remove every timer in this scope.\n", remaining)
+		fmt.Fprintf(&b, "… and %d more. Use clear to remove every reminder in this scope.\n", remaining)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (f *Feature) renderOwnTimer(timer framework.ScheduledMessage, now time.Time) string {
-	remaining := timer.DueAt.Sub(now)
+func (f *Feature) renderOwnReminder(reminder framework.ScheduledMessage, now time.Time) string {
+	remaining := reminder.DueAt.Sub(now)
 	if remaining < 0 {
 		remaining = 0
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Your timer is due %s (in %s) in %s.",
-		formatDue(timer.DueAt), formatDuration(remaining), f.roomLabel(timer.RoomID))
-	if timer.Text != "" {
-		fmt.Fprintf(&b, "\nMessage: %s", timer.Text)
+	fmt.Fprintf(&b, "Your reminder is due %s (in %s) in %s.",
+		formatDue(reminder.DueAt), formatDuration(remaining), f.roomLabel(reminder.RoomID))
+	if reminder.Text != "" {
+		fmt.Fprintf(&b, "\nMessage: %s", reminder.Text)
 	}
 	return b.String()
 }

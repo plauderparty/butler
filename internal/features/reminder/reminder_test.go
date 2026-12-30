@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package timers
+package reminder
 
 import (
 	"context"
@@ -111,17 +111,17 @@ func TestSetOneAtATimeCooldownAndCancel(t *testing.T) {
 	}
 	items, err := ff.f.scheduled().List(ctx)
 	if err != nil || len(items) != 1 {
-		t.Fatalf("timers = %+v, %v", items, err)
+		t.Fatalf("reminders = %+v, %v", items, err)
 	}
 	got := items[0]
 	if got.Key != string(ff.alice) || got.RoomID != ff.room1 || got.Recipient != ff.alice ||
 		!got.DueAt.Equal(time.Date(2026, 12, 30, 12, 11, 0, 0, time.UTC)) ||
 		got.Text != "take the pizza out" || got.Lead != funnyLines[0] {
-		t.Fatalf("stored timer = %+v", got)
+		t.Fatalf("stored reminder = %+v", got)
 	}
 	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target, map[string]string{"duration": "5m"})); err == nil ||
-		!strings.Contains(err.Error(), "already have an active timer") {
-		t.Fatalf("second active timer error = %v", err)
+		!strings.Contains(err.Error(), "already have an active reminder") {
+		t.Fatalf("second active reminder error = %v", err)
 	}
 	status, err := ff.f.cmdStatus(ctx, command(ff.alice, ff.room1, target, nil))
 	if err != nil || !strings.Contains(status.Text, "12:11 UTC") || !strings.Contains(status.Text, "take the pizza out") {
@@ -183,7 +183,7 @@ func TestAdminScopeListRemoveAndClear(t *testing.T) {
 		t.Fatalf("remove = %q, %v", removed.Text, err)
 	}
 	if _, err := ff.f.cmdRemove(ctx, command(ff.owner, ff.room1, space, removeArgs)); err == nil {
-		t.Fatal("removed timer was removed twice")
+		t.Fatal("removed reminder was removed twice")
 	}
 	// Administrative removal does not reset the creator's cooldown.
 	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, room1, map[string]string{"duration": "5m"})); err == nil ||
@@ -196,7 +196,7 @@ func TestAdminScopeListRemoveAndClear(t *testing.T) {
 	}
 	items, err := ff.f.scheduled().List(ctx)
 	if err != nil || len(items) != 1 || items[0].Key != string(ff.owner) {
-		t.Fatalf("remaining timers = %+v, %v", items, err)
+		t.Fatalf("remaining reminders = %+v, %v", items, err)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestUnverifiedSpaceLinkIsNotInScope(t *testing.T) {
 	}
 	// A one-sided child link is not a verified Space relationship.
 	testsupport.Child(t, ff.bot, ff.space, ff.other, false)
-	items, _, err := ff.f.scopeTimers(ctx, framework.Target{Kind: framework.KindSpace, ID: ff.space})
+	items, _, err := ff.f.scopeReminders(ctx, framework.Target{Kind: framework.KindSpace, ID: ff.space})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,22 +221,25 @@ func TestUnverifiedSpaceLinkIsNotInScope(t *testing.T) {
 func TestCommandSurfaces(t *testing.T) {
 	ff := newFixture(t)
 	for _, name := range []string{"set", "status", "cancel"} {
-		spec, _, ok := ff.reg.Command("timer/" + name)
+		spec, _, ok := ff.reg.Command("reminder/" + name)
 		if !ok || spec.DirectOnly || !spec.ContextOnly {
 			t.Fatalf("member command %s = %+v, ok=%v", name, spec, ok)
 		}
 	}
 	for _, name := range []string{"list", "remove", "clear"} {
-		spec, _, ok := ff.reg.Command("timer/" + name)
+		spec, _, ok := ff.reg.Command("reminder/" + name)
 		if !ok || !spec.DirectOnly || spec.ContextOnly || spec.Access == nil || spec.Access.Role != framework.Admin {
 			t.Fatalf("admin command %s = %+v, ok=%v", name, spec, ok)
 		}
 	}
 }
 
-func TestDueTimerMovesAtomicallyIntoOutbox(t *testing.T) {
+func TestDueReminderMovesAtomicallyIntoOutbox(t *testing.T) {
 	ff := newFixture(t)
 	ctx := context.Background()
+	if err := ff.reg.RunScheduled(ctx, ff.now); err != nil {
+		t.Fatalf("cron with no reminders returned an error: %v", err)
+	}
 	target := framework.Target{Kind: framework.KindRoom, ID: ff.room1}
 	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target,
 		map[string]string{"duration": "10m", "content": "take the pizza out"})); err != nil {
@@ -254,7 +257,7 @@ func TestDueTimerMovesAtomicallyIntoOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if items, err := ff.f.scheduled().List(ctx); err != nil || len(items) != 0 {
-		t.Fatalf("pending timers after dispatch = %+v, %v", items, err)
+		t.Fatalf("pending reminders after dispatch = %+v, %v", items, err)
 	}
 	rows, err := ff.fx.App.FindAllRecords(pb.CollectionOutbox)
 	if err != nil || len(rows) != 1 {
@@ -284,7 +287,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 	router := commandpkg.New(ff.bot, ff.sp, ff.reg, zerolog.Nop())
 	send := func(room id.RoomID, sender id.UserID, body string) {
 		evt := &event.Event{
-			ID: id.EventID("$timer-" + time.Now().Format("150405.000000000")), RoomID: room, Sender: sender,
+			ID: id.EventID("$reminder-" + time.Now().Format("150405.000000000")), RoomID: room, Sender: sender,
 			Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
 			Content: event.Content{Raw: map[string]any{"msgtype": "m.text", "body": body}},
 		}
@@ -302,15 +305,15 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 		return content.Body
 	}
 
-	send(ff.room1, ff.alice, "!butler timer set 10m take the pizza out")
-	if reply := lastReply(ff.room1); !strings.Contains(reply, "Timer set") {
+	send(ff.room1, ff.alice, "!butler reminder set 10m take the pizza out")
+	if reply := lastReply(ff.room1); !strings.Contains(reply, "Reminder set") {
 		t.Fatalf("set reply = %q", reply)
 	}
 	items, err := ff.f.scheduled().List(context.Background())
 	if err != nil || len(items) != 1 || items[0].RoomID != ff.room1 || items[0].Text != "take the pizza out" {
-		t.Fatalf("timer after command = %+v, %v", items, err)
+		t.Fatalf("reminder after command = %+v, %v", items, err)
 	}
-	send(ff.room1, ff.owner, "!butler timer list")
+	send(ff.room1, ff.owner, "!butler reminder list")
 	if reply := lastReply(ff.room1); !strings.Contains(reply, "direct chat") || strings.Contains(reply, "@alice") {
 		t.Fatalf("group admin list reply = %q", reply)
 	}
@@ -318,7 +321,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 	dm := id.RoomID("!admin-dm:test")
 	testsupport.Room(t, ff.bot, dm, "DM", "room", event.JoinRuleInvite, ff.owner, map[id.UserID]int{ff.owner: 100})
 	ff.bot.UpdateRoomMeta(dm, func(info *matrix.RoomInfo) { info.IsDirect = true; info.Type = "dm" })
-	send(dm, ff.owner, "!butler timer list")
+	send(dm, ff.owner, "!butler reminder list")
 	if reply := lastReply(dm); !strings.Contains(reply, "should I use") {
 		t.Fatalf("direct admin target prompt = %q", reply)
 	}
@@ -328,7 +331,7 @@ func TestCommandsUseCurrentRoomAndAdministrationStaysInDirectChat(t *testing.T) 
 	}
 }
 
-func TestDirectMessageTimersHaveNoAdministratorView(t *testing.T) {
+func TestDirectMessageRemindersHaveNoAdministratorView(t *testing.T) {
 	ff := newFixture(t)
 	ctx := context.Background()
 	dm := id.RoomID("!private-dm:test")
@@ -339,10 +342,10 @@ func TestDirectMessageTimersHaveNoAdministratorView(t *testing.T) {
 	if _, err := ff.f.cmdSet(ctx, command(alice, dm, target, map[string]string{"duration": "10m", "content": "private"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ff.f.scopeTimers(ctx, target); err == nil || !strings.Contains(err.Error(), "private") {
+	if _, _, err := ff.f.scopeReminders(ctx, target); err == nil || !strings.Contains(err.Error(), "private") {
 		t.Fatalf("DM scope error = %v", err)
 	}
 	if ff.f.scopeApplicable(ctx, &framework.CommandContext{Target: target}) {
-		t.Fatal("DM was offered as an administrative timer target")
+		t.Fatal("DM was offered as an administrative reminder target")
 	}
 }

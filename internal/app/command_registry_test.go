@@ -13,9 +13,9 @@ import (
 	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
+	"github.com/plauderparty/butler/internal/features/reminder"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
 	"github.com/plauderparty/butler/internal/features/spacelinks"
-	"github.com/plauderparty/butler/internal/features/timers"
 	"github.com/plauderparty/butler/internal/features/voicerooms"
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/publicsite"
@@ -30,7 +30,7 @@ func TestProductionCommandsRegisterWithSharedGroups(t *testing.T) {
 	reg := framework.NewRegistry()
 	features := []framework.Feature{
 		botfollow.New(), memberfollow.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(),
-		voicerooms.New(8), timers.New(), publicdirectory.New(publicsite.New(fx.Bot, t.TempDir(), log)),
+		voicerooms.New(8), reminder.New(), publicdirectory.New(publicsite.New(fx.Bot, t.TempDir(), log)),
 	}
 	for _, feature := range features {
 		if err := reg.Add(feature); err != nil {
@@ -58,8 +58,8 @@ func TestProductionCommandsRegisterWithSharedGroups(t *testing.T) {
 		{"voice room mine", "voice/room/mine"},
 		{"directory entry status", "directory/entry/status"},
 		{"channel policy allow", "channel/policy/allow"},
-		{"timer set", "timer/set"},
-		{"timer", "timer/set"},
+		{"reminder set", "reminder/set"},
+		{"reminder", "reminder/set"},
 	}
 	for _, tc := range tests {
 		tokens := strings.Fields(tc.input)
@@ -73,7 +73,7 @@ func TestProductionCommandsRegisterWithSharedGroups(t *testing.T) {
 			t.Fatalf("%q resolved to %q ok=%v, want %s", tc.input, spec.ID(), ok, tc.id)
 		}
 	}
-	for _, old := range []string{"bot-follow enable", "voice-rooms setup", "timers set", "space-links list"} {
+	for _, old := range []string{"bot-follow enable", "voice-rooms setup", "timer set", "timers set", "space-links list"} {
 		if spec, _, _, ok := reg.MatchCommand(strings.Fields(old)); ok {
 			t.Fatalf("removed legacy path %q unexpectedly resolved to %q", old, spec.ID())
 		}

@@ -44,9 +44,9 @@ Direct chats are limited to configured operators and verified target owners and 
 !butler voice room mine
 !butler directory entry list|unlist|status [--space <id|alias> | --room <id|alias>]
 !butler channel policy show|allow|deny|chat|reset <feature> [commands|inherit|allow|deny] [--room <id|alias>]
-!butler timer set <duration> [content...]
-!butler timer status|cancel
-!butler timer list|remove <users...>|clear [--space <id|alias> | --room <id|alias>]
+!butler reminder set <duration> [content...]
+!butler reminder status|cancel
+!butler reminder list|remove <users...>|clear [--space <id|alias> | --room <id|alias>]
 ```
 
 Commands form a tree. Groups are only labels and ordering: two features may contribute commands under the same group without sharing permissions or channel policy. Paths are unique across the bot. Channel command allowlists use the same canonical path IDs such as `space/voice/enable`.
@@ -66,7 +66,7 @@ Management commands are available only in a direct chat with Butler. Butler uses
   - Chat destinations are resolved by the framework from configuration: a bound or single destination is used automatically, multiple destinations are exposed only as real configured choices (the assistant asks which one when needed), and temporary room creation executes without a separate chat confirmation after preflight.
   - Rooms expire one minute after their last call participant leaves, or immediately through `close`. Bot-managed invitations/forced joins are limited to live Space members: local users may be force-joined on Tuwunel, remote users receive normal invitations. `VOICE_ROOMS_MAX_INVITES` (default 12) caps cumulative bot-managed invitations per room; other Matrix-client invitations are unaffected.
   - Creation, moves, cleanup kicks, invitations and command replies use bounded framework rate limits.
-- `timers` sets one active personal timer across all conversations, lasting between one minute and 24 hours. Durations are rounded up to the next whole UTC minute, and the 24-hour limit applies to the actual rounded deadline. Notification text is fixed copy plus optional plain text; no model is called at delivery. A successful set starts a five-minute in-memory creation cooldown that survives cancellation and administrative removal but resets when Butler restarts. The notification goes only to the source conversation and is skipped when Butler or the user is no longer joined, the room is protected, or the feature is disabled there. Room and Space administrators list and remove timers only from Butler's direct chat; Space scope follows verified current links, and direct-message timers remain private to their owner. Pending timers are durable obligations deleted on dispatch, cancellation or removal.
+- `reminder` sets one active personal reminder across all conversations, lasting between one minute and 24 hours. Durations are rounded up to the next whole UTC minute, and the 24-hour limit applies to the actual rounded deadline. Notification text is fixed copy plus optional plain text; no model is called at delivery. A successful set starts a five-minute in-memory creation cooldown that survives cancellation and administrative removal but resets when Butler restarts. The notification goes only to the source conversation and is skipped when Butler or the user is no longer joined, the room is protected, or the feature is disabled there. Room and Space administrators list and remove reminders only from Butler's direct chat; Space scope follows verified current links, and direct-message reminders remain private to their owner. Pending reminders are durable obligations deleted on dispatch, cancellation or removal.
 - `directory` publishes top-level Spaces and their public/listed subtrees plus standalone top-level rooms. Explicit `unlist` overrides automatic public listing. Hierarchy-only child rooms are published only after protected-account membership is verified (or fails closed), and tombstoned Spaces are omitted. Public pages render only one shared in-memory snapshot cached for at most 60 seconds; failed or expired data hides content. No room data is stored in PocketBase.
 
 ## Public website

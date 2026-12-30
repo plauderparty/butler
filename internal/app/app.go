@@ -26,9 +26,9 @@ import (
 	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
+	"github.com/plauderparty/butler/internal/features/reminder"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
 	"github.com/plauderparty/butler/internal/features/spacelinks"
-	"github.com/plauderparty/butler/internal/features/timers"
 	"github.com/plauderparty/butler/internal/features/voicerooms"
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
@@ -170,7 +170,7 @@ func (a *App) start(pbApp core.App) error {
 	a.site = publicsite.New(bot, a.cfg.Runtime.DataDir, a.log)
 	a.registry = framework.NewRegistry()
 	pd := publicdirectory.New(a.site)
-	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), timers.New(), pd} {
+	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), reminder.New(), pd} {
 		if err := a.registry.Add(f); err != nil {
 			a.shutdown()
 			return err

@@ -17,7 +17,7 @@ func TestScheduledMessagesAreUniqueAtomicAndSettled(t *testing.T) {
 	ctx := context.Background()
 	due := time.Date(2026, 12, 30, 12, 11, 0, 0, time.UTC)
 	message := ScheduledMessage{
-		Feature: "timers", Key: "@alice:test", RoomID: "!room:test",
+		Feature: "reminder", Key: "@alice:test", RoomID: "!room:test",
 		Recipient: "@alice:test", DueAt: due, Lead: "Time's up!", Text: "pizza",
 	}
 	if err := st.PutScheduled(ctx, message); err != nil {
@@ -39,7 +39,7 @@ func TestScheduledMessagesAreUniqueAtomicAndSettled(t *testing.T) {
 		func(core.App, ScheduledMessage) error { return failed }); !errors.Is(err, failed) || dispatched {
 		t.Fatalf("failed dispatch = %v, %v", dispatched, err)
 	}
-	if items, err := st.ListScheduled(ctx, "timers"); err != nil || len(items) != 1 {
+	if items, err := st.ListScheduled(ctx, "reminder"); err != nil || len(items) != 1 {
 		t.Fatalf("failed dispatch lost message: %+v, %v", items, err)
 	}
 	dispatched, err := st.DispatchScheduled(ctx, message, due,
@@ -47,7 +47,7 @@ func TestScheduledMessagesAreUniqueAtomicAndSettled(t *testing.T) {
 	if err != nil || !dispatched {
 		t.Fatalf("dispatch = %v, %v", dispatched, err)
 	}
-	if items, err := st.ListScheduled(ctx, "timers"); err != nil || len(items) != 0 {
+	if items, err := st.ListScheduled(ctx, "reminder"); err != nil || len(items) != 0 {
 		t.Fatalf("dispatched message retained: %+v, %v", items, err)
 	}
 }
@@ -56,7 +56,7 @@ func TestDeleteScheduledExactDoesNotRemoveReplacement(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
 	reviewed := ScheduledMessage{
-		Feature: "timers", Key: "@alice:test", RoomID: "!room:test",
+		Feature: "reminder", Key: "@alice:test", RoomID: "!room:test",
 		Recipient: "@alice:test", DueAt: time.Date(2026, 12, 30, 12, 11, 0, 0, time.UTC),
 	}
 	if err := st.PutScheduled(ctx, reviewed); err != nil {
@@ -73,7 +73,7 @@ func TestDeleteScheduledExactDoesNotRemoveReplacement(t *testing.T) {
 	if ok, err := st.DeleteScheduledExact(ctx, reviewed); err != nil || ok {
 		t.Fatalf("stale removal deleted replacement: %v, %v", ok, err)
 	}
-	if items, err := st.ListScheduled(ctx, "timers"); err != nil || len(items) != 1 {
+	if items, err := st.ListScheduled(ctx, "reminder"); err != nil || len(items) != 1 {
 		t.Fatalf("replacement missing: %+v, %v", items, err)
 	}
 }
