@@ -138,7 +138,7 @@ func (s Settings) Validate() error {
 		return fmt.Errorf("directory_refresh_seconds must be between %d and %d", config.MinDirectoryRefreshSeconds, config.MaxDirectoryRefreshSeconds)
 	}
 	if !config.ValidDirectoryStaleSeconds(s.DirectoryStaleSeconds, s.DirectoryRefreshSeconds) {
-		return fmt.Errorf("directory_stale_seconds must be >= directory_refresh_seconds")
+		return fmt.Errorf("directory_stale_seconds must be between directory_refresh_seconds and %d", config.MaxDirectoryRefreshSeconds)
 	}
 	if !config.ValidDirectoryMaxEntries(s.DirectoryMaxEntries) {
 		return fmt.Errorf("directory_max_entries must be between %d and %d", config.MinDirectoryMaxEntries, config.MaxDirectoryMaxEntries)

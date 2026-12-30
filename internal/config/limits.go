@@ -10,7 +10,7 @@ const (
 	MaxSpaceMaxDepth = 64
 
 	MinDirectoryRefreshSeconds = 5
-	MaxDirectoryRefreshSeconds = 86400
+	MaxDirectoryRefreshSeconds = 60
 	MinDirectoryMaxEntries     = 1
 	MaxDirectoryMaxEntries     = 10000
 
@@ -42,7 +42,7 @@ func ValidDirectoryRefreshSeconds(v int) bool {
 }
 
 func ValidDirectoryStaleSeconds(stale, refresh int) bool {
-	return stale >= refresh
+	return stale >= refresh && stale <= MaxDirectoryRefreshSeconds
 }
 
 func ValidDirectoryMaxEntries(v int) bool {

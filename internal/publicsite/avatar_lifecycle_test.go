@@ -32,8 +32,8 @@ func TestRefreshLifecycleKeepsCacheOnFailureAndRemovesAfterUnpublish(t *testing.
 	fx := testsupport.NewBot(t)
 	settings := pb.DefaultSettings(fx.Cfg)
 	settings.DirectoryEnabled = true
-	settings.DirectoryRefreshSeconds = 3600
-	settings.DirectoryStaleSeconds = 3600
+	settings.DirectoryRefreshSeconds = 60
+	settings.DirectoryStaleSeconds = 60
 	if err := pb.SaveSettings(fx.App, fx.Cfg, settings); err != nil {
 		t.Fatal(err)
 	}

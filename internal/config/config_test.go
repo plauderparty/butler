@@ -14,6 +14,16 @@ func TestDefaultsDisableOptionalFeatures(t *testing.T) {
 	}
 }
 
+func TestDirectoryCacheDefaultsToOneMinute(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Directory.RefreshSeconds != 60 || cfg.Directory.StaleSeconds != 60 {
+		t.Fatalf("directory cache = %ds refresh, %ds stale; want 60s each", cfg.Directory.RefreshSeconds, cfg.Directory.StaleSeconds)
+	}
+	if ValidDirectoryRefreshSeconds(61) || ValidDirectoryStaleSeconds(61, 60) {
+		t.Fatal("directory cache accepted a lifetime above one minute")
+	}
+}
+
 func TestLoadRejectsInvalidEventMode(t *testing.T) {
 	t.Setenv("MATRIX_APPSERVICE_EVENT_MODE", "invalid")
 	if _, err := Load(); err == nil {

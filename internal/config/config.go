@@ -162,8 +162,8 @@ func Defaults() *Config {
 		},
 		Directory: Directory{
 			Enabled:        false,
-			RefreshSeconds: 30,
-			StaleSeconds:   120,
+			RefreshSeconds: 60,
+			StaleSeconds:   60,
 			MaxEntries:     500,
 		},
 		Assistant: Assistant{
