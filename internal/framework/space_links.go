@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -330,14 +331,27 @@ func (a *SpaceLinksAPI) Add(ctx context.Context, actor id.UserID, parentID id.Ro
 	return childID, nil
 }
 
-// CheckRemove verifies that parentID directly links childRef and that actor
-// and Butler may remove the parent's authoritative m.space.child event.
+func singleSpaceLinkRef(raw string) (string, error) {
+	ref := strings.TrimSpace(raw)
+	if ref == "" || strings.EqualFold(ref, "all") || ref == "*" || strings.ContainsAny(ref, " \t\r\n,") {
+		return "", errors.New("removal accepts exactly one concrete room or Space at a time; wildcard and bulk removal are not supported")
+	}
+	return ref, nil
+}
+
+// CheckRemove verifies that parentID directly links exactly one concrete child
+// and that actor and Butler may remove the parent's authoritative
+// m.space.child event. Bulk and wildcard selection are deliberately rejected.
 func (a *SpaceLinksAPI) CheckRemove(ctx context.Context, actor id.UserID, parentID id.RoomID, childRef string, kind spaces.Kind) (id.RoomID, error) {
+	ref, err := singleSpaceLinkRef(childRef)
+	if err != nil {
+		return "", err
+	}
 	parent, err := a.verifyParent(ctx, parentID)
 	if err != nil {
 		return "", err
 	}
-	childID, err := a.bot.ResolveRoom(ctx, childRef)
+	childID, err := a.bot.ResolveRoom(ctx, ref)
 	if err != nil {
 		return "", err
 	}

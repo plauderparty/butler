@@ -34,6 +34,7 @@ Audience: coding agents adding or changing compiled features. This file is not r
 - Matrix is authoritative for rooms, Spaces, members, power, hierarchy, aliases, presence and calls. PocketBase stores intent/obligations only; read [data-policy.md](data-policy.md).
 - MUST NOT persist or durably cache Matrix observations. Must not create shadow hierarchy tables.
 - MUST make external writes idempotent, report partial success accurately and be safe to retry.
+- MUST make destructive and unlink operations select exactly one concrete object per command and confirmation. MUST reject wildcards, `all`, delimiters and bulk selectors; never offer an "everything in this Space" shortcut.
 - MUST NOT mutate state from `Applicable`, preflight, discovery or model metadata.
 - MUST NOT claim an action succeeded when it was a no-op or only partly completed.
 

@@ -156,6 +156,42 @@ func TestAddListAndRemoveRoomWithoutDeletingIt(t *testing.T) {
 	}
 }
 
+func TestRemoveRequiresOneConcreteChildAtATime(t *testing.T) {
+	fx := newFixture(t)
+	parent := id.RoomID("!space:test")
+	first := id.RoomID("!first:test")
+	second := id.RoomID("!second:test")
+	fx.seedRoom(t, parent, "Parent Space", true, 100, 100)
+	fx.seedRoom(t, first, "First Room", false, 100, 100)
+	fx.seedRoom(t, second, "Second Room", false, 100, 100)
+	for _, child := range []id.RoomID{first, second} {
+		if _, err := fx.call(t, []string{"space", "room", "add"}, parent, framework.Arguments{"room": string(child)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, ref := range []string{"*", "all", string(first) + "," + string(second), string(first) + " " + string(second)} {
+		if _, err := fx.call(t, []string{"space", "room", "remove"}, parent, framework.Arguments{"room": ref}); err == nil || !strings.Contains(err.Error(), "exactly one") {
+			t.Fatalf("bulk ref %q error = %v", ref, err)
+		}
+	}
+	info, _ := fx.fx.Bot.RoomInfo(parent)
+	if len(info.SpaceChildren) != 2 {
+		t.Fatalf("bulk reject changed children: %+v", info.SpaceChildren)
+	}
+
+	if _, err := fx.call(t, []string{"space", "room", "remove"}, parent, framework.Arguments{"room": string(first)}); err != nil {
+		t.Fatalf("single remove failed: %v", err)
+	}
+	info, _ = fx.fx.Bot.RoomInfo(parent)
+	if _, remains := info.SpaceChildren[second]; !remains {
+		t.Fatal("removing one room also removed another")
+	}
+	if _, removed := info.SpaceChildren[first]; removed {
+		t.Fatal("selected room was not removed")
+	}
+}
+
 func TestAddRejectsWrongKindCycleAndMissingAuthority(t *testing.T) {
 	fx := newFixture(t)
 	parent := id.RoomID("!space:test")
