@@ -139,4 +139,30 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 	if len(active) != 1 {
 		t.Fatalf("RTC transaction participants = %+v", active)
 	}
+
+	// Tuwunel/Element Call emit the pre-standard sticky field names and the
+	// unstable slot event type; transactions must accept them as-is.
+	oldRTCPayload := `{"events":[
+		{"type":"m.room.member","room_id":"!rtc-old:test","sender":"@alice:test","state_key":"@alice:test","origin_server_ts":2001,"event_id":"$mc-old","content":{"membership":"join","displayname":"Alice"}},
+		{"type":"org.matrix.msc4143.rtc.slot","room_id":"!rtc-old:test","sender":"@admin:test","state_key":"m.call#ROOM","origin_server_ts":2002,"event_id":"$slot-old","content":{"status":"open","application":{"type":"m.call"}}},
+		{"type":"m.rtc.member","room_id":"!rtc-old:test","sender":"@alice:test","origin_server_ts":2003,"event_id":"$rtc-old","msc4354_sticky":{"duration_ms":600000},"unsigned":{"msc4354_sticky_duration_ttl_ms":300000},"content":{"slot_id":"m.call#ROOM","msc4354_sticky_key":"m-old","application":{"type":"m.call"},"member":{"user_id":"@alice:test","device_id":"DEVICE","id":"m-old","membership":"join"}}}
+	]}`
+	oldRTCReq, err := http.NewRequest(http.MethodPut, "http://appservice/_matrix/app/v1/transactions/live3", strings.NewReader(oldRTCPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRTCReq.Header.Set("Authorization", "Bearer "+reg.ServerToken)
+	oldRTCReq.Header.Set("Content-Type", "application/json")
+	oldRTCResp, err := client.Do(oldRTCReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRTCBody, _ := io.ReadAll(oldRTCResp.Body)
+	_ = oldRTCResp.Body.Close()
+	if oldRTCResp.StatusCode != http.StatusOK {
+		t.Fatalf("old RTC transaction status = %d body=%s", oldRTCResp.StatusCode, oldRTCBody)
+	}
+	if active := bot.ActiveCallMembers(id.RoomID("!rtc-old:test"), time.Now()); len(active) != 1 {
+		t.Fatalf("old-wire MatrixRTC transaction participants = %+v", active)
+	}
 }

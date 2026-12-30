@@ -1135,10 +1135,12 @@ func TestCreatedRoomTracksStandardMatrixRTCMembershipWithoutManualSlot(t *testin
 		Timestamp: now.UnixMilli(),
 		Sticky:    &event.Sticky{Duration: jsontime.MS(10 * time.Minute)},
 		Content: event.Content{Raw: map[string]any{
-			"slot_id":     framework.RTCCallSlotID,
-			"sticky_key":  "member-1",
-			"application": map[string]any{"type": framework.RTCCallApplicationType},
-			"member":      map[string]any{"id": "member-1", "membership": "join"},
+			"slot_id":            framework.RTCCallSlotIDCompat,
+			"msc4354_sticky_key": "member-1",
+			"application":        map[string]any{"type": framework.RTCCallApplicationType, "intent": "m.audio"},
+			"member": map[string]any{
+				"user_id": string(fx.alice), "device_id": "DEVICE", "id": "member-1", "membership": "join",
+			},
 		}},
 	}
 	fx.fx.Bot.RecordEvent(ctx, evt)

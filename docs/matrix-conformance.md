@@ -10,8 +10,9 @@ implementation and the deliberately supported subset.
 | Encrypted appservice bookkeeping | MSC3202 | `device_lists`, `device_one_time_keys_count`, `device_unused_fallback_key_types`; unstable `org.matrix.msc3202.*` | `internal/matrix/event_transport.go` |
 | Appservice device management | MSC4190 | `io.element.msc4190` registration flag, device create/delete | `internal/appservice/registration.go`, `internal/matrix/crypto_identity.go` |
 | Appservice device masquerading | MSC4326 | `device_id` assertion on appservice client requests | `internal/matrix/crypto_identity.go`, `internal/matrix/crypto.go` |
-| MatrixRTC membership and slots | MSC4143 (Matrix v1.19) | `m.rtc.slot`, `m.rtc.member` | `internal/matrix/callpresence.go` |
-| Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events` | `internal/mautrixcompat/`, `internal/matrix/callpresence.go` |
+| MatrixRTC membership and slots | MSC4143 (Matrix v1.19) | `m.rtc.slot`, `m.rtc.member`; pre-standard `org.matrix.msc4143.rtc.slot`, `org.matrix.msc4143.rtc.member` | `internal/matrix/callpresence.go`, `internal/matrix/callpresence_bootstrap.go` |
+| Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events`; pre-standard `msc4354_sticky`, `msc4354_sticky_duration_ttl_ms`, `msc4354_sticky_key` | `internal/mautrixcompat/`, `internal/matrix/callpresence.go` |
+| Legacy call membership | MSC3401 (unstable fallback) | `m.call.member`, `org.matrix.msc3401.call.member` state events | `internal/matrix/callpresence_legacy.go` |
 | Call room type | MSC3417 (unstable) | `org.matrix.msc3417.call` | `internal/matrix/state.go`, temporary voice-room creation in `internal/matrix/roommanage.go` |
 
 ## Appservice boundaries
@@ -28,17 +29,25 @@ key usage reports but has no crypto state to update for them.
 
 ## MatrixRTC presence scope
 
-The public directory displays call presence only. It validates MatrixRTC
-membership against an open `m.rtc.slot` for the `m.call` application, required
+The public directory displays call presence only. It validates sticky MatrixRTC
+membership against an open slot for the `m.call` application, required
 membership fields, sender room membership, sticky expiry, and the encrypted-room
-rules. Sticky events are consumed from appservice transactions, the `/sync`
-sticky section, and a bounded per-room initial-sync bootstrap after joining a
-room. It does not implement media transport, WebRTC signalling, MatrixRTC key
+rules. Both stable MatrixRTC identifiers and the pre-standard identifiers still
+emitted by Element Call and Tuwunel are accepted, including both `m.call#room`
+and `m.call#ROOM` slot spellings. Sticky events are consumed from appservice
+transactions, the `/sync` sticky section, a bounded per-room initial-sync
+bootstrap after joining a room, and a bounded startup refresh for known call
+rooms. It does not implement media transport, WebRTC signalling, MatrixRTC key
 distribution or session history.
 
-Legacy MSC3401 `m.call.member` presence is not supported. Butler's code consumes
-the stable MSC4354 fields; pre-standardisation field names are not part of its
-protocol contract.
+Legacy MSC3401 `m.call.member` state events remain supported as a compatibility
+fallback when sticky MatrixRTC membership is unavailable. They are accepted
+only from the sender's own state keys, expire using their membership timestamp
+and duration, and aggregate per user across devices.
+
+Butler creates open slots in both stable and pre-standard event types and both
+standard slot-ID spellings so all supported Element Call generations find the
+same room call slot.
 
 ## mautrix compatibility
 

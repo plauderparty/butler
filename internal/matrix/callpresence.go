@@ -11,47 +11,50 @@ import (
 )
 
 const (
-	// MatrixRTC (MSC4143) was standardised in Matrix v1.19. These identifiers
-	// are shared with room creation through the framework constants.
-	eventTypeRTCSlot   = RTCSlotEventType
-	eventTypeRTCMember = "m.rtc.member"
-	// The only MatrixRTC application exposed as call presence.
-	callApplicationType = RTCCallApplicationType
-
-	maxSlotIDLength = 255
-
-	callCacheStickyPrefix = "sticky:"
-)
-
-const (
 	// RTCSlotEventType is the stable MatrixRTC slot state event type.
 	RTCSlotEventType = "m.rtc.slot"
+	// RTCSlotEventTypeUnstable is the pre-standard MatrixRTC slot state event
+	// type still published and read by Element Call.
+	RTCSlotEventTypeUnstable = "org.matrix.msc4143.rtc.slot"
+	// RTCMemberEventType is the stable MatrixRTC membership event type.
+	RTCMemberEventType = "m.rtc.member"
+	// RTCMemberEventTypeUnstable is the pre-standard MatrixRTC membership event
+	// type still emitted by older clients.
+	RTCMemberEventTypeUnstable = "org.matrix.msc4143.rtc.member"
 	// RTCCallApplicationType is the voice/video call MatrixRTC application type.
 	RTCCallApplicationType = "m.call"
 	// RTCCallSlotID is the standard single call slot in a room.
 	RTCCallSlotID = "m.call#room"
 	// RTCCallSlotIDClient is the uppercase suffix still used by older Element
-	// clients before the slot ID was stabilised. Creating both lets current
-	// and older clients find the same open call slot.
+	// clients before the slot ID was stabilised.
 	RTCCallSlotIDClient = "m.call#ROOM"
+
+	callApplicationType   = RTCCallApplicationType
+	maxSlotIDLength       = 255
+	callCacheStickyPrefix = "sticky:"
 )
 
 func isRTCSlotStateEventType(eventType string) bool {
-	return eventType == eventTypeRTCSlot
+	return eventType == RTCSlotEventType || eventType == RTCSlotEventTypeUnstable
 }
 
 func isRTCMemberEventType(eventType string) bool {
-	return eventType == eventTypeRTCMember
+	return eventType == RTCMemberEventType || eventType == RTCMemberEventTypeUnstable
+}
+
+func isStickyCallMemberKey(key string) bool {
+	return strings.HasPrefix(key, callCacheStickyPrefix)
 }
 
 func callMemberStickyKey(sender id.UserID, stickyKey string) string {
 	return callCacheStickyPrefix + string(sender) + ":" + stickyKey
 }
 
-// applyRTCSlotStateEvent folds one m.rtc.slot state event into the room cache.
-// Only open, structurally valid slots are retained. Encryption compatibility
-// is checked when presence is queried because room encryption can change
-// independently of slot state.
+// applyRTCSlotStateEvent folds one MatrixRTC slot state event into the room
+// cache. Both the stable and pre-standard event types describe the same slot
+// state key; the newest event wins. Only open, structurally valid slots are
+// retained. Encryption compatibility is checked when presence is queried
+// because room encryption can change independently of slot state.
 func applyRTCSlotStateEvent(info *RoomInfo, evt *event.Event, stateKey string) bool {
 	if info == nil || evt == nil || !isRTCSlotStateEventType(evt.Type.Type) || stateKey == "" {
 		return false
@@ -117,6 +120,25 @@ func validRTCSlotID(slotID, appType string) bool {
 	return slotID[:hash] == appType
 }
 
+// resolveRTCSlot returns the slot for a membership. The standard room call has
+// two spellings in the wild (m.call#room and m.call#ROOM); Tuwunel folds them
+// into the same LiveKit room, so exact lookup falls back to the other spelling.
+func resolveRTCSlot(slots map[string]CallSlot, slotID string) (CallSlot, bool) {
+	if slot, ok := slots[slotID]; ok {
+		return slot, true
+	}
+	switch slotID {
+	case RTCCallSlotID:
+		slot, ok := slots[RTCCallSlotIDClient]
+		return slot, ok
+	case RTCCallSlotIDClient:
+		slot, ok := slots[RTCCallSlotID]
+		return slot, ok
+	default:
+		return CallSlot{}, false
+	}
+}
+
 // applyStickyCallMember folds one sticky m.rtc.member event into the room
 // cache. Sticky events form a per-(room, sender, type, sticky_key) ephemeral
 // map: the event with the highest origin_server_ts + sticky duration wins,
@@ -152,9 +174,10 @@ func stickyCallMemberOutranks(candidate, current CallMember) bool {
 	return false
 }
 
-// parseRTCMembership parses the stable MatrixRTC m.rtc.member schema. The
-// event must carry a sticky duration; expired or malformed events are
-// rejected. The sticky_key must equal member.id so the ephemeral map key is
+// parseRTCMembership parses an m.rtc.member event. Both the stable wire names
+// and the pre-standard names Tuwunel and Element Call still emit are accepted.
+// The event must carry a sticky duration; expired or malformed events are
+// rejected. The sticky key must match member.id so the ephemeral map key is
 // unambiguous.
 func parseRTCMembership(evt *event.Event, now time.Time) (string, CallMember, bool) {
 	if evt == nil || evt.StateKey != nil || evt.Sender == "" || evt.Content.Raw == nil {
@@ -162,13 +185,19 @@ func parseRTCMembership(evt *event.Event, now time.Time) (string, CallMember, bo
 	}
 	raw := evt.Content.Raw
 	slotID, _ := raw["slot_id"].(string)
-	stickyKey, _ := raw["sticky_key"].(string)
 	memberData, ok := raw["member"].(map[string]any)
-	if !ok || memberData == nil || slotID == "" || len(slotID) > maxSlotIDLength || stickyKey == "" {
+	if !ok || memberData == nil || slotID == "" || len(slotID) > maxSlotIDLength {
 		return "", CallMember{}, false
 	}
 	memberID, _ := memberData["id"].(string)
-	if memberID == "" || stickyKey != memberID {
+	if memberID == "" {
+		return "", CallMember{}, false
+	}
+	if memberUser, _ := memberData["user_id"].(string); memberUser != "" && id.UserID(memberUser) != evt.Sender {
+		return "", CallMember{}, false
+	}
+	stickyKey, ok := parseRTCStickyKey(raw, memberID)
+	if !ok || stickyKey != memberID {
 		return "", CallMember{}, false
 	}
 	membership, _ := memberData["membership"].(string)
@@ -205,6 +234,35 @@ func parseRTCMembership(evt *event.Event, now time.Time) (string, CallMember, bo
 	}, true
 }
 
+// parseRTCStickyKey reads the stable sticky_key field or the pre-standard
+// msc4354_sticky_key field still emitted by Element Call and Tuwunel. When
+// both are present they must agree. Older sticky memberships without either
+// field use member.id, which is the same identity the clients use for the key.
+func parseRTCStickyKey(raw map[string]any, memberID string) (string, bool) {
+	key := ""
+	for _, field := range []string{"sticky_key", "msc4354_sticky_key"} {
+		value, exists := raw[field]
+		if !exists {
+			continue
+		}
+		text, ok := value.(string)
+		if !ok || text == "" {
+			return "", false
+		}
+		if key != "" && key != text {
+			return "", false
+		}
+		key = text
+	}
+	if key == "" {
+		if memberID == "" {
+			return "", false
+		}
+		key = memberID
+	}
+	return key, true
+}
+
 // stickyMembershipWindow derives the absolute expiry and ordering key from a
 // sticky event. The server-provided remaining TTL is authoritative when
 // present. Appservice transactions do not have a C-S client context and may
@@ -230,10 +288,11 @@ func stickyMembershipWindow(evt *event.Event, now time.Time) (time.Time, int64, 
 }
 
 // ActiveCallMembers returns unexpired, valid MatrixRTC call presence for a
-// room, aggregated per user across devices. A membership only counts while
-// its m.rtc.slot is open with a matching application, the sender is joined and
-// the room/slot encryption rules are satisfied. Presence is best-effort and
-// expires independently of new events.
+// room, aggregated per user across devices. Sticky memberships count only
+// while their slot is open with a matching application, the sender is joined
+// and the room/slot encryption rules are satisfied. Legacy state memberships
+// are self-contained in room state and count until expiry for a joined sender.
+// Presence is best-effort and expires independently of new events.
 func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]CallMember {
 	b.roomsMu.RLock()
 	defer b.roomsMu.RUnlock()
@@ -243,14 +302,24 @@ func (b *Bot) ActiveCallMembers(roomID id.RoomID, now time.Time) map[id.UserID]C
 	}
 	members := b.members[roomID]
 	out := make(map[id.UserID]CallMember)
-	for _, member := range info.CallMembers {
-		if !member.Active || member.UserID == "" || !member.ExpiresAt.After(now) ||
-			member.ApplicationType != callApplicationType {
+	for key, member := range info.CallMembers {
+		if !member.Active || member.UserID == "" || !member.ExpiresAt.After(now) {
 			continue
 		}
-		slot, ok := info.CallSlots[member.SlotID]
-		if !ok || !slotAllowsRTCApplication(info.Encrypted, slot, member) {
-			continue
+		legacy := isLegacyCallMemberKey(key)
+		if legacy {
+			// Older persisted legacy entries predate ApplicationType.
+			if member.ApplicationType != "" && member.ApplicationType != callApplicationType {
+				continue
+			}
+		} else {
+			if member.ApplicationType != callApplicationType {
+				continue
+			}
+			slot, ok := resolveRTCSlot(info.CallSlots, member.SlotID)
+			if !ok || !slotAllowsRTCApplication(info.Encrypted, slot, member) {
+				continue
+			}
 		}
 		if membership, ok := members[member.UserID]; !ok || membership.Membership != event.MembershipJoin {
 			continue
@@ -274,10 +343,15 @@ func slotAllowsRTCApplication(encryptedRoom bool, slot CallSlot, member CallMemb
 	return slot.EncryptionType == ""
 }
 
-func retainCallMembers(existing map[string]CallMember, now time.Time) map[string]CallMember {
+// retainStickyCallMembers carries sticky timeline memberships across an
+// authoritative state snapshot. Legacy state memberships are rebuilt from the
+// snapshot events so missing entries are removed.
+func retainStickyCallMembers(existing map[string]CallMember, now time.Time) map[string]CallMember {
 	retained := make(map[string]CallMember, len(existing))
 	for key, member := range existing {
-		retained[key] = member
+		if isStickyCallMemberKey(key) {
+			retained[key] = member
+		}
 	}
 	pruneCallMembers(retained, now)
 	return retained

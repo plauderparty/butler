@@ -59,7 +59,7 @@ func seedRTCSlot(t *testing.T, bot *Bot, roomID id.RoomID, slotID, appType, encr
 		content["encryption"] = map[string]any{"type": encryption}
 	}
 	recordTestEvent(t, bot, testStateEvent(roomID, id.UserID("@admin:test"), slotID,
-		event.Type{Type: eventTypeRTCSlot, Class: event.StateEventType}, content, time.Now().UnixMilli()))
+		event.Type{Type: RTCSlotEventType, Class: event.StateEventType}, content, time.Now().UnixMilli()))
 }
 
 func newRTCMember(eventID string, roomID id.RoomID, sender id.UserID, membership, memberID, slotID, appType string, ts time.Time, duration, ttl time.Duration) *event.Event {
@@ -75,7 +75,7 @@ func newRTCMember(eventID string, roomID id.RoomID, sender id.UserID, membership
 		ID:        id.EventID(eventID),
 		RoomID:    roomID,
 		Sender:    sender,
-		Type:      event.Type{Type: eventTypeRTCMember},
+		Type:      event.Type{Type: RTCMemberEventType},
 		Timestamp: ts.UnixMilli(),
 		Content:   event.Content{Raw: content},
 	}
@@ -116,13 +116,13 @@ func TestRTCMembershipRequiresOpenMatchingSlot(t *testing.T) {
 
 	// Closing the slot deactivates all of its members.
 	recordTestEvent(t, bot, testStateEvent(roomID, id.UserID("@admin:test"), "m.call#room",
-		event.Type{Type: eventTypeRTCSlot, Class: event.StateEventType}, map[string]any{"status": "closed"}, now.UnixMilli()+1))
+		event.Type{Type: RTCSlotEventType, Class: event.StateEventType}, map[string]any{"status": "closed"}, now.UnixMilli()+1))
 	if active = bot.ActiveCallMembers(roomID, now); len(active) != 0 {
 		t.Fatalf("membership active after slot closed: %+v", active)
 	}
 	// A slot whose application type does not match its state key is invalid.
 	recordTestEvent(t, bot, testStateEvent(roomID, id.UserID("@admin:test"), "m.call#room",
-		event.Type{Type: eventTypeRTCSlot, Class: event.StateEventType},
+		event.Type{Type: RTCSlotEventType, Class: event.StateEventType},
 		map[string]any{"status": "open", "application": map[string]any{"type": "m.other"}}, now.UnixMilli()+2))
 	seedRTCSlot(t, bot, roomID, "m.call#room", "m.call", "")
 	if active = bot.ActiveCallMembers(roomID, now); len(active) != 1 {
@@ -294,7 +294,7 @@ func TestRTCPresencePersistsAndSurvivesStateSnapshot(t *testing.T) {
 	}
 	bot.applyRoomMetadataSnapshot(roomID, []*event.Event{
 		testStateEvent(roomID, id.UserID("@admin:test"), "m.call#room",
-			event.Type{Type: eventTypeRTCSlot, Class: event.StateEventType},
+			event.Type{Type: RTCSlotEventType, Class: event.StateEventType},
 			map[string]any{"status": "open", "application": map[string]any{"type": "m.call"}}, now.UnixMilli()),
 	})
 	if active := bot.ActiveCallMembers(roomID, now); len(active) != 1 {

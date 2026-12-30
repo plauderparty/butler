@@ -61,6 +61,9 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 	if isRTCSlotStateEventType(evt.Type.Type) {
 		return applyRTCSlotStateEvent(info, evt, stateKey), ""
 	}
+	if isLegacyCallMemberStateEventType(evt.Type.Type) {
+		return applyLegacyCallMemberStateEvent(info, evt, stateKey, time.Now()), ""
+	}
 	switch evt.Type {
 	case event.StateCreate:
 		content := evt.Content.AsCreate()
@@ -211,7 +214,7 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			OwnerKicked:   info.OwnerKicked,
 			BlockedReason: info.BlockedReason,
 			LastEventAt:   info.LastEventAt,
-			CallMembers:   retainCallMembers(info.CallMembers, time.Now()),
+			CallMembers:   retainStickyCallMembers(info.CallMembers, time.Now()),
 		}
 		if next.IsDirect || info.Kind() == pb.RoomTypeDM {
 			next.Type = pb.RoomTypeDM

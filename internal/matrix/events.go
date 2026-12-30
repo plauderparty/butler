@@ -221,7 +221,7 @@ func (b *Bot) publishStateEvent(ctx context.Context, evt *event.Event) {
 
 func stateEventKind(evt *event.Event) events.Kind {
 	switch {
-	case isRTCSlotStateEventType(evt.Type.Type):
+	case isRTCSlotStateEventType(evt.Type.Type) || isLegacyCallMemberStateEventType(evt.Type.Type):
 		return events.KindCallMember
 	case evt.Type == event.StateMember:
 		return events.KindMember

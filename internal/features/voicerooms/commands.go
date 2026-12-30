@@ -352,14 +352,9 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		JoinRule:       joinRule,
 		AllowedRoomIDs: allowed,
 		Owner:          c.Actor,
-		InitialState: []framework.RoomStateEvent{
+		InitialState: append([]framework.RoomStateEvent{
 			{Type: markerType, StateKey: "", Content: marker.content()},
-			// Open the standard m.call slots at creation time so joining
-			// clients can publish MatrixRTC membership without needing
-			// room-admin state permission.
-			{Type: framework.RTCSlotEventType, StateKey: framework.RTCCallSlotID, Content: framework.RTCOpenCallSlotContent()},
-			{Type: framework.RTCSlotEventType, StateKey: framework.RTCCallSlotIDCompat, Content: framework.RTCOpenCallSlotContent()},
-		},
+		}, framework.RTCOpenCallSlotStateEvents()...),
 	})
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("create temporary voice room: %w", err)

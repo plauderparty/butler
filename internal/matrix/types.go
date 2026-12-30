@@ -31,10 +31,11 @@ type CallSlot struct {
 }
 
 // CallMember is one MatrixRTC membership candidate from a sticky m.rtc.member
-// event. It is not active until ActiveCallMembers confirms that its slot is
-// open, its application matches, the sender is joined and the event's
-// encryption rules are satisfied. RoomInfo stores entries per sticky map key
-// (sender and sticky_key); multiple devices of one user are aggregated by
+// event or a legacy m.call.member state event. It is not active until
+// ActiveCallMembers confirms that the sender is joined and, for sticky
+// memberships, that the slot is open with matching application and encryption
+// rules. RoomInfo stores entries per sticky map key (sender and sticky_key) or
+// per owned legacy state key; multiple devices of one user are aggregated by
 // ActiveCallMembers.
 type CallMember struct {
 	UserID          id.UserID `json:"user_id,omitempty"`
@@ -42,6 +43,8 @@ type CallMember struct {
 	ExpiresAt       time.Time `json:"expires_at"`
 	SlotID          string    `json:"slot_id,omitempty"`
 	ApplicationType string    `json:"application_type,omitempty"`
+	DeviceID        string    `json:"device_id,omitempty"`
+	CallID          string    `json:"call_id,omitempty"`
 	Encrypted       bool      `json:"encrypted,omitempty"`
 	// StickyOrder and EventID resolve the MSC4354 ephemeral map.
 	StickyOrder int64      `json:"sticky_order,omitempty"`

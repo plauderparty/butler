@@ -4,7 +4,6 @@ package matrix
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -275,56 +274,6 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 	b.markRoomMetadataFresh(roomID)
 	b.bootstrapRoomRTC(ctx, roomID)
 	return nil
-}
-
-// bootstrapRoomRTC performs a bounded initial-sync read for one newly joined
-// room. MatrixRTC memberships are sticky events rather than room state, so
-// /state cannot restore existing participants; the sticky section of an
-// initial sync can. Only sticky events are processed and the stored sync
-// token is not advanced.
-func (b *Bot) bootstrapRoomRTC(ctx context.Context, roomID id.RoomID) {
-	cli := b.Client()
-	if cli == nil || roomID == "" {
-		return
-	}
-	filterJSON, err := json.Marshal(map[string]any{
-		"room": map[string]any{
-			"rooms":        []string{string(roomID)},
-			"timeline":     map[string]any{"limit": 0},
-			"state":        map[string]any{"limit": 0},
-			"ephemeral":    map[string]any{"limit": 0},
-			"account_data": map[string]any{"limit": 0},
-		},
-		"presence":     map[string]any{"limit": 0},
-		"account_data": map[string]any{"limit": 0},
-	})
-	if err != nil {
-		return
-	}
-	syncCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	resp, err := cli.SyncRequest(syncCtx, 0, "", string(filterJSON), false, "")
-	if err != nil {
-		b.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to bootstrap MatrixRTC presence")
-		return
-	}
-	if resp == nil {
-		return
-	}
-	roomData, ok := resp.Rooms.Join[roomID]
-	if !ok {
-		return
-	}
-	for _, evt := range roomData.Sticky.Events {
-		if evt == nil {
-			continue
-		}
-		if evt.RoomID == "" {
-			evt.RoomID = roomID
-		}
-		prepareTransactionEvent(evt, false)
-		b.handleEvent(ctx, evt)
-	}
 }
 
 // fetchRoomState downloads the complete current state snapshot of one room.

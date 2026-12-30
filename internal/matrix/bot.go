@@ -44,15 +44,16 @@ type Bot struct {
 	log zerolog.Logger
 	mdb *pbutil.DB
 
-	service           *appservice.Service
-	clientMu          sync.RWMutex
-	cli               *mautrix.Client
-	cryptoMu          sync.RWMutex
-	crypto            *cryptohelper.CryptoHelper
-	processor         *appserviceProcessor
-	stickyDecrypt     stickyDecryptCache
-	workers           sync.Once
-	transactionsReady atomic.Bool
+	service                 *appservice.Service
+	clientMu                sync.RWMutex
+	cli                     *mautrix.Client
+	cryptoMu                sync.RWMutex
+	crypto                  *cryptohelper.CryptoHelper
+	processor               *appserviceProcessor
+	stickyDecrypt           stickyDecryptCache
+	workers                 sync.Once
+	transactionsReady       atomic.Bool
+	legacyCryptoCleanupDone atomic.Bool
 
 	settingsMu sync.RWMutex
 	settings   pb.Settings
@@ -394,6 +395,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.reconcileJoinedRooms(ctx)
 	b.reconcileMemberCache(ctx)
 	b.cacheReady.Store(true)
+	b.refreshStartupCallPresence(ctx)
 	b.runReadyHooks(ctx)
 
 	b.workers.Do(func() {

@@ -575,10 +575,11 @@ const (
 	CallRoomType = matrix.CallRoomType
 	// RTCSlotEventType, RTCCallApplicationType and RTCCallSlotID describe the
 	// standard open m.call slot required for MatrixRTC call presence.
-	RTCSlotEventType       = matrix.RTCSlotEventType
-	RTCCallApplicationType = matrix.RTCCallApplicationType
-	RTCCallSlotID          = matrix.RTCCallSlotID
-	RTCCallSlotIDCompat    = matrix.RTCCallSlotIDClient
+	RTCSlotEventType         = matrix.RTCSlotEventType
+	RTCSlotEventTypeUnstable = matrix.RTCSlotEventTypeUnstable
+	RTCCallApplicationType   = matrix.RTCCallApplicationType
+	RTCCallSlotID            = matrix.RTCCallSlotID
+	RTCCallSlotIDCompat      = matrix.RTCCallSlotIDClient
 	// TemporaryRoomMarkerType marks Butler-managed temporary rooms (currently
 	// temporary voice rooms) so other features can exclude them explicitly.
 	TemporaryRoomMarkerType = "de.plauderparty.butler.voice_room"
@@ -595,6 +596,26 @@ func RTCOpenCallSlotContent() map[string]any {
 		"status":      "open",
 		"application": map[string]any{"type": RTCCallApplicationType},
 	}
+}
+
+// RTCOpenCallSlotStateEvents returns open room-call slots in both the stable
+// and pre-standard MatrixRTC event types and slot-ID spellings. Clients using
+// any of the supported Element Call generations then find an existing slot
+// without needing room state-send permission.
+func RTCOpenCallSlotStateEvents() []RoomStateEvent {
+	eventTypes := []string{RTCSlotEventType, RTCSlotEventTypeUnstable}
+	slotIDs := []string{RTCCallSlotID, RTCCallSlotIDCompat}
+	out := make([]RoomStateEvent, 0, len(eventTypes)*len(slotIDs))
+	for _, eventType := range eventTypes {
+		for _, slotID := range slotIDs {
+			out = append(out, RoomStateEvent{
+				Type:     eventType,
+				StateKey: slotID,
+				Content:  RTCOpenCallSlotContent(),
+			})
+		}
+	}
+	return out
 }
 
 // RateLimiter is the framework-owned bounded token bucket primitive exposed

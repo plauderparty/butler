@@ -798,6 +798,46 @@ func TestCommunityPresenceSupportsCurrentMatrixRTCFormats(t *testing.T) {
 	}
 }
 
+func TestCommunityPresenceSupportsElementCallTuwunelShape(t *testing.T) {
+	fx := newFixture(t, true)
+	if err := fx.f.host.SetEnabled(spaces.KindRoom, fx.private, true,
+		map[string]any{"space_id": string(fx.root)}, fx.owner); err != nil {
+		t.Fatal(err)
+	}
+	alice := id.UserID("@alice:test")
+	testsupport.State(t, fx.fx.Bot, fx.private, event.StateMember, string(alice), map[string]any{
+		"membership": "join", "displayname": "Alice",
+	})
+	testsupport.StateFrom(t, fx.fx.Bot, fx.private, event.Type{Type: "org.matrix.msc4143.rtc.slot"}, "m.call#ROOM",
+		id.UserID("@seed:test"), map[string]any{
+			"status":      "open",
+			"application": map[string]any{"type": "m.call"},
+		})
+	now := time.Now().Truncate(time.Millisecond)
+	fx.fx.Bot.RecordEvent(context.Background(), &event.Event{
+		ID: "$rtc-element", RoomID: fx.private, Sender: alice,
+		Type:      event.Type{Type: "m.rtc.member"},
+		Timestamp: now.UnixMilli(),
+		Sticky:    &event.Sticky{Duration: jsontime.MS(10 * time.Minute)},
+		Content: event.Content{Raw: map[string]any{
+			"slot_id": "m.call#ROOM",
+			"member": map[string]any{
+				"user_id": string(alice), "device_id": "DEVICE", "id": "alice-member", "membership": "join",
+			},
+			"msc4354_sticky_key": "alice-member",
+			"application":        map[string]any{"type": "m.call", "intent": "m.audio"},
+			"transports": map[string]any{
+				"published":     []any{map[string]any{"type": "m.livekit", "url": "wss://rtc.example.test"}},
+				"can_subscribe": []any{"m.livekit"},
+			},
+		}},
+	})
+	entry := child(buildSnapshot(t, fx.f), fx.private)
+	if entry == nil || len(entry.Participants) != 1 || entry.Participants[0].Name != "Alice" {
+		t.Fatalf("Element Call presence in public directory = %+v", entry)
+	}
+}
+
 func TestListAndUnlistCommandsDriveTheTriState(t *testing.T) {
 	fx := newFixture(t, true)
 	publicSpace := id.RoomID("!publicspace:test")

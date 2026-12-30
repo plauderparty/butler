@@ -502,6 +502,79 @@ func encryptedRoomEvent(t *testing.T, sender id.UserID, content *event.Encrypted
 	}
 }
 
+func TestLegacyFixedDeviceIsRemovedWithoutTouchingActiveDevice(t *testing.T) {
+	hs := newFakeCryptoHomeserver(t)
+	cfg := newAppserviceTestConfig(t, hs.server.URL, true)
+	bot, _ := newMatrixAppserviceBot(t, cfg)
+	hs.setAppserviceToken(bot.Appservice().Registration().AppToken)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bot.Appservice().Start(ctx); err != nil {
+		t.Fatalf("start appservice: %v", err)
+	}
+	defer bot.Appservice().Stop()
+	if err := bot.initCrypto(ctx, newDirectCryptoClient(bot)); err != nil {
+		t.Fatalf("init crypto: %v", err)
+	}
+	active := persistedCryptoDeviceID(t, bot.app)
+	legacy := legacyCryptoDeviceID
+	hs.seedDeviceKeys(testBotUserID, legacy, mautrix.DeviceKeys{
+		UserID: testBotUserID, DeviceID: legacy,
+		Algorithms: []id.Algorithm{id.AlgorithmOlmV1, id.AlgorithmMegolmV1},
+		Keys: mautrix.KeyMap{
+			id.NewDeviceKeyID(id.KeyAlgorithmEd25519, legacy):    "legacy-ed25519",
+			id.NewDeviceKeyID(id.KeyAlgorithmCurve25519, legacy): "legacy-curve25519",
+		},
+	})
+	bot.legacyCryptoCleanupDone.Store(false)
+	bot.removeLegacyCryptoDevice(ctx, newDirectCryptoClient(bot), active)
+	if _, ok := hs.deviceKeys(testBotUserID, legacy); ok {
+		t.Fatal("legacy fixed E2EE device survived cleanup")
+	}
+	if _, ok := hs.deviceKeys(testBotUserID, active); !ok {
+		t.Fatal("active random E2EE device was removed")
+	}
+}
+
+func TestLegacyFixedActiveDeviceIsReplaced(t *testing.T) {
+	hs := newFakeCryptoHomeserver(t)
+	cfg := newAppserviceTestConfig(t, hs.server.URL, true)
+	bot, app := newMatrixAppserviceBot(t, cfg)
+	hs.setAppserviceToken(bot.Appservice().Registration().AppToken)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := bot.Appservice().Start(ctx); err != nil {
+		t.Fatalf("start appservice: %v", err)
+	}
+	defer bot.Appservice().Stop()
+	legacy := legacyCryptoDeviceID
+	if err := bot.persistCryptoDeviceID(ctx, legacy); err != nil {
+		t.Fatalf("seed legacy device status: %v", err)
+	}
+	hs.seedDeviceKeys(testBotUserID, legacy, mautrix.DeviceKeys{
+		UserID: testBotUserID, DeviceID: legacy,
+		Algorithms: []id.Algorithm{id.AlgorithmOlmV1, id.AlgorithmMegolmV1},
+		Keys: mautrix.KeyMap{
+			id.NewDeviceKeyID(id.KeyAlgorithmEd25519, legacy):    "legacy-ed25519",
+			id.NewDeviceKeyID(id.KeyAlgorithmCurve25519, legacy): "legacy-curve25519",
+		},
+	})
+	if err := bot.initCrypto(ctx, newDirectCryptoClient(bot)); err != nil {
+		t.Fatalf("init crypto with legacy identity: %v", err)
+	}
+	replacement := persistedCryptoDeviceID(t, app)
+	requireGeneratedDeviceID(t, replacement)
+	if replacement == legacy {
+		t.Fatalf("legacy fixed device ID %q was preserved", replacement)
+	}
+	if _, ok := hs.deviceKeys(testBotUserID, legacy); ok {
+		t.Fatal("legacy fixed E2EE device survived replacement")
+	}
+	if _, ok := hs.deviceKeys(testBotUserID, replacement); !ok {
+		t.Fatalf("replacement device %q missing on homeserver", replacement)
+	}
+}
+
 func TestGenerateCryptoDeviceIDProducesUniqueOpaqueIDs(t *testing.T) {
 	seen := make(map[id.DeviceID]struct{}, 64)
 	for range 64 {
