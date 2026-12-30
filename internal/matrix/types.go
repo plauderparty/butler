@@ -44,8 +44,6 @@ type CallMember struct {
 	ExpiresAt       time.Time `json:"expires_at"`
 	SlotID          string    `json:"slot_id,omitempty"`
 	ApplicationType string    `json:"application_type,omitempty"`
-	DeviceID        string    `json:"device_id,omitempty"`
-	CallID          string    `json:"call_id,omitempty"`
 	Encrypted       bool      `json:"encrypted,omitempty"`
 	// StickyOrder and EventID resolve the MSC4354 ephemeral map.
 	StickyOrder int64      `json:"sticky_order,omitempty"`

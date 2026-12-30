@@ -110,13 +110,9 @@ func parseLegacyCallMemberState(evt *event.Event, now time.Time) (CallMember, bo
 	if !ok {
 		return CallMember{}, false
 	}
-	deviceID, _ := raw["device_id"].(string)
-	callID, _ := raw["call_id"].(string)
 	return CallMember{
 		JoinedAt:  time.UnixMilli(base),
 		ExpiresAt: expiry,
-		DeviceID:  deviceID,
-		CallID:    callID,
 	}, true
 }
 

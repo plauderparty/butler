@@ -349,7 +349,7 @@ func TestLegacyCallMemberStatePresenceAndExpiry(t *testing.T) {
 	recordTestEvent(t, bot, testStateEvent(roomID, alice, stateKey,
 		event.Type{Type: eventTypeCallMemberUnstable, Class: event.StateEventType}, content, now.UnixMilli()))
 	active := bot.ActiveCallMembers(roomID, now)
-	if len(active) != 1 || active[alice].DeviceID != "DEVICE" {
+	if len(active) != 1 {
 		t.Fatalf("legacy call member presence = %+v", active)
 	}
 	if got := active[alice].JoinedAt; !got.Equal(now) {
