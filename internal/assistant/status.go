@@ -52,10 +52,7 @@ func (s *requestStatus) renderLocked() string {
 	if !s.queued {
 		return s.base
 	}
-	if s.ahead <= 0 {
-		return s.base + " · next"
-	}
-	return fmt.Sprintf("%s · %d ahead", s.base, s.ahead)
+	return fmt.Sprintf("%s (Queue #%d)", s.base, max(s.ahead+1, 1))
 }
 
 // SetAhead updates the exact number of requests the scheduler will serve

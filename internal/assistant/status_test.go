@@ -112,17 +112,17 @@ func TestQueuedRequestsShowPositionAndOnlyEditWhenChanged(t *testing.T) {
 	for i, rec := range roots {
 		bodies[i] = outboxBody(rec)
 		switch {
-		case strings.HasSuffix(bodies[i], " · 1 ahead"):
+		case strings.HasSuffix(bodies[i], " (Queue #2)"):
 			thirdRoot = rec
-		case strings.HasSuffix(bodies[i], " · next"):
+		case strings.HasSuffix(bodies[i], " (Queue #1)"):
 			secondRoot = rec
 		}
 	}
 	if secondRoot == nil || thirdRoot == nil {
 		t.Fatalf("queue positions missing from initial messages: %q", bodies)
 	}
-	secondBase := strings.TrimSuffix(outboxBody(secondRoot), " · next")
-	thirdBase := strings.TrimSuffix(outboxBody(thirdRoot), " · 1 ahead")
+	secondBase := strings.TrimSuffix(outboxBody(secondRoot), " (Queue #1)")
+	thirdBase := strings.TrimSuffix(outboxBody(thirdRoot), " (Queue #2)")
 
 	close(release1)
 	select {
@@ -132,11 +132,11 @@ func TestQueuedRequestsShowPositionAndOnlyEditWhenChanged(t *testing.T) {
 	}
 	// The update is coalesced behind the per-message interval.
 	time.Sleep(30 * time.Millisecond)
-	if got := outboxBody(mustRecord(t, f, secondRoot.Id)); got != secondBase+" · next" {
+	if got := outboxBody(mustRecord(t, f, secondRoot.Id)); got != secondBase+" (Queue #1)" {
 		t.Fatalf("status changed before throttle elapsed: %q", got)
 	}
 	waitForBody(t, f, secondRoot.Id, secondBase)
-	waitForBody(t, f, thirdRoot.Id, thirdBase+" · next")
+	waitForBody(t, f, thirdRoot.Id, thirdBase+" (Queue #1)")
 
 	close(release2)
 	select {
