@@ -103,9 +103,6 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, sche
 				"schema": schema,
 			},
 		},
-		// Qwen3 is a hybrid reasoning model. Thinking burns the generation
-		// budget on a single core and is unnecessary for constrained selection.
-		"chat_template_kwargs": map[string]any{"enable_thinking": false},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

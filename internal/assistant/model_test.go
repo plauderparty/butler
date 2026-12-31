@@ -73,9 +73,8 @@ func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 	if jsonSchema["schema"].(map[string]any)["type"] != "object" {
 		t.Fatalf("schema = %#v", jsonSchema["schema"])
 	}
-	kwargs := body["chat_template_kwargs"].(map[string]any)
-	if kwargs["enable_thinking"] != false {
-		t.Fatalf("chat_template_kwargs = %#v", kwargs)
+	if _, ok := body["chat_template_kwargs"]; ok {
+		t.Fatalf("model-specific chat_template_kwargs still sent: %#v", body["chat_template_kwargs"])
 	}
 }
 
