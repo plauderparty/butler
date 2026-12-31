@@ -41,3 +41,30 @@ func TestLevelAllowsRequiresThresholdAndStrictRank(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestModerationMarkerRoundTripAndExactMatch(t *testing.T) {
+	reason := ModerationReason("spam", "abc123")
+	if !HasModerationMarker(reason, "") || !HasModerationMarker(reason, "abc123") {
+		t.Fatalf("valid marker not recognized: %q", reason)
+	}
+	if HasModerationMarker(reason, "abc") || HasModerationMarker(reason, "other") {
+		t.Fatal("partial or different marker recognized")
+	}
+	empty := ModerationReason("", "")
+	if empty != "Removed by Butler moderation" || HasModerationMarker(empty, "") {
+		t.Fatalf("unmarked default reason handling = %q", empty)
+	}
+}
+
+func TestModerationRedactionEventTypes(t *testing.T) {
+	for _, typ := range []string{"m.room.message", "m.room.encrypted", "m.sticker", "m.poll.start", "m.poll.response"} {
+		if !IsModerationRedactionEventType(typ) {
+			t.Fatalf("redaction event type %q was rejected", typ)
+		}
+	}
+	for _, typ := range []string{"m.room.member", "m.room.power_levels", "m.room.redaction", "m.reaction"} {
+		if IsModerationRedactionEventType(typ) {
+			t.Fatalf("non-message event type %q was accepted", typ)
+		}
+	}
+}

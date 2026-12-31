@@ -68,10 +68,11 @@ type Bot struct {
 	intentionalMu sync.Mutex
 	intentional   map[id.RoomID]time.Time
 
-	sink   Sink
-	bus    *events.Bus
-	outbox *Outbox
-	joins  *JoinQueue
+	sink            Sink
+	messageObserver MessageObserver
+	bus             *events.Bus
+	outbox          *Outbox
+	joins           *JoinQueue
 
 	deliveryMu sync.RWMutex
 	delivery   DeliveryGuard
@@ -135,6 +136,16 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 }
 
 func (b *Bot) SetSink(s Sink) { b.sink = s }
+
+// MessageObserver receives a live message after its durable event claim and
+// before command dispatch. It must be fast and treat the event as disposable
+// observation: no durable copy may be written. Initial-sync history and
+// redelivered events are never delivered here.
+type MessageObserver func(context.Context, *event.Event)
+
+// SetMessageObserver installs the framework observation hook. It must be
+// called before the client starts.
+func (b *Bot) SetMessageObserver(observer MessageObserver) { b.messageObserver = observer }
 
 // OnConnected registers a framework service hook invoked after a successful
 // Matrix connection and before the sync/transaction loop starts.

@@ -17,6 +17,9 @@ type SendOptions struct {
 	Notice     bool
 	ReplyTo    id.EventID
 	ThreadRoot id.EventID
+	// OnDelivery reports the terminal delivery result to an in-process caller.
+	// It is not persisted and is lost on restart.
+	OnDelivery func(DeliveryOutcome)
 }
 
 // SendText queues a plain text message in the outbox and returns its
@@ -31,7 +34,7 @@ func (b *Bot) SendText(ctx context.Context, roomID id.RoomID, text string, opts 
 	if origin == "" {
 		origin = "bot"
 	}
-	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin)
+	return b.outbox.Enqueue(roomID, event.EventMessage, content, origin, EnqueueOptions{onDelivery: o.OnDelivery})
 }
 
 func messageContent(text string, o SendOptions) event.MessageEventContent {

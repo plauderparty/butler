@@ -122,6 +122,36 @@ func (h *Host) Notify(ctx context.Context, roomID id.RoomID, text string) error 
 	return err
 }
 
+// NotifyResult is the terminal outcome of one outbox delivery. This callback
+// is deliberately in-memory and is lost on restart.
+type NotifyResult struct {
+	EventID   id.EventID
+	Err       error
+	Permanent bool
+}
+
+// NotifyMention queues one encrypted-room-safe message that mentions exactly
+// one recipient. The optional callback runs when the homeserver accepts the
+// message or when outbox delivery permanently fails.
+func (h *Host) NotifyMention(
+	ctx context.Context,
+	roomID id.RoomID,
+	recipient id.UserID,
+	lead, text string,
+	onResult func(NotifyResult),
+) (string, error) {
+	if h.bot.IsProtectedRoom(roomID) {
+		return "", ErrProtectedRoom
+	}
+	var callback func(matrix.DeliveryOutcome)
+	if onResult != nil {
+		callback = func(outcome matrix.DeliveryOutcome) {
+			onResult(NotifyResult{EventID: outcome.EventID, Err: outcome.Err, Permanent: outcome.Permanent})
+		}
+	}
+	return h.bot.SendMention(ctx, roomID, recipient, lead, text, callback)
+}
+
 // RegisterFollowUp installs a feature-owned, in-memory reply handler. It is
 // for short-lived choices such as the cleanup question after a moderation
 // action. The router runs registered handlers before assistant admission, and

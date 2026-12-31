@@ -49,17 +49,18 @@ type routeEntry struct {
 }
 
 type Registry struct {
-	mu        sync.RWMutex
-	features  map[string]Feature
-	manifests map[string]Manifest
-	commands  map[string]map[string]CommandSpec
-	hosts     map[string]*Host
-	bot       *matrix.Bot
-	store     *store.Store
-	triggers  []RegisteredTrigger
-	followUps []RegisteredFollowUp
-	order     []string
-	wg        sync.WaitGroup
+	mu               sync.RWMutex
+	features         map[string]Feature
+	manifests        map[string]Manifest
+	commands         map[string]map[string]CommandSpec
+	hosts            map[string]*Host
+	bot              *matrix.Bot
+	store            *store.Store
+	triggers         []RegisteredTrigger
+	followUps        []RegisteredFollowUp
+	messageObservers []registeredMessageObserver
+	order            []string
+	wg               sync.WaitGroup
 
 	byID       map[string]RegisteredCommand
 	routes     []routeEntry

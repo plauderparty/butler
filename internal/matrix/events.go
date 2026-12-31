@@ -87,6 +87,9 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if !fresh {
 		return
 	}
+	if b.messageObserver != nil && !b.IsProtectedRoom(evt.RoomID) && !b.IsProtectedUser(evt.Sender) {
+		b.messageObserver(ctx, evt)
+	}
 	b.publishEvent(ctx, events.KindMessage, evt)
 	defer func() {
 		if r := recover(); r != nil {

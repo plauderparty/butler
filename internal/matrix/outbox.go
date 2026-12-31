@@ -38,6 +38,19 @@ type Outbox struct {
 	log  zerolog.Logger
 	wake chan struct{}
 	wg   sync.WaitGroup
+
+	callbacksMu sync.Mutex
+	callbacks   map[string]func(DeliveryOutcome)
+}
+
+// DeliveryOutcome reports the terminal result of one outbox send to an
+// in-process caller. Callbacks are deliberately not persisted: they represent
+// observation-bound work, never a durable obligation.
+type DeliveryOutcome struct {
+	TxnID     string
+	EventID   id.EventID
+	Err       error
+	Permanent bool
 }
 
 // NewOutbox creates the queue for a bot.
@@ -52,8 +65,9 @@ func NewOutbox(b *Bot) *Outbox {
 // EnqueueOptions marks a message whose delivery depends on current Matrix
 // state. Ordinary command replies leave these empty.
 type EnqueueOptions struct {
-	Recipient id.UserID
-	Feature   string
+	Recipient  id.UserID
+	Feature    string
+	onDelivery func(DeliveryOutcome)
 }
 
 // Enqueue stores a message and wakes the sender. The returned transaction ID
@@ -88,10 +102,26 @@ func (o *Outbox) EnqueueInTx(
 	}
 	rec.Set(pb.FieldDeliveryRecipient, string(opts.Recipient))
 	rec.Set(pb.FieldDeliveryFeature, opts.Feature)
+	txnID := rec.GetString(pb.FieldTxnID)
+	if opts.onDelivery != nil {
+		// Register before the row becomes visible to the dispatcher. A ticker
+		// or a concurrent wake must never send it before its callback exists.
+		o.callbacksMu.Lock()
+		if o.callbacks == nil {
+			o.callbacks = make(map[string]func(DeliveryOutcome))
+		}
+		o.callbacks[txnID] = opts.onDelivery
+		o.callbacksMu.Unlock()
+	}
 	if err := app.Save(rec); err != nil {
+		if opts.onDelivery != nil {
+			o.callbacksMu.Lock()
+			delete(o.callbacks, txnID)
+			o.callbacksMu.Unlock()
+		}
 		return "", fmt.Errorf("queue message: %w", err)
 	}
-	return rec.GetString(pb.FieldTxnID), nil
+	return txnID, nil
 }
 
 // newRecord is the single constructor for outbox rows. Callers add lifecycle
@@ -303,7 +333,29 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 		// Leave the row retryable instead of stuck in "sending" until restart.
 		// The homeserver deduplicates the retry by the persisted transaction ID.
 		o.fail(rec.Id, fmt.Errorf("record sent event: %w", err), false)
+		return
 	}
+	o.complete(rec.GetString(pb.FieldTxnID), DeliveryOutcome{TxnID: rec.GetString(pb.FieldTxnID), EventID: eventID})
+}
+
+// complete removes and invokes one in-process delivery callback. Callback
+// panics are contained so they can never stop outbox dispatch.
+func (o *Outbox) complete(txnID string, outcome DeliveryOutcome) {
+	o.callbacksMu.Lock()
+	callback := o.callbacks[txnID]
+	delete(o.callbacks, txnID)
+	o.callbacksMu.Unlock()
+	if callback == nil {
+		return
+	}
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				o.log.Error().Interface("panic", rec).Str("txn_id", txnID).Msg("outbox delivery callback panicked")
+			}
+		}()
+		callback(outcome)
+	}()
 }
 
 // editMessageContent wraps the final content as a Matrix m.replace edit. The
@@ -354,11 +406,13 @@ func (o *Outbox) claim(recID string) (*core.Record, bool) {
 // row so a concurrently recorded final response is never overwritten.
 func (o *Outbox) fail(recID string, err error, permanent bool) bool {
 	dead := false
+	txnID := ""
 	txErr := o.bot.app.RunInTransaction(func(tx core.App) error {
 		rec, loadErr := tx.FindRecordById(pb.CollectionOutbox, recID)
 		if loadErr != nil {
 			return loadErr
 		}
+		txnID = rec.GetString(pb.FieldTxnID)
 		attempts := rec.GetInt(pb.FieldAttempts) + 1
 		rec.Set(pb.FieldAttempts, attempts)
 		rec.Set(pb.FieldLastError, err.Error())
@@ -386,17 +440,20 @@ func (o *Outbox) fail(recID string, err error, permanent bool) bool {
 		Str("outbox_id", recID).
 		Msg("outbox message dead-lettered")
 	o.messageDead(recID)
+	o.complete(txnID, DeliveryOutcome{TxnID: txnID, Err: err, Permanent: true})
 	return true
 }
 
 // settle removes a conditional notification that no longer has a destination.
 // Unlike a failed send it has no retry or lifecycle fallback to preserve.
 func (o *Outbox) settle(recID, reason string) {
+	txnID := ""
 	err := o.bot.app.RunInTransaction(func(tx core.App) error {
 		rec, err := tx.FindRecordById(pb.CollectionOutbox, recID)
 		if err != nil {
 			return err
 		}
+		txnID = rec.GetString(pb.FieldTxnID)
 		return tx.Delete(rec)
 	})
 	if err != nil {
@@ -404,21 +461,26 @@ func (o *Outbox) settle(recID, reason string) {
 		return
 	}
 	o.log.Info().Str("outbox_id", recID).Str("reason", reason).Msg("notification skipped")
+	o.complete(txnID, DeliveryOutcome{TxnID: txnID, Err: errors.New(reason), Permanent: true})
 }
 
 func (o *Outbox) cancel(recID, reason string) {
+	txnID := ""
 	err := o.bot.app.RunInTransaction(func(tx core.App) error {
 		rec, err := tx.FindRecordById(pb.CollectionOutbox, recID)
 		if err != nil {
 			return err
 		}
+		txnID = rec.GetString(pb.FieldTxnID)
 		rec.Set(pb.FieldStatus, pb.OutboxDead)
 		rec.Set(pb.FieldLastError, reason)
 		return tx.Save(rec)
 	})
 	if err != nil {
 		o.log.Warn().Err(err).Str("outbox_id", recID).Msg("failed to cancel superseded outbox row")
+		return
 	}
+	o.complete(txnID, DeliveryOutcome{TxnID: txnID, Err: errors.New(reason), Permanent: true})
 }
 
 // asHTTPError extracts the HTTP response metadata from a mautrix error.

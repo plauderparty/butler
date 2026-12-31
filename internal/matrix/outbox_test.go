@@ -161,6 +161,58 @@ func TestOutboxSendsUnencrypted(t *testing.T) {
 	}
 }
 
+func TestOutboxReportsSuccessfulDeliveryToInProcessCallbackOnce(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"event_id":"$delivered:example.org"}`))
+	}))
+	defer server.Close()
+	b, _ := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	var outcomes []DeliveryOutcome
+	if _, err := b.SendText(context.Background(), roomID, "warning", SendOptions{OnDelivery: func(outcome DeliveryOutcome) {
+		outcomes = append(outcomes, outcome)
+	}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if len(outcomes) != 1 || outcomes[0].Err != nil || outcomes[0].Permanent || outcomes[0].EventID != "$delivered:example.org" {
+		t.Fatalf("outcomes = %+v", outcomes)
+	}
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("second dispatch: %v", err)
+	}
+	if len(outcomes) != 1 {
+		t.Fatalf("callback ran more than once: %+v", outcomes)
+	}
+}
+
+func TestOutboxReportsPermanentDeliveryFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"muted"}`))
+	}))
+	defer server.Close()
+	b, _ := newMatrixTestBot(t, server.URL)
+	roomID := id.RoomID("!open:example.org")
+	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	var outcomes []DeliveryOutcome
+	if _, err := b.SendText(context.Background(), roomID, "warning", SendOptions{OnDelivery: func(outcome DeliveryOutcome) {
+		outcomes = append(outcomes, outcome)
+	}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if err := b.outbox.dispatchDue(context.Background()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if len(outcomes) != 1 || outcomes[0].Err == nil || !outcomes[0].Permanent {
+		t.Fatalf("outcomes = %+v", outcomes)
+	}
+}
+
 // TestOutboxRetriesServerErrors verifies that a 500 is rescheduled, not lost.
 func TestOutboxRetriesServerErrors(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"maunium.net/go/mautrix/event"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/framework/store"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/spaces"
 )
 
 // ModerationAction identifies an operation that has its own Matrix power-level
@@ -59,6 +61,7 @@ type ModerationAPI struct {
 // while still using its verified-parent implementation.
 type spacesService interface {
 	VerifiedParents(id.RoomID) []id.RoomID
+	Walk(context.Context, id.RoomID, spaces.WalkVisitor) bool
 }
 
 const (
@@ -180,6 +183,66 @@ func (m *ModerationAPI) Parents(roomID id.RoomID) []id.RoomID {
 	return m.spaces.VerifiedParents(roomID)
 }
 
+// DefaultModerationReason is the fallback reason for Butler-issued moderation.
+const DefaultModerationReason = "Removed by Butler moderation"
+
+// IsModerationRedactionEventType reports whether a timeline event is content
+// Butler may remove as part of a moderation history cleanup. State, reactions
+// and redactions themselves are deliberately excluded.
+func IsModerationRedactionEventType(eventType string) bool {
+	switch eventType {
+	case event.EventMessage.Type, event.EventEncrypted.Type, "m.sticker", "m.poll.start", "m.poll.response":
+		return true
+	default:
+		return false
+	}
+}
+
+// ShouldRedactModerationEvent reports whether one history observation falls
+// inside a sender's fixed cleanup window and is content Butler may remove.
+func ShouldRedactModerationEvent(evt matrix.HistoryEvent, sender id.UserID, start, end time.Time) bool {
+	if evt.Sender != sender || evt.State || evt.Redacted || !IsModerationRedactionEventType(evt.Type) {
+		return false
+	}
+	if !start.IsZero() && evt.Timestamp.Before(start) {
+		return false
+	}
+	if !end.IsZero() && evt.Timestamp.After(end) {
+		return false
+	}
+	return true
+}
+
+// ModerationReason adds the stable marker that lets Butler recognize a Matrix
+// ban or kick it issued without storing a separate copy of membership state.
+// An empty id returns the plain reason.
+func ModerationReason(base, markerID string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = DefaultModerationReason
+	}
+	if markerID == "" {
+		return base
+	}
+	return base + " [butler-" + markerID + "]"
+}
+
+// HasModerationMarker reports whether a Matrix reason carries Butler's marker.
+// With an empty markerID any Butler marker matches; a non-empty id requires
+// that exact obligation.
+func HasModerationMarker(reason, markerID string) bool {
+	reason = strings.TrimSpace(reason)
+	start := strings.LastIndex(reason, "[butler-")
+	if start < 0 || !strings.HasSuffix(reason, "]") {
+		return false
+	}
+	marker := reason[start+1 : len(reason)-1]
+	if markerID == "" {
+		return strings.HasPrefix(marker, "butler-") && len(marker) > len("butler-")
+	}
+	return marker == "butler-"+markerID
+}
+
 func newModerationID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -264,6 +327,50 @@ func (m *ModerationAPI) Covers(scopeID, roomID id.RoomID) bool {
 		queue = next
 	}
 	return false
+}
+
+// CoveredRooms resolves the live moderation scope to joined, non-protected
+// rooms. A Space includes itself and every verified descendant Space/room; a
+// standalone room is only itself. The hierarchy must be complete, otherwise
+// the scope fails closed rather than acting on a partial community.
+func (m *ModerationAPI) CoveredRooms(ctx context.Context, kind Kind, scopeID id.RoomID) ([]id.RoomID, error) {
+	if scopeID == "" || m.bot.IsProtectedRoom(scopeID) {
+		return nil, nil
+	}
+	if kind == KindRoom {
+		info, ok := m.bot.RoomInfo(scopeID)
+		if !ok || info.Membership != event.MembershipJoin {
+			return nil, nil
+		}
+		return []id.RoomID{scopeID}, nil
+	}
+	if kind != KindSpace {
+		return nil, fmt.Errorf("unsupported moderation scope kind %q", kind)
+	}
+	_ = m.bot.RefreshRoomMetadata(ctx, scopeID)
+	rooms := make([]id.RoomID, 0, 8)
+	seen := make(map[id.RoomID]bool)
+	if info, ok := m.bot.RoomInfo(scopeID); ok && info.Membership == event.MembershipJoin {
+		rooms = append(rooms, scopeID)
+		seen[scopeID] = true
+	}
+	complete := m.spaces.Walk(ctx, scopeID, func(item WalkItem) bool {
+		roomID := item.Child.RoomID
+		if seen[roomID] || !item.Child.Known || item.Child.Info.Membership != event.MembershipJoin || m.bot.IsProtectedRoom(roomID) {
+			return false
+		}
+		if !item.Child.Reciprocal && RequiresReciprocal(item.Child.Info) {
+			return false
+		}
+		seen[roomID] = true
+		rooms = append(rooms, roomID)
+		return true
+	})
+	if !complete {
+		return nil, fmt.Errorf("the Space hierarchy is incomplete or too deep; refusing an incomplete moderation scope")
+	}
+	sort.Slice(rooms, func(i, j int) bool { return rooms[i] < rooms[j] })
+	return rooms, nil
 }
 
 // AutoPlacementAllowed reports whether automatic enrollment may add userID to

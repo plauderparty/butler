@@ -60,12 +60,7 @@ func (b *Bot) CurrentMembership(ctx context.Context, roomID id.RoomID, userID id
 // the caller's transaction. The feature supplies only plain text; Butler owns
 // the mention markup and the m.mentions target so content can never ping
 // another user or inject HTML.
-func (b *Bot) QueueMentionInTx(
-	tx core.App,
-	roomID id.RoomID,
-	recipient id.UserID,
-	feature, lead, text string,
-) error {
+func mentionContent(recipient id.UserID, lead, text string) event.MessageEventContent {
 	localpart, _, _ := strings.Cut(strings.TrimPrefix(string(recipient), "@"), ":")
 	mention := "@" + localpart
 	body := mention
@@ -79,18 +74,41 @@ func (b *Bot) QueueMentionInTx(
 		body += "\n\n" + text
 		formatted += "<br><br>" + html.EscapeString(text)
 	}
-	content := event.MessageEventContent{
+	return event.MessageEventContent{
 		MsgType:       event.MsgText,
 		Body:          body,
 		Format:        event.FormatHTML,
 		FormattedBody: formatted,
 		Mentions:      &event.Mentions{UserIDs: []id.UserID{recipient}},
 	}
+}
+
+func (b *Bot) QueueMentionInTx(
+	tx core.App,
+	roomID id.RoomID,
+	recipient id.UserID,
+	feature, lead, text string,
+) error {
+	content := mentionContent(recipient, lead, text)
 	_, err := b.outbox.EnqueueInTx(tx, roomID, event.EventMessage, content, "scheduled", EnqueueOptions{
 		Recipient: recipient,
 		Feature:   feature,
 	})
 	return err
+}
+
+// SendMention queues a plain feature message that directly mentions one
+// recipient. HTML and m.mentions are built here so callers cannot inject
+// mention markup or ping another account.
+func (b *Bot) SendMention(
+	ctx context.Context,
+	roomID id.RoomID,
+	recipient id.UserID,
+	lead, text string,
+	onDelivery func(DeliveryOutcome),
+) (string, error) {
+	content := mentionContent(recipient, lead, text)
+	return b.outbox.Enqueue(roomID, event.EventMessage, content, "feature", EnqueueOptions{onDelivery: onDelivery})
 }
 
 // WakeOutbox asks the dispatcher to look for new rows immediately.
