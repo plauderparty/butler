@@ -217,11 +217,46 @@ type adminJoinResult struct {
 
 // FakeHomeserver is a minimal Matrix client-server admin/rooms stub for
 // feature tests. It records joins, invitations, forced joins and leaves.
+type FakeBanCall struct {
+	RoomID id.RoomID
+	UserID id.UserID
+	Reason string
+}
+
+type FakeRedactionCall struct {
+	RoomID  id.RoomID
+	EventID id.EventID
+	Reason  string
+}
+
+type FakeSentCall struct {
+	RoomID  id.RoomID
+	Type    string
+	Content map[string]any
+}
+
+// FakeTimelineEvent is one message returned by /rooms/{id}/messages.
+type FakeTimelineEvent struct {
+	ID        id.EventID
+	RoomID    id.RoomID
+	Sender    id.UserID
+	Type      string
+	Timestamp time.Time
+	Content   map[string]any
+	Redacted  bool
+}
+
 type FakeHomeserver struct {
 	Server         *httptest.Server
 	ForceAvailable bool
 
 	mu                         sync.Mutex
+	bans                       map[id.RoomID][]FakeBanCall
+	unbans                     map[id.RoomID][]id.UserID
+	redactions                 map[id.RoomID][]FakeRedactionCall
+	sent                       []FakeSentCall
+	messages                   map[id.RoomID][]FakeTimelineEvent
+	memberReasons              map[id.RoomID]map[id.UserID]string
 	joins                      map[id.RoomID]int
 	leaves                     map[id.RoomID]int
 	invites                    map[id.RoomID]int
@@ -250,6 +285,8 @@ type FakeHomeserver struct {
 func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 	t.Helper()
 	f := &FakeHomeserver{
+		bans: map[id.RoomID][]FakeBanCall{}, unbans: map[id.RoomID][]id.UserID{}, redactions: map[id.RoomID][]FakeRedactionCall{},
+		messages: map[id.RoomID][]FakeTimelineEvent{}, memberReasons: map[id.RoomID]map[id.UserID]string{},
 		joins: map[id.RoomID]int{}, leaves: map[id.RoomID]int{}, invites: map[id.RoomID]int{},
 		inviteResults: map[id.RoomID]adminJoinResult{},
 		kicks:         map[id.RoomID][]id.UserID{},
@@ -362,6 +399,81 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			}
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/ban"):
+			room := roomBeforeLast(path)
+			var body struct {
+				UserID id.UserID `json:"user_id"`
+				Reason string    `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			if body.UserID != "" {
+				f.bans[room] = append(f.bans[room], FakeBanCall{RoomID: room, UserID: body.UserID, Reason: body.Reason})
+				f.putMemberLocked(room, body.UserID, event.MembershipBan)
+				if f.memberReasons[room] == nil {
+					f.memberReasons[room] = make(map[id.UserID]string)
+				}
+				f.memberReasons[room][body.UserID] = body.Reason
+			}
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/unban"):
+			room := roomBeforeLast(path)
+			var body struct {
+				UserID id.UserID `json:"user_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			if body.UserID != "" {
+				f.unbans[room] = append(f.unbans[room], body.UserID)
+				f.putMemberLocked(room, body.UserID, event.MembershipLeave)
+			}
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPut && strings.Contains(path, "/redact/"):
+			room := roomBetween(path, "/rooms/", "/redact/")
+			rest := path[strings.Index(path, "/redact/")+len("/redact/"):]
+			eventID, _, _ := strings.Cut(rest, "/")
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.redactions[room] = append(f.redactions[room], FakeRedactionCall{RoomID: room, EventID: id.EventID(eventID), Reason: body.Reason})
+			idValue := "$redaction-" + strconv.Itoa(len(f.redactions[room]))
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": idValue})
+		case r.Method == http.MethodPut && strings.Contains(path, "/send/"):
+			room := roomBetween(path, "/rooms/", "/send/")
+			var content map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&content)
+			f.mu.Lock()
+			f.sent = append(f.sent, FakeSentCall{RoomID: room, Type: event.EventMessage.Type, Content: content})
+			idValue := "$sent-" + strconv.Itoa(len(f.sent))
+			f.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": idValue})
+		case r.Method == http.MethodGet && strings.HasSuffix(path, "/messages"):
+			room := roomBetween(path, "/rooms/", "/messages")
+			f.mu.Lock()
+			stored := append([]FakeTimelineEvent(nil), f.messages[room]...)
+			f.mu.Unlock()
+			chunk := make([]map[string]any, 0, len(stored))
+			for i := len(stored) - 1; i >= 0; i-- {
+				item := stored[i]
+				typ := item.Type
+				if typ == "" {
+					typ = event.EventMessage.Type
+				}
+				entry := map[string]any{
+					"event_id": item.ID, "room_id": string(room), "sender": string(item.Sender), "type": typ,
+					"origin_server_ts": item.Timestamp.UnixMilli(), "content": item.Content,
+				}
+				if item.Redacted {
+					entry["unsigned"] = map[string]any{"redacted_because": map[string]any{"type": "m.room.redaction"}}
+				}
+				chunk = append(chunk, entry)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"chunk": chunk, "end": ""})
 		case strings.HasPrefix(path, "/_matrix/client/v3/directory/room/"):
 			alias := id.RoomAlias(strings.TrimPrefix(path, "/_matrix/client/v3/directory/room/"))
 			f.mu.Lock()
@@ -511,13 +623,18 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			room, user := memberStateFromPath(path)
 			f.mu.Lock()
 			membership, ok := f.members[room][user]
+			reason := f.memberReasons[room][user]
 			f.mu.Unlock()
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"Member state not found"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"membership": string(membership)})
+			content := map[string]any{"membership": string(membership)}
+			if reason != "" && membership == event.MembershipBan {
+				content["reason"] = reason
+			}
+			_ = json.NewEncoder(w).Encode(content)
 		case r.Method == http.MethodGet && strings.Contains(path, "/state/"):
 			room := roomBetween(path, "/rooms/", "/state/")
 			marker := "/state/"
@@ -944,6 +1061,49 @@ func (f *FakeHomeserver) SetMemberState(room id.RoomID, userID id.UserID, member
 
 // ClearMemberState removes a user's member state so queries behave as if the
 // user was never a member of the room.
+// SetMessages configures the timeline returned by the /messages history API.
+func (f *FakeHomeserver) SetMessages(room id.RoomID, messages ...FakeTimelineEvent) {
+	f.mu.Lock()
+	f.messages[room] = append([]FakeTimelineEvent(nil), messages...)
+	f.mu.Unlock()
+}
+
+// SetBanReason marks a user as banned with an explicit reason, letting tests
+// model a human moderator replacing one of Butler's room bans.
+func (f *FakeHomeserver) SetBanReason(room id.RoomID, userID id.UserID, reason string) {
+	f.mu.Lock()
+	f.putMemberLocked(room, userID, event.MembershipBan)
+	if f.memberReasons[room] == nil {
+		f.memberReasons[room] = make(map[id.UserID]string)
+	}
+	f.memberReasons[room][userID] = reason
+	f.mu.Unlock()
+}
+
+func (f *FakeHomeserver) Bans(room id.RoomID) []FakeBanCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FakeBanCall(nil), f.bans[room]...)
+}
+
+func (f *FakeHomeserver) Unbans(room id.RoomID) []id.UserID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]id.UserID(nil), f.unbans[room]...)
+}
+
+func (f *FakeHomeserver) Redactions(room id.RoomID) []FakeRedactionCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FakeRedactionCall(nil), f.redactions[room]...)
+}
+
+func (f *FakeHomeserver) Sent() []FakeSentCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]FakeSentCall(nil), f.sent...)
+}
+
 func (f *FakeHomeserver) ClearMemberState(room id.RoomID, userID id.UserID) {
 	f.mu.Lock()
 	if members := f.members[room]; members != nil {
@@ -957,6 +1117,9 @@ func (f *FakeHomeserver) putMemberLocked(room id.RoomID, userID id.UserID, membe
 		f.members[room] = make(map[id.UserID]event.Membership)
 	}
 	f.members[room][userID] = membership
+	if membership != event.MembershipBan && f.memberReasons[room] != nil {
+		delete(f.memberReasons[room], userID)
+	}
 }
 
 func memberStateFromPath(path string) (id.RoomID, id.UserID) {

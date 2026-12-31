@@ -22,6 +22,7 @@ import (
 	avatarreconciler "github.com/plauderparty/butler/internal/avatar"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
+	"github.com/plauderparty/butler/internal/features/automod"
 	"github.com/plauderparty/butler/internal/features/botfollow"
 	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
@@ -171,7 +172,7 @@ func (a *App) start(pbApp core.App) error {
 	a.site = publicsite.New(bot, a.cfg.Runtime.DataDir, a.log)
 	a.registry = framework.NewRegistry()
 	pd := publicdirectory.New(a.site)
-	for _, f := range []framework.Feature{botfollow.New(), memberfollow.New(), moderation.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), reminder.New(), pd} {
+	for _, f := range []framework.Feature{automod.New(), botfollow.New(), memberfollow.New(), moderation.New(), spacecleanup.New(), spacelinks.New(), channelpolicy.New(), voicerooms.New(a.cfg.VoiceRooms.MaxInvites), reminder.New(), pd} {
 		if err := a.registry.Add(f); err != nil {
 			a.shutdown()
 			return err
@@ -190,6 +191,7 @@ func (a *App) start(pbApp core.App) error {
 		a.commands.SetChat(a.chat)
 	}
 	bot.SetSink(a.commands)
+	bot.SetMessageObserver(a.registry.ObserveMessage)
 	a.guard = guard.New(bot, a.spaces, a.bus, a.log)
 
 	web, err := ui.NewServer(bot, a.site, a.version, a.log)
