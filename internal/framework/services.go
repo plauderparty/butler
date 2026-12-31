@@ -348,6 +348,15 @@ func (a *ActionsAPI) AddSpaceChild(ctx context.Context, parentID, childID id.Roo
 	return a.bot.AddSpaceChild(ctx, parentID, childID)
 }
 
+// AddOrderedSpaceChild adds a reciprocal parent/child Space link with an
+// explicit lexicographic order value. Applying it again updates the order.
+func (a *ActionsAPI) AddOrderedSpaceChild(ctx context.Context, parentID, childID id.RoomID, order string) error {
+	if a.deny(parentID, childID) {
+		return ErrProtectedRoom
+	}
+	return a.bot.AddOrderedSpaceChild(ctx, parentID, childID, order)
+}
+
 // RemoveSpaceLink removes both sides of a parent/child Space link.
 func (a *ActionsAPI) RemoveSpaceLink(ctx context.Context, parentID, childID id.RoomID) error {
 	if a.deny(parentID, childID) {

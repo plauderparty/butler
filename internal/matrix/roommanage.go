@@ -262,6 +262,13 @@ func (b *Bot) applyLocalMembership(ctx context.Context, roomID id.RoomID, userID
 // the Space and can be verified by Space-governed features. If the child link
 // fails after the parent link succeeded, the parent link is rolled back.
 func (b *Bot) AddSpaceChild(ctx context.Context, parentID, childID id.RoomID) error {
+	return b.AddOrderedSpaceChild(ctx, parentID, childID, "")
+}
+
+// AddOrderedSpaceChild creates a reciprocal parent/child link and, when order
+// is non-empty, records the lexicographic display order on the parent's child
+// reference. Re-applying the call updates the order without unlinking.
+func (b *Bot) AddOrderedSpaceChild(ctx context.Context, parentID, childID id.RoomID, order string) error {
 	if parentID == "" || childID == "" {
 		return errors.New("parent and child room IDs are required")
 	}
@@ -277,7 +284,11 @@ func (b *Bot) AddSpaceChild(ctx context.Context, parentID, childID id.RoomID) er
 	if err := b.sendAndApplyState(ctx, childID, event.StateSpaceParent, string(parentID), parentContent); err != nil {
 		return err
 	}
-	if err := b.sendAndApplyState(ctx, parentID, event.StateSpaceChild, string(childID), map[string]any{"via": via}); err != nil {
+	childContent := map[string]any{"via": via}
+	if order != "" {
+		childContent["order"] = order
+	}
+	if err := b.sendAndApplyState(ctx, parentID, event.StateSpaceChild, string(childID), childContent); err != nil {
 		_ = b.sendAndApplyState(ctx, childID, event.StateSpaceParent, string(parentID), map[string]any{})
 		return err
 	}
