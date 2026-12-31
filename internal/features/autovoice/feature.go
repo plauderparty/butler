@@ -124,12 +124,8 @@ func (f *Feature) reconcileAll(ctx context.Context) {
 }
 
 func (f *Feature) discover(ctx context.Context, force bool) (map[id.RoomID]roomMarker, error) {
-	if !force && f.discovered != nil && f.now().Sub(f.scannedAt) < rescanInterval {
-		out := make(map[id.RoomID]roomMarker, len(f.discovered))
-		for k, v := range f.discovered {
-			out[k] = v
-		}
-		return out, nil
+	if !force && f.now().Sub(f.scannedAt) < rescanInterval {
+		return f.discovered, nil
 	}
 	found := make(map[id.RoomID]roomMarker)
 	for _, roomID := range f.host.Rooms().IDs() {
@@ -150,11 +146,7 @@ func (f *Feature) discover(ctx context.Context, force bool) (map[id.RoomID]roomM
 	}
 	f.discovered = found
 	f.scannedAt = f.now()
-	out := make(map[id.RoomID]roomMarker, len(found))
-	for k, v := range found {
-		out[k] = v
-	}
-	return out, nil
+	return found, nil
 }
 
 // within reports whether target is root itself or a verified descendant.

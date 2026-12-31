@@ -121,14 +121,7 @@ func (f *Feature) createReady(ctx context.Context, cfg LadderConfig, target id.R
 	if err != nil {
 		return fmt.Errorf("create voice channel: %w", err)
 	}
-	marker := roomMarker{Version: markerVersion, Ladder: cfg.RootID, Number: number}
-	if f.discovered == nil {
-		f.discovered = make(map[id.RoomID]roomMarker)
-	}
-	f.discovered[roomID] = marker
-	if markers != nil {
-		markers[roomID] = marker
-	}
+	markers[roomID] = roomMarker{Version: markerVersion, Ladder: cfg.RootID, Number: number}
 	if err := f.host.Actions().AddOrderedSpaceChild(ctx, dest, roomID, order); err != nil {
 		// The room is fully identifiable by its initial marker. The next
 		// reconciliation repairs the link instead of creating a duplicate.
