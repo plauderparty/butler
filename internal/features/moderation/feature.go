@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -256,7 +255,7 @@ func (f *Feature) banInput(ctx context.Context, c *framework.CommandContext) (id
 	if err != nil {
 		return "", 0, err
 	}
-	rooms, err := f.coveredRooms(ctx, kind, scopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, kind, scopeID)
 	if err != nil {
 		return "", 0, err
 	}
@@ -294,55 +293,7 @@ func parseBanDuration(raw string) (time.Duration, error) {
 	}
 }
 
-func (f *Feature) coveredRooms(ctx context.Context, kind framework.Kind, scopeID id.RoomID) ([]id.RoomID, error) {
-	if kind == framework.KindSpace {
-		_ = f.host.Rooms().RefreshMetadata(ctx, scopeID)
-	}
-	if kind == framework.KindRoom {
-		info, ok := f.host.Rooms().Info(scopeID)
-		if !ok || info.Membership != event.MembershipJoin || f.host.Rooms().Protected(scopeID) {
-			return nil, nil
-		}
-		return []id.RoomID{scopeID}, nil
-	}
-	rooms := make([]id.RoomID, 0, 8)
-	seen := make(map[id.RoomID]bool)
-	if info, ok := f.host.Rooms().Info(scopeID); ok && info.Membership == event.MembershipJoin && !f.host.Rooms().Protected(scopeID) {
-		rooms = append(rooms, scopeID)
-		seen[scopeID] = true
-	}
-	ok := f.host.Spaces().Walk(ctx, scopeID, func(item framework.WalkItem) bool {
-		roomID := item.Child.RoomID
-		if seen[roomID] || !item.Child.Known || item.Child.Info.Membership != event.MembershipJoin || f.host.Rooms().Protected(roomID) {
-			return false
-		}
-		if !item.Child.Reciprocal && framework.RequiresReciprocal(item.Child.Info) {
-			return false
-		}
-		seen[roomID] = true
-		rooms = append(rooms, roomID)
-		return true
-	})
-	if !ok {
-		return nil, errors.New("the Space hierarchy is incomplete or too deep; refusing an incomplete moderation scope")
-	}
-	sort.Slice(rooms, func(i, j int) bool { return rooms[i] < rooms[j] })
-	return rooms, nil
-}
-
-func (f *Feature) baseReason() string { return "Removed by Butler moderation" }
-
-func markerReason(base, policyID string) string {
-	base = strings.TrimSpace(base)
-	if base == "" {
-		base = "Removed by Butler moderation"
-	}
-	return base + " [butler-" + policyID + "]"
-}
-
-func hasButlerMarker(reason string) bool {
-	return strings.Contains(reason, "[butler-") && strings.HasSuffix(strings.TrimSpace(reason), "]")
-}
+func (f *Feature) baseReason() string { return framework.DefaultModerationReason }
 
 func (f *Feature) policies(ctx context.Context, action framework.ModerationAction) ([]framework.ModerationPolicy, error) {
 	all, err := f.host.Moderation().Policies(ctx)
@@ -379,7 +330,7 @@ func (f *Feature) savePolicy(ctx context.Context, policy framework.ModerationPol
 }
 
 func (f *Feature) enforceBan(ctx context.Context, policy framework.ModerationPolicy) (applied, already, skipped, failed int, lastErr error) {
-	rooms, err := f.coveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
@@ -407,7 +358,7 @@ func (f *Feature) enforceBan(ctx context.Context, policy framework.ModerationPol
 			}
 			continue
 		}
-		if err := f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, markerReason(policy.Reason, policy.ID)); err != nil {
+		if err := f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, framework.ModerationReason(policy.Reason, policy.ID)); err != nil {
 			failed++
 			lastErr = err
 			continue
@@ -418,7 +369,7 @@ func (f *Feature) enforceBan(ctx context.Context, policy framework.ModerationPol
 }
 
 func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPolicy, remaining []framework.ModerationPolicy) (lifted, kept, failed int, lastErr error) {
-	rooms, err := f.coveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
 	if err != nil {
 		// If hierarchy is unavailable, still try the originating scope room.
 		rooms = []id.RoomID{policy.ScopeID}
@@ -458,7 +409,7 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 		}
 		if other != nil {
 			if ok, _ := f.host.Moderation().BotAllows(ctx, roomID, policy.UserID, framework.ModerationBan); ok {
-				_ = f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, markerReason(other.Reason, other.ID))
+				_ = f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, framework.ModerationReason(other.Reason, other.ID))
 			}
 			kept++
 			continue
@@ -469,7 +420,7 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			lastErr = err
 			continue
 		}
-		if !hasButlerMarker(content.Reason) {
+		if !framework.HasModerationMarker(content.Reason, "") {
 			kept++
 			continue
 		}
@@ -526,7 +477,7 @@ func (f *Feature) expireBan(ctx context.Context, policy framework.ModerationPoli
 }
 
 func (f *Feature) enforceKick(ctx context.Context, policy framework.ModerationPolicy) (removed, skipped, failed int, lastErr error) {
-	rooms, err := f.coveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, policy.ScopeKind, policy.ScopeID)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -553,7 +504,7 @@ func (f *Feature) enforceKick(ctx context.Context, policy framework.ModerationPo
 			}
 			continue
 		}
-		if err := f.host.Moderation().KickRoom(ctx, roomID, policy.UserID, markerReason(policy.Reason, policy.ID)); err != nil {
+		if err := f.host.Moderation().KickRoom(ctx, roomID, policy.UserID, framework.ModerationReason(policy.Reason, policy.ID)); err != nil {
 			failed++
 			lastErr = err
 			continue

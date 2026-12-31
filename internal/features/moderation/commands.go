@@ -73,7 +73,7 @@ func (f *Feature) kickInput(ctx context.Context, c *framework.CommandContext) (i
 	if err := f.allowed(ctx, kind, scopeID, c.Actor, userID, framework.ModerationKick); err != nil {
 		return "", 0, err
 	}
-	rooms, err := f.coveredRooms(ctx, kind, scopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, kind, scopeID)
 	if err != nil {
 		return "", 0, err
 	}
@@ -174,7 +174,7 @@ func (f *Feature) cmdUnban(ctx context.Context, c *framework.CommandContext) (fr
 			if contentErr != nil {
 				return framework.Response{}, contentErr
 			}
-			if !hasButlerMarker(content.Reason) {
+			if !framework.HasModerationMarker(content.Reason, "") {
 				return framework.Response{Text: "This room ban was not created by Butler; lift it through the Matrix client so Butler does not mistake a later manual ban for its own."}, nil
 			}
 			if ok, _ := f.host.Moderation().BotAllows(ctx, scopeID, userID, framework.ModerationUnban); ok {
@@ -293,7 +293,7 @@ func parseFlexiblePeriod(raw string) (time.Duration, error) {
 }
 
 func (f *Feature) cleanupRooms(ctx context.Context, kind framework.Kind, scopeID id.RoomID, userID id.UserID) ([]id.RoomID, error) {
-	rooms, err := f.coveredRooms(ctx, kind, scopeID)
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, kind, scopeID)
 	if err != nil {
 		return nil, err
 	}

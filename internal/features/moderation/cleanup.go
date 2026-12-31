@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
@@ -103,7 +102,7 @@ func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 			finishRoom = true
 			break
 		}
-		if evt.Timestamp.After(payload.EndAt) || evt.Sender != payload.UserID || evt.State || evt.Redacted || !cleanupEventType(evt.Type) {
+		if !framework.ShouldRedactModerationEvent(evt, payload.UserID, payload.StartAt, payload.EndAt) {
 			continue
 		}
 		if err := f.host.Moderation().Redact(ctx, roomID, evt.ID, payload.Reason); err != nil {
@@ -119,15 +118,6 @@ func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 		progress.Token = ""
 	}
 	f.saveCleanupProgress(ctx, job, progress, time.Second)
-}
-
-func cleanupEventType(eventType string) bool {
-	switch eventType {
-	case event.EventMessage.Type, event.EventEncrypted.Type, "m.sticker", "m.poll.start", "m.poll.response":
-		return true
-	default:
-		return false
-	}
 }
 
 func (f *Feature) saveCleanupProgress(ctx context.Context, job framework.Job, progress cleanupProgress, delay time.Duration) {

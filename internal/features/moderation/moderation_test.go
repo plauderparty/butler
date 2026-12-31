@@ -25,26 +25,3 @@ func TestParsePeriod(t *testing.T) {
 		}
 	}
 }
-
-func TestMarkerReason(t *testing.T) {
-	reason := markerReason("spam", "abc")
-	if !hasButlerMarker(reason) || !hasButlerMarker(markerReason("", "x")) {
-		t.Fatalf("marker not recognized: %q", reason)
-	}
-	if hasButlerMarker("ordinary ban reason") {
-		t.Fatal("ordinary reason recognized as a Butler marker")
-	}
-}
-
-func TestCleanupEventType(t *testing.T) {
-	for _, typ := range []string{"m.room.message", "m.room.encrypted", "m.sticker", "m.poll.start", "m.poll.response"} {
-		if !cleanupEventType(typ) {
-			t.Fatalf("cleanupEventType(%q) = false", typ)
-		}
-	}
-	for _, typ := range []string{"m.room.member", "m.room.power_levels", "m.room.redaction", "m.reaction"} {
-		if cleanupEventType(typ) {
-			t.Fatalf("cleanupEventType(%q) = true", typ)
-		}
-	}
-}
