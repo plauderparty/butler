@@ -60,8 +60,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Preflight:  f.preflightList,
 		Applicable: f.listApplicable,
 		Model: &framework.ModelHint{
-			Name: "directory_publish", Description: "Publish a non-public Space or room in the public website directory.",
-			Examples: []string{"publish this Space in the directory", "list this room publicly"},
+			Name: "directory_publish", Description: "Publish a non-public Space or room in the public directory.",
 		},
 		Handler: f.cmdList,
 	}); err != nil {
@@ -76,8 +75,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Preflight:  f.preflightUnlist,
 		Applicable: f.unlistApplicable,
 		Model: &framework.ModelHint{
-			Name: "directory_hide", Description: "Hide a Space or room from the public website directory, even if it would be public automatically.",
-			Examples: []string{"hide this Space from the directory", "unlist this room"},
+			Name: "directory_hide", Description: "Hide a Space or room from the public directory.",
 		},
 		Handler: f.cmdUnlist,
 	}); err != nil {

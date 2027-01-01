@@ -163,10 +163,8 @@ const MaxTextParameterRunes = 500
 // only short, handcrafted instructions.
 const (
 	MaxModelActionNameLength           = 64
-	MaxModelActionDescriptionLength    = 320
-	MaxModelActionExamples             = 2
-	MaxModelActionExampleLength        = 80
-	MaxModelParameterDescriptionLength = 240
+	MaxModelActionDescriptionLength    = 160
+	MaxModelParameterDescriptionLength = 120
 
 	// Reserved assistant tool names shared by the framework and assistant.
 	ModelToolAskUser = "ask_user"
@@ -183,10 +181,6 @@ const (
 type ModelHint struct {
 	Name        string
 	Description string
-	// Examples are short user utterances that should select this action.
-	// They are appended to the model-facing tool description; prose is never
-	// parsed as syntax.
-	Examples []string
 	// Priority orders actions in the model catalog. Lower values come first so
 	// frequently available actions form the longest shared prompt prefix.
 	Priority int
@@ -660,14 +654,6 @@ func validateModelHint(hint *ModelHint) error {
 	}
 	if err := validateModelText("description", hint.Description, MaxModelActionDescriptionLength, false); err != nil {
 		return err
-	}
-	if len(hint.Examples) > MaxModelActionExamples {
-		return fmt.Errorf("examples exceed %d entries", MaxModelActionExamples)
-	}
-	for _, example := range hint.Examples {
-		if err := validateModelText("example", example, MaxModelActionExampleLength, false); err != nil {
-			return err
-		}
 	}
 	return nil
 }

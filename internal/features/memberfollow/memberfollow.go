@@ -72,8 +72,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable member enrollment for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
-			Name: "members_enable", Description: "Automatically add or invite local Space members into the Space's verified channels and sub-Spaces.",
-			Examples: []string{"auto-enroll members in this Space", "enable member enrollment"},
+			Name: "members_enable", Description: "Enroll Space members in verified channels and sub-Spaces.",
 		},
 		Handler: f.cmdEnable,
 	}); err != nil {
@@ -86,8 +85,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop enrolling members (existing memberships stay)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
-			Name: "members_disable", Description: "Stop automatically enrolling Space members; existing memberships stay.",
-			Examples: []string{"disable auto-enrollment"},
+			Name: "members_disable", Description: "Stop automatic member enrollment.",
 		},
 		Handler: f.cmdDisable,
 	}); err != nil {
@@ -100,12 +98,11 @@ func (f *Feature) Register(host *framework.Host) error {
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Join all eligible local Space members, or one specified local user, into every verified channel and declared sub-Space",
 		Targets: []framework.Kind{framework.KindSpace}, Default: true, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
-			Name: "members_join", Description: "Add or invite eligible local Space members into the Space's channels and sub-Spaces, optionally only one member.",
-			Examples: []string{"add all members to the channels", "add alice to this Space's rooms"},
+			Name: "members_join", Description: "Add eligible local Space members, or one named member, everywhere enrolled.",
 		},
 		Parameters: []framework.Parameter{{
 			Name: "user", Summary: "Optional local user ID or localpart; omit to join all eligible local Space members",
-			ModelSummary: "Optional one Space member to add, as a username or user ID; omit to add all eligible members.",
+			ModelSummary: "Optional member username or ID; omit for all.",
 			Type:         framework.ParameterUser,
 		}},
 		Handler: f.cmdJoin,

@@ -93,20 +93,19 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 			t.Fatalf("accepted invalid model hint %+v", hint)
 		}
 	}
-	for _, hint := range []*ModelHint{
-		{Name: ModelToolHelp, Description: "x"},
-		{Name: "show", Description: "Show state", Examples: []string{"one", "two", "three"}},
-		{Name: "show", Description: "Show state", Examples: []string{""}},
-		{Name: "show", Description: "Show state", Examples: []string{strings.Repeat("x", MaxModelActionExampleLength+1)}},
-	} {
-		spec := base
-		spec.Model = hint
-		if err := validateCommandSpec(spec); err == nil {
-			t.Fatalf("accepted invalid model hint %+v", hint)
-		}
-	}
 	spec := base
-	spec.Model = &ModelHint{Name: "show_state", Description: "Show state", Examples: []string{"show the state"}}
+	spec.Model = &ModelHint{Name: ModelToolHelp, Description: "x"}
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("reserved help tool name in model hint accepted")
+	}
+	spec = base
+	spec.HiddenFromChat = true
+	spec.Model = &ModelHint{Name: "show_state", Description: "Show state"}
+	if err := validateCommandSpec(spec); err == nil {
+		t.Fatal("hidden command with model hint accepted")
+	}
+	spec = base
+	spec.Model = &ModelHint{Name: "show_state", Description: "Show state"}
 	spec.Parameters = []Parameter{{
 		Name: "who", Summary: "user", ModelSummary: "User whose state to show", Type: ParameterUser,
 	}}

@@ -56,22 +56,22 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 	requestContext := command.ChatContext{
 		Location: `Room "Voice Requests" in Space "Community"`,
 		Facts: []string{
-			"Temporary voice rooms are enabled here; this channel is a configured request channel.",
-			"You do not currently have a temporary voice room.",
+			"Voice room request channel for Community.",
+			"No active voice room.",
 		},
 	}
 	ownedContext := command.ChatContext{
 		Location: `Room "Voice Requests" in Space "Community"`,
 		Facts: []string{
-			"Temporary voice rooms are enabled here; this channel is a configured request channel.",
-			`Your temporary voice room: voice-Alice (private, active, in Community, invites 1/12). Creating another is unavailable; use voice_invite for named users.`,
+			"Voice room request channel for Community.",
+			`Voice room: voice-Alice (private, active, in Community, invites 1/12). Cannot create another; use voice_invite.`,
 		},
 	}
 	unavailableContext := command.ChatContext{
 		Location: `Room "General" in Space "Community"`,
 		Facts: []string{
-			"You do not currently have a temporary voice room.",
-			"Temporary voice rooms cannot be created here; they require a configured request channel. A Space owner can configure one from a direct chat.",
+			"No active voice room.",
+			"Cannot create voice rooms here; an owner must configure a request channel.",
 		},
 	}
 

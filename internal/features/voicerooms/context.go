@@ -29,24 +29,24 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 	var facts []string
 	own, hasOwn, err := f.getRecord(ctx, q.Actor)
 	if err == nil && hasOwn {
-		facts = append(facts, fmt.Sprintf("Your temporary voice room: %s. Creating another is unavailable; use voice_invite for named users.", f.roomSummary(own)))
+		facts = append(facts, fmt.Sprintf("Voice room: %s. Cannot create another; use voice_invite.", f.roomSummary(own)))
 	} else if err == nil {
-		facts = append(facts, "You do not currently have a temporary voice room.")
+		facts = append(facts, "No active voice room.")
 	}
 	if q.InDM {
-		facts = append(facts, "Temporary voice rooms are created by members in a configured request channel, not in a direct chat.")
+		facts = append(facts, "Voice rooms are created in a request channel, not DM.")
 		return facts
 	}
 	if setting, _, ok, err := f.createContext(q.SourceRoom); err == nil && ok {
 		space := f.spaceLabel(setting.SpaceID)
-		facts = append(facts, fmt.Sprintf("This channel is a configured temporary voice room request channel for %s; rooms can be created here.", space))
+		facts = append(facts, fmt.Sprintf("Voice room request channel for %s.", space))
 		return facts
 	}
 	if setting, _, ok, err := f.findMappedRequestConfig(q.SourceRoom, false); err == nil && ok {
 		if !setting.Enabled {
-			facts = append(facts, fmt.Sprintf("Temporary voice rooms are configured for %s but currently disabled.", f.spaceLabel(setting.SpaceID)))
+			facts = append(facts, fmt.Sprintf("Voice rooms for %s are disabled.", f.spaceLabel(setting.SpaceID)))
 		} else {
-			facts = append(facts, fmt.Sprintf("Temporary voice rooms for %s are not fully configured; a Space owner must configure a destination Space.", f.spaceLabel(setting.SpaceID)))
+			facts = append(facts, fmt.Sprintf("Voice rooms for %s need a destination Space configured by an owner.", f.spaceLabel(setting.SpaceID)))
 		}
 		return facts
 	}
@@ -57,11 +57,11 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 			if rec.Owner == string(q.Actor) {
 				owner = "you"
 			}
-			facts = append(facts, fmt.Sprintf("This is a temporary voice room owned by %s; new temporary rooms can only be created in a configured request channel.", owner))
+			facts = append(facts, fmt.Sprintf("Voice room owned by %s; create new ones in a request channel.", owner))
 			return facts
 		}
 	}
-	facts = append(facts, "Temporary voice rooms cannot be created here; they require a configured request channel. A Space owner can configure one from a direct chat.")
+	facts = append(facts, "Cannot create voice rooms here; an owner must configure a request channel.")
 	return facts
 }
 

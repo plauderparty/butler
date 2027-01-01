@@ -24,8 +24,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightSetup, ModelParameters: f.modelSetupParameters,
 			Model: &framework.ModelHint{
-				Name: "voice_setup", Description: "Set up temporary voice rooms for a Space: choose a destination Space and the text channel that accepts room requests. Not for creating a member's own room.",
-				Examples: []string{"set up temporary voice rooms in this Space", "configure voice rooms"},
+				Name: "voice_setup", Description: "Configure temporary voice rooms in a Space.",
 			},
 			Parameters: []framework.Parameter{setupSubspaceParameter(), setupRoomParameter()},
 			Handler:    f.cmdSetup,
@@ -37,8 +36,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightEnable,
 			Model: &framework.ModelHint{
-				Name: "voice_enable", Description: "Enable already configured temporary voice rooms in a Space.",
-				Examples: []string{"enable voice rooms"},
+				Name: "voice_enable", Description: "Enable configured temporary voice rooms.",
 			},
 			Handler: f.cmdEnable,
 		},
@@ -48,8 +46,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, Applicable: f.spaceInLifecycle(spaceEnabled), ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Model: &framework.ModelHint{
-				Name: "voice_disable", Description: "Disable new temporary voice rooms in a Space; existing rooms still expire normally.",
-				Examples: []string{"disable voice rooms"},
+				Name: "voice_disable", Description: "Disable new temporary voice rooms; existing ones still expire.",
 			},
 			Handler: f.cmdDisable,
 		},
@@ -108,8 +105,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
 			Model: &framework.ModelHint{
-				Name: "voice_create", Description: "Create a temporary room (voice room) only when the user has no active one. If invitees are named without visibility, use private. If the user gave neither visibility nor invitees, use " + framework.ModelToolAskUser + " to ask public or private with this action pending.",
-				Examples: []string{"create a temporary room", "make a private voice room for alice"},
+				Name: "voice_create", Description: "Create a temporary room only if none is active. Named invitees without visibility imply private; otherwise use " + framework.ModelToolAskUser + " to ask public or private.",
 				Priority: framework.ModelPriorityCommon,
 			},
 			Parameters: []framework.Parameter{visibilityParameter(), createDestinationParameter(), usersParameter()},
@@ -122,11 +118,10 @@ func (f *Feature) commands() []framework.CommandSpec {
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Applicable: f.inviteApplicable,
 			Effect: framework.EffectChange, Access: memberAccess,
 			Model: &framework.ModelHint{
-				Name: "voice_invite", Description: "Invite or add Space members to the user's existing temporary voice room. Also use when the user asks to create a room and invite people but already has an active temporary voice room: invite them to that existing room instead.",
-				Examples: []string{"invite alice to my voice room", "create a room and invite alice"},
+				Name: "voice_invite", Description: "Invite Space members to the user's active temporary voice room.",
 				Priority: framework.ModelPriorityCommon,
 			},
-			Parameters: []framework.Parameter{{Name: "users", Summary: "Space members to invite or add automatically", ModelSummary: "Space members to invite or add automatically, as a comma-separated list of usernames or user IDs.", Type: framework.ParameterList, Required: true}},
+			Parameters: []framework.Parameter{{Name: "users", Summary: "Space members to invite or add automatically", ModelSummary: "Comma-separated usernames or user IDs.", Type: framework.ParameterList, Required: true}},
 			Handler:    f.cmdInvite,
 		},
 		{
@@ -137,8 +132,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Effect: framework.EffectChange, Access: memberAccess,
 			ModelParameters: f.modelMoveParameters,
 			Model: &framework.ModelHint{
-				Name: "voice_move", Description: "Move the user's existing temporary voice room to another configured destination Space.",
-				Examples: []string{"move my voice room to Music"},
+				Name: "voice_move", Description: "Move the user's active temporary voice room to another destination Space.",
 				Priority: framework.ModelPriorityCommon,
 			},
 			Parameters: []framework.Parameter{moveSubspaceParameter()},
@@ -152,11 +146,10 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Effect: framework.EffectDestructive, Access: memberAccess,
 			Preflight: f.preflightClose,
 			Model: &framework.ModelHint{
-				Name: "voice_close", Description: "Delete the user's existing temporary voice room; Space owners may name a managed room. Only use when explicitly asked to close or delete a room.",
-				Examples: []string{"close my voice room", "delete my temporary room"},
+				Name: "voice_close", Description: "Delete the user's room or a named managed room; only when explicitly asked.",
 				Priority: framework.ModelPriorityCommon,
 			},
-			Parameters: []framework.Parameter{{Name: "room", Summary: "Optional managed room name or alias; omit for your own room", ModelSummary: "Optional managed room name or alias for a Space owner; omit to close the user's own room.", Type: framework.ParameterWord}},
+			Parameters: []framework.Parameter{{Name: "room", Summary: "Optional managed room name or alias; omit for your own room", ModelSummary: "Managed room name or alias; omit for own room.", Type: framework.ParameterWord}},
 			Handler:    f.cmdClose,
 		},
 		{

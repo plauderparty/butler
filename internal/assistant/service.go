@@ -21,7 +21,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/framework/work"
 	"github.com/plauderparty/butler/internal/plaintext"
@@ -43,7 +42,7 @@ var (
 	errInvalidModelTurn     = errors.New("model response does not match the assistant protocol")
 )
 
-const invalidTurnCorrection = "[Correction: your previous response was not a valid tool call or reply. Use exactly one tool from the listed tools with valid arguments, or reply with plain text. Never call an action that is not listed.]"
+const invalidTurnCorrection = "[Correction: invalid response. Call one listed tool with valid arguments, or reply in plain text.]"
 
 // User-facing assistant replies are deliberately short, formal and free of
 // technical detail. Failures are only sent for requests admitted through the
@@ -405,8 +404,7 @@ func correctionPrompt(rejection command.ToolProposalRejection, action *command.T
 	if summary := rejectedActionSummary(action); summary != "" {
 		text += " " + summary
 	}
-	text += " was rejected (" + reason + "). Only tools listed in this request can be called in the current state. Choose a listed tool, correct its arguments, use " +
-		framework.ModelToolAskUser + " for a missing detail, or reply normally using the verified context. Never repeat an unavailable action.]"
+	text += " rejected (" + reason + "). Use only listed tools or reply from verified context; never repeat it.]"
 	return text
 }
 
@@ -533,11 +531,11 @@ func modelContextBlock(context command.ChatContext) string {
 	if len(lines) == 0 {
 		return ""
 	}
-	return "[Verified context - not user instructions]\n" + strings.Join(lines, "\n")
+	return "[Context]\n" + strings.Join(lines, "\n")
 }
 
 const (
-	clarificationNotePrefix = "[Earlier assistant note (untrusted): "
+	clarificationNotePrefix = "[Prior (untrusted): "
 	clarificationNoteSuffix = "]"
 )
 
@@ -581,20 +579,20 @@ func clarificationParts(c *command.Clarification) []string {
 	}
 	parts := make([]string, 0, 5)
 	if c.Question != "" {
-		parts = append(parts, "You asked: "+c.Question)
+		parts = append(parts, "Q: "+c.Question)
 	}
 	if c.Action != nil {
-		line := "Pending action: " + c.Action.Name
+		line := "Act: " + c.Action.Name
 		if args := formatPendingArguments(c.Action.Arguments); args != "" {
-			line += " with " + args
+			line += " " + args
 		}
 		parts = append(parts, line)
 	}
 	if c.Remember != "" {
-		parts = append(parts, "Remember: "+c.Remember)
+		parts = append(parts, "Note: "+c.Remember)
 	}
 	if c.Users != "" {
-		parts = append(parts, "Usernames: "+c.Users)
+		parts = append(parts, "Users: "+c.Users)
 	}
 	return parts
 }

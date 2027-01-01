@@ -31,7 +31,7 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 	view := command.ChatView{Commands: []command.ChatCommand{
 		{
 			Feature: "voice", Command: "invite",
-			Model: feature.ModelHint{Name: "voice_invite", Description: "Invite users", Examples: []string{"invite alice"}, Priority: 10},
+			Model: feature.ModelHint{Name: "voice_invite", Description: "Invite users", Priority: 10},
 			Parameters: []feature.Parameter{{
 				Name: "users", Summary: "long human summary", ModelSummary: "Members to invite", Type: feature.ParameterList,
 				Required: true,
@@ -43,7 +43,7 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 		},
 		{
 			Feature: "voice", Command: "create",
-			Model: feature.ModelHint{Name: "voice_create", Description: "Create room", Examples: []string{"create a temporary room"}},
+			Model: feature.ModelHint{Name: "voice_create", Description: "Create room"},
 			Parameters: []feature.Parameter{
 				{
 					Name: "visibility", Summary: "human", ModelSummary: "Room visibility", Type: feature.ParameterEnum,
@@ -77,10 +77,10 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 	encoded := encodeTools(catalog.tools)
 	for _, want := range []string{
 		`"name":"voice_invite"`,
-		`"description":"Invite users Examples: \"invite alice\""`,
+		`"description":"Invite users"`,
 		`"description":"Members to invite"`,
 		`"name":"voice_create"`,
-		`"description":"Create room Examples: \"create a temporary room\""`,
+		`"description":"Create room"`,
 		`"enum":["private","public"]`,
 		`"required":["visibility"]`,
 		`"additionalProperties":false`,
@@ -91,7 +91,7 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 			t.Fatalf("tool catalog missing %q: %s", want, encoded)
 		}
 	}
-	for _, forbidden := range []string{"long human summary", "optional human", `"target"`, `"schema"`, "response_format"} {
+	for _, forbidden := range []string{"long human summary", "optional human", "propertyOrdering", `"target"`, `"schema"`, "response_format"} {
 		if strings.Contains(catalog.prompt, forbidden) || strings.Contains(encoded, forbidden) {
 			t.Fatalf("tool catalog contains forbidden %q", forbidden)
 		}
@@ -102,23 +102,20 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 }
 
 func TestFixedSystemPromptStaysConciseAndCoversPolicy(t *testing.T) {
-	if words := len(strings.Fields(systemPrompt)); words > 130 {
-		t.Fatalf("fixed system prompt has %d words, want <= 130: %s", words, systemPrompt)
+	if words := len(strings.Fields(systemPrompt)); words > 80 {
+		t.Fatalf("fixed system prompt has %d words, want <= 80: %s", words, systemPrompt)
 	}
 	for _, want := range []string{
-		"Use the provided action tools",
-		"Use ask_user only when",
-		"pending action",
-		"Verified context",
-		"never invent room names",
-		"Never claim you changed something",
-		"Never disable, remove or delete",
-		"Choose the most specific matching action",
-		"never invent a room or Space target",
 		"Only call listed tools",
-		"small talk and general questions in plain text, without tools",
-		"use invite for named users",
-		"Never echo the user's message",
+		"plain text from verified context",
+		"Use ask_user only for a missing choice",
+		"pending action",
+		"Never invent rooms, Spaces, users or state",
+		"Never claim changes without an action",
+		"Never disable or delete unless asked",
+		"most specific tool",
+		"Targets are fixed by Butler",
+		"Never echo the user",
 	} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Fatalf("fixed system prompt is missing rule %q: %s", want, systemPrompt)
@@ -129,7 +126,7 @@ func TestFixedSystemPromptStaysConciseAndCoversPolicy(t *testing.T) {
 func TestTurnCatalogIsDeterministicForTheSameScope(t *testing.T) {
 	view := command.ChatView{Commands: []command.ChatCommand{{
 		Feature: "voice", Command: "list",
-		Model: feature.ModelHint{Name: "voice_list", Description: "List rooms", Examples: []string{"show my rooms"}, Priority: 5},
+		Model: feature.ModelHint{Name: "voice_list", Description: "List rooms", Priority: 5},
 	}}}
 	first, err := buildTurnCatalog(view)
 	if err != nil {
@@ -239,8 +236,8 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	view := command.ChatView{Context: command.ChatContext{
 		Location: `Room "General" in Space "Community"`,
 		Facts: []string{
-			`You do not currently have a temporary voice room.`,
-			`Temporary voice rooms cannot be created here; they require a configured request channel. A Space owner can configure one from a direct chat.`,
+			`No active voice room.`,
+			`Cannot create voice rooms here; an owner must configure a request channel.`,
 		},
 	}}
 	for _, manifest := range reg.Features() {
@@ -291,7 +288,7 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	if total > svc.promptBudgetByte {
 		t.Fatalf("compiled prompt = %d bytes, budget = %d", total, svc.promptBudgetByte)
 	}
-	if !strings.Contains(messages[1].Content, "Pending action: voice_create with users=alice,bob") {
+	if !strings.Contains(messages[1].Content, "Act: voice_create users=alice,bob") {
 		t.Fatalf("budgeted clarification lost pending action: %q", messages[1].Content)
 	}
 }

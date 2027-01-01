@@ -13,10 +13,10 @@ import (
 	"github.com/plauderparty/butler/internal/plaintext"
 )
 
-// systemPrompt is intentionally concise. The native tool schemas carry action
-// names, descriptions, examples, argument meanings and enums; the fixed prompt
-// carries the behavioral rules the tool definitions cannot express.
-const systemPrompt = `You are Butler, Matrix assistant. Reply briefly in the user's language. Only call listed tools; unlisted actions are unavailable. Reply to small talk and general questions in plain text, without tools. Use the provided action tools for explicit requests. Use ` + framework.ModelToolAskUser + ` only when a choice or detail is missing; continue a pending action when answering. Verified context contains trusted facts; use it to explain unavailable actions; never invent room names, Space names, users or state. If asked to create a room while one exists, use invite for named users. Never claim you changed something without an action or verified context. Never disable, remove or delete unless explicitly asked. Choose the most specific matching action. Targets come from Butler: never invent a room or Space target. Never echo the user's message.`
+// systemPrompt is intentionally terse. Native tool schemas carry action names,
+// descriptions, argument meanings and enums; the fixed prompt carries only
+// behavioral rules the schemas cannot express.
+const systemPrompt = `You are Butler, a Matrix assistant. Reply briefly in the user's language. Only call listed tools for explicit matching requests. For chat, small talk or general questions, reply in plain text from verified context. Use ` + framework.ModelToolAskUser + ` only for a missing choice; continue a pending action. Never invent rooms, Spaces, users or state. Never claim changes without an action. Never disable or delete unless asked. Pick the most specific tool. Targets are fixed by Butler. Never echo the user.`
 
 const (
 	// toolEnvelopeOverheadBytes reserves space for the chat template wrapper
@@ -102,27 +102,12 @@ func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
 }
 
 func commandModelDescription(hint framework.ModelHint) string {
-	description := plaintext.Normalize(hint.Description, framework.MaxModelActionDescriptionLength)
-	if description == "" {
-		return ""
-	}
-	examples := make([]string, 0, len(hint.Examples))
-	for _, raw := range hint.Examples {
-		example := plaintext.Normalize(raw, framework.MaxModelActionExampleLength)
-		if example != "" {
-			examples = append(examples, fmt.Sprintf("%q", example))
-		}
-	}
-	if len(examples) > 0 {
-		description += " Examples: " + strings.Join(examples, ", ")
-	}
-	return description
+	return plaintext.Normalize(hint.Description, framework.MaxModelActionDescriptionLength)
 }
 
 func commandParameterSchema(parameters []framework.Parameter) map[string]any {
 	properties := make(map[string]any, len(parameters))
 	required := make([]string, 0, len(parameters))
-	order := make([]string, 0, len(parameters))
 	for _, p := range parameters {
 		property := map[string]any{"type": "string"}
 		description := p.ModelSummary
@@ -139,7 +124,6 @@ func commandParameterSchema(parameters []framework.Parameter) map[string]any {
 			property["maxLength"] = framework.MaxTextParameterRunes
 		}
 		properties[p.Name] = property
-		order = append(order, p.Name)
 		if p.Required {
 			required = append(required, p.Name)
 		}
@@ -147,7 +131,6 @@ func commandParameterSchema(parameters []framework.Parameter) map[string]any {
 	schema := map[string]any{
 		"type":                 "object",
 		"properties":           properties,
-		"propertyOrdering":     order,
 		"additionalProperties": false,
 	}
 	if len(required) > 0 {
@@ -159,11 +142,10 @@ func commandParameterSchema(parameters []framework.Parameter) map[string]any {
 func helpFunction() functionDefinition {
 	return functionDefinition{
 		Name:        framework.ModelToolHelp,
-		Description: "List what Butler can currently do in this conversation and any relevant availability notes. Use only when the user asks what Butler can do or for help.",
+		Description: "List currently available actions and context.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"properties":           map[string]any{},
-			"propertyOrdering":     []string{},
 			"additionalProperties": false,
 		},
 	}
@@ -171,42 +153,29 @@ func helpFunction() functionDefinition {
 
 func askUserFunction(actionNames []string) functionDefinition {
 	properties := map[string]any{
-		"question": map[string]any{
-			"type":        "string",
-			"description": "One short, specific question for the user.",
-		},
+		"question": map[string]any{"type": "string", "description": "Short question."},
 		"args": map[string]any{
 			"type":                 "object",
-			"description":          "Optional arguments already known for the pending action; keys must be that action's parameter names.",
+			"description":          "Known pending-action arguments.",
 			"additionalProperties": map[string]any{"type": "string"},
 		},
-		"remember": map[string]any{
-			"type":        "string",
-			"description": "Optional short note with the user's original request so it is not lost.",
-		},
-		"users": map[string]any{
-			"type":        "string",
-			"description": "Optional compact comma-separated usernames mentioned by the user.",
-		},
+		"remember": map[string]any{"type": "string", "description": "Short original request."},
+		"users":    map[string]any{"type": "string", "description": "Comma-separated usernames."},
 	}
-	order := []string{"question"}
 	if len(actionNames) > 0 {
 		properties["action"] = map[string]any{
 			"type":        "string",
 			"enum":        append([]string(nil), actionNames...),
-			"description": "Optional name of the action that is waiting for this answer.",
+			"description": "Pending action name.",
 		}
-		order = append(order, "action")
 	}
-	order = append(order, "args", "remember", "users")
 	return functionDefinition{
 		Name:        framework.ModelToolAskUser,
-		Description: "Ask the user one short question when a required choice or detail is missing. If completing an action is blocked on the answer, set action to that action's name and put already known arguments in args.",
+		Description: "Ask one short question for a missing choice or detail; set action and known args when continuing one.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"properties":           properties,
 			"required":             []string{"question"},
-			"propertyOrdering":     order,
 			"additionalProperties": false,
 		},
 	}

@@ -65,8 +65,7 @@ func (f *Feature) Register(host *framework.Host) error {
 		Effect:     framework.EffectReadOnly,
 		Default:    true,
 		Model: &framework.ModelHint{
-			Name: "cleanup_scan", Description: "Scan a Space and its sub-Spaces for stale or dead room references without changing anything.",
-			Examples: []string{"scan this Space for broken room links", "find stale rooms"},
+			Name: "cleanup_scan", Description: "Scan a Space for stale or dead room references without changes.",
 		},
 		Handler: f.cmdScan,
 	}); err != nil {
@@ -88,11 +87,10 @@ func (f *Feature) Register(host *framework.Host) error {
 			return err
 		},
 		Model: &framework.ModelHint{
-			Name: "cleanup_prune", Description: "Remove stale room references found in a Space; requires confirmation.",
-			Examples: []string{"remove broken room links from this Space"},
+			Name: "cleanup_prune", Description: "Remove stale room references from a Space.",
 		},
 		Parameters: []framework.Parameter{{
-			Name: "confirm", Summary: "Must be the literal confirmation token", Type: framework.ParameterEnum,
+			Name: "confirm", Summary: "Literal token: confirm", Type: framework.ParameterEnum,
 			Required: true, Values: []string{"confirm"},
 		}},
 		Handler: f.cmdPrune,

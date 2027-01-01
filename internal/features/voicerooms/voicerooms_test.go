@@ -407,7 +407,7 @@ func TestCreateModelRequiresAndGuidesVisibility(t *testing.T) {
 		t.Fatal("create command lacks model metadata")
 	}
 	description := createSpec.Model.Description
-	for _, want := range []string{"temporary room", "without visibility, use private", "use ask_user", "public or private"} {
+	for _, want := range []string{"temporary room", "only if none is active", "imply private", "use ask_user", "public or private"} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("model description missing %q: %s", want, description)
 		}
@@ -1364,7 +1364,7 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 	}
 	if dmFacts := strings.Join(fx.f.chatContext(ctx, framework.TargetQuery{
 		Actor: fx.alice, SourceRoom: id.RoomID("!dm:test"), InDM: true,
-	}), " | "); !strings.Contains(dmFacts, "not in a direct chat") {
+	}), " | "); !strings.Contains(dmFacts, "not DM") {
 		t.Fatalf("unconfigured DM context facts = %q", dmFacts)
 	}
 	if fx.f.createApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
@@ -1378,7 +1378,7 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 
 	fx.configure(t, "")
 	facts := strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
-	for _, want := range []string{"request channel", "do not currently have a temporary voice room"} {
+	for _, want := range []string{"request channel", "No active voice room"} {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("configured context facts missing %q: %q", want, facts)
 		}
@@ -1399,9 +1399,8 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 	}
 	facts = strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
 	for _, want := range []string{
-		"Your temporary voice room: voice-Alice (private, active, in Gaming, invites 0/12)",
-		"Creating another is unavailable",
-		"use voice_invite for named users",
+		"Voice room: voice-Alice (private, active, in Gaming, invites 0/12)",
+		"Cannot create another; use voice_invite",
 		"request channel",
 	} {
 		if !strings.Contains(facts, want) {
@@ -1424,7 +1423,7 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 	dmFacts := strings.Join(fx.f.chatContext(ctx, framework.TargetQuery{
 		Actor: fx.alice, SourceRoom: id.RoomID("!dm:test"), InDM: true,
 	}), " | ")
-	if !strings.Contains(dmFacts, "not in a direct chat") {
+	if !strings.Contains(dmFacts, "not DM") {
 		t.Fatalf("DM context facts = %q", dmFacts)
 	}
 	// A protected room is never described by the provider.

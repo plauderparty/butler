@@ -17,7 +17,7 @@ func visibilityParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "visibility",
 		Summary:      "public (all Space members can join) or private (invite only); defaults to public unless invitees are named",
-		ModelSummary: "Visibility of the room: public lets all Space members join; private is invite-only. Use the user's choice; after asking, fill in their answer.",
+		ModelSummary: "public: Space members join; private: invite-only.",
 		Type:         framework.ParameterWord,
 	}
 }
@@ -26,7 +26,7 @@ func createDestinationParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "destination",
 		Summary:      "Optional configured destination Space",
-		ModelSummary: "Destination Space for the room. Choose one of the listed configured destination names.",
+		ModelSummary: "Configured destination name.",
 		Type:         framework.ParameterWord,
 	}
 }
@@ -35,7 +35,7 @@ func usersParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "users",
 		Summary:      "Optional users to invite or add automatically; must already be in this Space",
-		ModelSummary: "Optional Space members to invite or add automatically, as a comma-separated list of usernames. Naming invitees implies a private room unless visibility is also given.",
+		ModelSummary: "Comma-separated Space usernames; implies private.",
 		Type:         framework.ParameterList,
 	}
 }
@@ -44,7 +44,7 @@ func setupSubspaceParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "subspace",
 		Summary:      "Optional destination Space name, #alias:server or room ID; defaults to the Space itself",
-		ModelSummary: "Optional destination Space name inside the target Space; omit to use the Space itself.",
+		ModelSummary: "Destination Space name; defaults to this Space.",
 		Type:         framework.ParameterWord,
 	}
 }
@@ -53,7 +53,7 @@ func setupRoomParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "room",
 		Summary:      "Optional request channel name, #alias:server or room ID; required in direct chats",
-		ModelSummary: "Text channel that should accept temporary room requests; required in a direct chat.",
+		ModelSummary: "Request channel; required in DM.",
 		Type:         framework.ParameterWord,
 	}
 }
@@ -62,7 +62,7 @@ func moveSubspaceParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:         "subspace",
 		Summary:      "Configured destination Space name, #alias:server or room ID",
-		ModelSummary: "Configured destination Space to move the room to.",
+		ModelSummary: "Configured destination Space.",
 		Type:         framework.ParameterWord,
 		Required:     true,
 	}

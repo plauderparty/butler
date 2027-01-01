@@ -113,7 +113,7 @@ func commandSpecs(host *framework.Host, kind spaces.Kind) []framework.CommandSpe
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
 			Applicable: listApplicable,
 			Model: &framework.ModelHint{
-				Name: modelPrefix + "_list", Description: "List direct " + noun + "s linked in an administered Space (direct chat only).", Examples: []string{"list " + noun + "s in this Space"},
+				Name: modelPrefix + "_list", Description: "List direct " + noun + "s in an administered Space.",
 			},
 			Handler: func(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 				return list(ctx, host, c, kind)
@@ -132,7 +132,7 @@ func commandSpecs(host *framework.Host, kind spaces.Kind) []framework.CommandSpe
 			},
 			Parameters: []framework.Parameter{idParam},
 			Model: &framework.ModelHint{
-				Name: modelPrefix + "_add", Description: "Link an existing " + noun + " to an administered Space without creating or joining it (direct chat only).", Examples: []string{"link a " + noun + " to this Space"},
+				Name: modelPrefix + "_add", Description: "Link an existing " + noun + " to an administered Space.",
 			},
 			Handler: func(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 				return add(ctx, host, c, kind, parameter)
@@ -151,7 +151,7 @@ func commandSpecs(host *framework.Host, kind spaces.Kind) []framework.CommandSpe
 			},
 			Parameters: []framework.Parameter{idParam},
 			Model: &framework.ModelHint{
-				Name: modelPrefix + "_remove", Description: "Unlink a direct " + noun + " from an administered Space, keeping the " + noun + " itself (direct chat only).", Examples: []string{"remove a " + noun + " from this Space"},
+				Name: modelPrefix + "_remove", Description: "Unlink a direct " + noun + " from an administered Space; keep it.",
 			},
 			Handler: func(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 				return remove(ctx, host, c, kind, parameter)

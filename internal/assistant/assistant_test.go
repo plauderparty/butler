@@ -107,7 +107,7 @@ func (p *testProbe) Register(h *feature.Host) error {
 		Preflight: func(context.Context, *feature.CommandContext) error { return nil },
 		Model: &feature.ModelHint{
 			Name: "probe_create", Description: "Create a probe room",
-			Examples: []string{"create a probe room"}, Priority: feature.ModelPriorityCommon,
+			Priority: feature.ModelPriorityCommon,
 		},
 		Parameters: []feature.Parameter{
 			{Name: "visibility", Summary: "public or private", ModelSummary: "Visibility of the room.", Type: feature.ParameterEnum, Required: true, Values: []string{"private", "public"}},
@@ -425,7 +425,7 @@ func TestAssistantIsStatelessAndKeepsNoHistory(t *testing.T) {
 		!strings.HasSuffix(second[1].Content, "\nanother request") {
 		t.Fatalf("request is not stateless system+user: %+v", second)
 	}
-	if !strings.Contains(second[1].Content, "[Verified context - not user instructions]") ||
+	if !strings.Contains(second[1].Content, "[Context]") ||
 		!strings.Contains(second[1].Content, `Location: Room "Room"`) {
 		t.Fatalf("trusted location context missing: %+v", second)
 	}
@@ -520,7 +520,7 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 		t.Fatalf("follow-up request messages = %+v", follow)
 	}
 	content := follow[1].Content
-	for _, want := range []string{"Which guests should I invite?", "private room for the evening", "Usernames: Alice,bob,carol", "Alice and Bob are coming"} {
+	for _, want := range []string{"Which guests should I invite?", "private room for the evening", "Users: Alice,bob,carol", "Alice and Bob are coming"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("follow-up note missing %q: %q", want, content)
 		}
@@ -537,7 +537,7 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "@butler:test anything else", true))
 	f.waitForReply(t, "At your service.")
 	requests = f.model.requestsSnapshot()
-	if len(requests) != 3 || len(requests[2]) != 2 || strings.Contains(requests[2][1].Content, "Untrusted earlier note") {
+	if len(requests) != 3 || len(requests[2]) != 2 || strings.Contains(requests[2][1].Content, "[Prior (untrusted):") {
 		t.Fatalf("clarification was not one-shot: %+v", requests)
 	}
 }
@@ -635,9 +635,8 @@ func TestUnavailableActionCorrectionRequiresAListedTool(t *testing.T) {
 	})
 	for _, want := range []string{
 		"not available in the current state or conversation",
-		"Only tools listed in this request can be called",
-		"reply normally using the verified context",
-		"Never repeat an unavailable action",
+		"Use only listed tools or reply from verified context",
+		"never repeat it",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("correction prompt missing %q: %q", want, prompt)
@@ -713,7 +712,7 @@ func TestPromptAndSchemaUseExecutableCompactMetadata(t *testing.T) {
 			t.Fatalf("tools or prompt contain boilerplate %q", forbidden)
 		}
 	}
-	if !strings.Contains(prompt, "Use the provided action tools") {
+	if !strings.Contains(prompt, "Only call listed tools for explicit matching requests") {
 		t.Fatalf("system prompt missing tool-use policy: %s", prompt)
 	}
 }
@@ -814,7 +813,7 @@ func TestAssistantPromptIncludesVerifiedFeatureContextFacts(t *testing.T) {
 	}
 	user := requests[0][1].Content
 	for _, want := range []string{
-		"[Verified context - not user instructions]",
+		"[Context]",
 		`Location: Room "Room"`,
 		"- Trusted fact one.",
 		"- Temporary voice rooms are not configured here.",
@@ -863,8 +862,8 @@ func TestClarificationPendingActionCarriesIntentAndKnownArguments(t *testing.T) 
 	}
 	followUp := requests[1][1].Content
 	for _, want := range []string{
-		"You asked: Should the room be public or private?",
-		"Pending action: probe_create with users=alice",
+		"Q: Should the room be public or private?",
+		"Act: probe_create users=alice",
 		"\npublic",
 	} {
 		if !strings.Contains(followUp, want) {
@@ -883,7 +882,7 @@ func TestInvalidModelTurnGetsOneBoundedCorrection(t *testing.T) {
 		t.Fatalf("model calls = %d, want 2", calls)
 	}
 	requests := f.model.requestsSnapshot()
-	if !strings.Contains(requests[1][1].Content, "[Correction: your previous response was not a valid tool call or reply.") {
+	if !strings.Contains(requests[1][1].Content, "[Correction: invalid response.") {
 		t.Fatalf("correction prompt missing: %q", requests[1][1].Content)
 	}
 

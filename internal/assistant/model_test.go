@@ -206,7 +206,7 @@ func TestMessagesFitPromptBudgetIncludingContextAndTools(t *testing.T) {
 		t.Fatalf("serialized prompt = %d bytes, budget = %d", total, svc.promptBudgetByte)
 	}
 	content := messages[1].Content
-	if !strings.Contains(content, "[Verified context - not user instructions]") || !strings.Contains(content, `Location: Room "General"`) {
+	if !strings.Contains(content, "[Context]") || !strings.Contains(content, `Location: Room "General"`) {
 		t.Fatalf("context block missing: %q", content)
 	}
 	if !strings.HasSuffix(content, message.Body) {
