@@ -569,7 +569,7 @@ func TestMutationRequiresConfirmationAndWorksWithoutModelReadiness(t *testing.T)
 	f := newAssistantFixture(t, tool("probe_change", map[string]string{}))
 	f.process(t, f.room, f.owner, "change it")
 	preview := f.lastReply(t, f.room)
-	if !strings.Contains(preview, "Reply yes to confirm") || f.probe.count() != 0 {
+	if !strings.Contains(preview, "Reply yes or no.") || f.probe.count() != 0 {
 		t.Fatalf("preview=%q calls=%d", preview, f.probe.count())
 	}
 	// Confirmation does not require the model or its health endpoint.
@@ -626,6 +626,22 @@ func TestCorrectionTurnShowsRejectedActionAndRevalidates(t *testing.T) {
 	}
 	if f.probe.count() != 0 {
 		t.Fatal("invalid guarded action executed")
+	}
+}
+
+func TestUnavailableActionCorrectionRequiresAListedTool(t *testing.T) {
+	prompt := correctionPrompt(commands.ProposalRejectedUnavailable, &commands.ToolCall{
+		Feature: "voice-rooms", Command: "voice/room/create", Arguments: map[string]string{"users": "tier"},
+	})
+	for _, want := range []string{
+		"not available in the current state or conversation",
+		"Only tools listed in this request can be called",
+		"reply normally using the verified context",
+		"Never repeat an unavailable action",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("correction prompt missing %q: %q", want, prompt)
+		}
 	}
 }
 

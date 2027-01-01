@@ -82,5 +82,4 @@ exec /app/llama-server \
   --cache-reuse 256 \
   --reasoning-budget 0 \
   --jinja \
-  --no-webui \
-  --no-warmup
+  --no-webui

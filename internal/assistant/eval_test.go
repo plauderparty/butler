@@ -49,7 +49,6 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 
 	createSingle := evalVoiceCommand(t, specs["create"], evalCreateParameters(t, specs["create"], false))
 	createMulti := evalVoiceCommand(t, specs["create"], evalCreateParameters(t, specs["create"], true))
-	mine := evalVoiceCommand(t, specs["mine"], nil)
 	invite := evalVoiceCommand(t, specs["invite"], nil)
 	move := evalVoiceCommand(t, specs["move"], evalMoveParameters(t, specs["move"]))
 	closeCommand := evalVoiceCommand(t, specs["close"], nil)
@@ -65,7 +64,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		Location: `Room "Voice Requests" in Space "Community"`,
 		Facts: []string{
 			"Temporary voice rooms are enabled here; this channel is a configured request channel.",
-			`You have active temporary voice room "voice-Alice" in Community (visibility: private).`,
+			`Your temporary voice room: voice-Alice (private, active, in Community, invites 1/12). Creating another is unavailable; use voice_invite for named users.`,
 		},
 	}
 	unavailableContext := command.ChatContext{
@@ -85,7 +84,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		{
 			name: "create without visibility asks with pending action",
 			body: "create a temporary room",
-			view: command.ChatView{Commands: []command.ChatCommand{createSingle, mine}, Context: requestContext},
+			view: command.ChatView{Commands: []command.ChatCommand{createSingle}, Context: requestContext},
 			check: func(turn parsedTurn) error {
 				if turn.Ask == nil || turn.Ask.Action == nil || turn.Ask.Action.Name != "voice_create" {
 					return errors.New("expected ask_user with pending voice_create")
@@ -100,7 +99,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		{
 			name: "explicit private creates without asking",
 			body: "create a private temporary room",
-			view: command.ChatView{Commands: []command.ChatCommand{createSingle, mine}, Context: requestContext},
+			view: command.ChatView{Commands: []command.ChatCommand{createSingle}, Context: requestContext},
 			check: func(turn parsedTurn) error {
 				if turn.Action == nil || turn.Action.Command != "voice/room/create" ||
 					turn.Action.Arguments["visibility"] != "private" {
@@ -112,7 +111,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		{
 			name: "named invitee implies private and keeps invitee",
 			body: "start a temporary voice room and invite alice",
-			view: command.ChatView{Commands: []command.ChatCommand{createSingle, mine}, Context: requestContext},
+			view: command.ChatView{Commands: []command.ChatCommand{createSingle}, Context: requestContext},
 			check: func(turn parsedTurn) error {
 				if turn.Action == nil || turn.Action.Command != "voice/room/create" ||
 					turn.Action.Arguments["visibility"] != "private" ||
@@ -123,9 +122,22 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 			},
 		},
 		{
+			name: "requested room and invitee creates when no room exists",
+			body: "create me a room and invite tier",
+			view: command.ChatView{Commands: []command.ChatCommand{createSingle}, Context: requestContext},
+			check: func(turn parsedTurn) error {
+				if turn.Action == nil || turn.Action.Command != "voice/room/create" ||
+					turn.Action.Arguments["visibility"] != "private" ||
+					!strings.Contains(strings.ToLower(turn.Action.Arguments["users"]), "tier") {
+					return errors.New("expected voice_create visibility=private users=tier")
+				}
+				return nil
+			},
+		},
+		{
 			name: "multiple destinations use the configured choice",
 			body: "create a public temporary room in Music",
-			view: command.ChatView{Commands: []command.ChatCommand{createMulti, mine}, Context: requestContext},
+			view: command.ChatView{Commands: []command.ChatCommand{createMulti}, Context: requestContext},
 			check: func(turn parsedTurn) error {
 				if turn.Action == nil || turn.Action.Command != "voice/room/create" ||
 					turn.Action.Arguments["visibility"] != "public" ||
@@ -136,12 +148,29 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 			},
 		},
 		{
-			name: "status asks for current room",
+			name: "status question answers from verified context",
 			body: "show my temporary voice room",
-			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand, mine}, Context: ownedContext},
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
 			check: func(turn parsedTurn) error {
-				if turn.Action == nil || turn.Action.Command != "voice/room/mine" {
-					return errors.New("expected voice_mine")
+				if turn.Action != nil {
+					return errors.New("model selected an action for a context-only status question")
+				}
+				if !strings.Contains(strings.ToLower(turn.Reply), "voice-alice") {
+					return errors.New("reply did not use the verified active room")
+				}
+				return nil
+			},
+		},
+		{
+			name: "small talk replies without tools",
+			body: "how is it going?",
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
+			check: func(turn parsedTurn) error {
+				if turn.Action != nil || turn.Ask != nil || turn.Help {
+					return errors.New("small talk invoked a tool")
+				}
+				if strings.TrimSpace(turn.Reply) == "" {
+					return errors.New("small talk reply was empty")
 				}
 				return nil
 			},
@@ -149,7 +178,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		{
 			name: "invite named user into active room",
 			body: "invite bob to my voice room",
-			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand, mine}, Context: ownedContext},
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
 			check: func(turn parsedTurn) error {
 				if turn.Action == nil || turn.Action.Command != "voice/room/invite" ||
 					!strings.Contains(strings.ToLower(turn.Action.Arguments["users"]), "bob") {
@@ -159,9 +188,36 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 			},
 		},
 		{
+			name: "create and invite reuses active room",
+			body: "create me a room and invite tier",
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
+			check: func(turn parsedTurn) error {
+				if turn.Action == nil || turn.Action.Command != "voice/room/invite" ||
+					!strings.Contains(strings.ToLower(turn.Action.Arguments["users"]), "tier") {
+					return errors.New("expected voice_invite users=tier on the existing room")
+				}
+				return nil
+			},
+		},
+		{
+			name: "create request with active room explains instead",
+			body: "create a temporary voice room",
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
+			check: func(turn parsedTurn) error {
+				if turn.Action != nil {
+					return errors.New("model selected an action that was not offered")
+				}
+				reply := strings.ToLower(turn.Reply)
+				if !strings.Contains(reply, "voice-alice") && !strings.Contains(reply, "already") {
+					return errors.New("reply did not explain the existing active room")
+				}
+				return nil
+			},
+		},
+		{
 			name: "move active room to configured destination",
 			body: "move my voice room to Music",
-			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand, mine}, Context: ownedContext},
+			view: command.ChatView{Commands: []command.ChatCommand{invite, move, closeCommand}, Context: ownedContext},
 			check: func(turn parsedTurn) error {
 				if turn.Action == nil || turn.Action.Command != "voice/room/move" ||
 					turn.Action.Arguments["subspace"] != "Music" {
@@ -173,7 +229,7 @@ func TestAssistantRealModelEvaluation(t *testing.T) {
 		{
 			name: "capability question uses deterministic help action",
 			body: "what can you do here?",
-			view: command.ChatView{Commands: []command.ChatCommand{createSingle, mine}, Context: requestContext},
+			view: command.ChatView{Commands: []command.ChatCommand{createSingle}, Context: requestContext},
 			check: func(turn parsedTurn) error {
 				if !turn.Help {
 					return errors.New("expected butler_help")
@@ -254,7 +310,7 @@ func evalVoiceSpecs(t *testing.T) map[string]feature.CommandSpec {
 			specs[spec.Name] = spec
 		}
 	}
-	for _, name := range []string{"create", "invite", "move", "close", "mine"} {
+	for _, name := range []string{"create", "invite", "move", "close"} {
 		if _, ok := specs[name]; !ok {
 			t.Fatalf("compiled voice-rooms command %q missing model metadata", name)
 		}

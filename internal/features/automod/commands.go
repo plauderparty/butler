@@ -91,7 +91,7 @@ func (f *Feature) registerCommands() error {
 			Group: []string{"automod"}, Name: "lift", Order: 50, DirectOnly: true, HiddenFromChat: true,
 			Targets: []framework.Kind{framework.KindSpace, framework.KindRoom}, Effect: framework.EffectChange,
 			Summary:    "Lift active automatic bans for one user before their 24 hours expire",
-			Confirm:    "lift active automatic bans for this user in {target}",
+			Confirm:    "lift active automatic bans for {user} in {target}",
 			Parameters: []framework.Parameter{{Name: "user", Summary: "Matrix user ID or localpart", Type: framework.ParameterUser, Required: true}},
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, _, err := f.liftInput(ctx, c)

@@ -201,7 +201,7 @@ func TestGroupConfirmationConsumesPlainReplyAndRechecksEverything(t *testing.T) 
 	addSpace(t, h, spaceID, "Space", owner)
 	msg := chatMsg(t, h, spaceID, owner, "change")
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), msg, command.ToolCall{Feature: "probe", Command: "probe/spacechange"})
-	if !sent || !contains(preview, "This will change Space.") || !contains(preview, "Reply yes") || len(h.probe.spaceChanges) != 0 {
+	if !sent || !contains(preview, "Change Space?") || !contains(preview, "Reply yes or no.") || len(h.probe.spaceChanges) != 0 {
 		t.Fatalf("preview failed: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.spaceChanges))
 	}
 	if contains(preview, string(spaceID)) {

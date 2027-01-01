@@ -88,7 +88,6 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name:       "status",
 		DirectOnly: true, HiddenFromChat: true, Summary: "Show whether an entry is automatically, explicitly or not listed",
 		Effect: framework.EffectReadOnly, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_status", Description: "Show public directory status"},
 		Handler: f.cmdStatus,
 	}); err != nil {
 		return err

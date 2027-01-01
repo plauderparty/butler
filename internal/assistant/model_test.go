@@ -59,7 +59,7 @@ func TestModelClientSendsNativeToolsAndParsesToolCalls(t *testing.T) {
 		t.Fatalf("request options = %#v", body)
 	}
 	for key, want := range map[string]float64{
-		"temperature": 0.7,
+		"temperature": 0.3,
 		"top_p":       0.8,
 		"top_k":       20,
 		"min_p":       0,

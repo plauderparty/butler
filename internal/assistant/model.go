@@ -23,7 +23,7 @@ const (
 	// Sampling is tuned for the bundled llama.cpp frontend. top_k and min_p are
 	// llama.cpp extensions; tool schemas constrain arguments, while sampling
 	// still affects action selection and phrasing.
-	modelTemperature = 0.7
+	modelTemperature = 0.3
 	modelTopP        = 0.8
 	modelTopK        = 20
 	modelMinP        = 0.0

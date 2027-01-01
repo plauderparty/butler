@@ -21,6 +21,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/plauderparty/butler/internal/config"
+	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
 	"github.com/plauderparty/butler/internal/framework/work"
 	"github.com/plauderparty/butler/internal/plaintext"
@@ -42,7 +43,7 @@ var (
 	errInvalidModelTurn     = errors.New("model response does not match the assistant protocol")
 )
 
-const invalidTurnCorrection = "[Correction: your previous response was not a valid tool call or reply. Use exactly one available tool with valid arguments, or reply with plain text.]"
+const invalidTurnCorrection = "[Correction: your previous response was not a valid tool call or reply. Use exactly one tool from the listed tools with valid arguments, or reply with plain text. Never call an action that is not listed.]"
 
 // User-facing assistant replies are deliberately short, formal and free of
 // technical detail. Failures are only sent for requests admitted through the
@@ -184,6 +185,20 @@ func (s *Service) refreshPositions() {
 }
 
 func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
+	started := time.Now()
+	defer func() {
+		queueWait := time.Duration(0)
+		if !msg.Received.IsZero() {
+			if wait := started.Sub(msg.Received); wait > 0 {
+				queueWait = wait
+			}
+		}
+		s.log.Debug().
+			Str("room_id", string(msg.RoomID)).
+			Dur("queue_wait", queueWait).
+			Dur("process", time.Since(started)).
+			Msg("assistant request finished")
+	}()
 	// Pending target and confirmation replies are settled by the framework
 	// before any model readiness, length or capability checks. They never
 	// spend inference and remain available even when the model is offline.
@@ -195,7 +210,14 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 	if !s.router.ChatActorAllowed(ctx, msg.RoomID, msg.Actor, msg.IsDM) {
 		return
 	}
-	if !s.client.Ready(ctx) {
+	readyStarted := time.Now()
+	ready := s.client.Ready(ctx)
+	s.log.Debug().
+		Str("room_id", string(msg.RoomID)).
+		Dur("health_check", time.Since(readyStarted)).
+		Bool("ready", ready).
+		Msg("assistant model health checked")
+	if !ready {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant model not ready; replying with failure")
 		s.fail(ctx, msg)
 		return
@@ -208,12 +230,19 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		_, _ = s.router.SendChatText(ctx, msg.Event, TooLongMessage())
 		return
 	}
+	catalogStarted := time.Now()
 	catalog, err := buildTurnCatalog(view)
 	if err != nil {
 		s.log.Warn().Err(err).Msg("failed to build assistant action catalog")
 		s.fail(ctx, msg)
 		return
 	}
+	s.log.Debug().
+		Str("room_id", string(msg.RoomID)).
+		Dur("catalog_build", time.Since(catalogStarted)).
+		Int("tools", len(catalog.tools)).
+		Int("context_facts", len(catalog.context.Facts)).
+		Msg("assistant context prepared")
 	turn, err := s.completeTurn(ctx, msg, catalog, "")
 	if err != nil {
 		if errors.Is(err, errInvalidModelTurn) {
@@ -368,11 +397,16 @@ func helpReply(catalog turnCatalog) string {
 }
 
 func correctionPrompt(rejection command.ToolProposalRejection, action *command.ToolCall) string {
+	reason := string(rejection)
+	if rejection == command.ProposalRejectedUnavailable {
+		reason = "not available in the current state or conversation"
+	}
 	text := "[Correction: your previous action"
 	if summary := rejectedActionSummary(action); summary != "" {
 		text += " " + summary
 	}
-	text += " was rejected (" + string(rejection) + "). Choose another available action, correct its arguments, ask the user, or reply normally.]"
+	text += " was rejected (" + reason + "). Only tools listed in this request can be called in the current state. Choose a listed tool, correct its arguments, use " +
+		framework.ModelToolAskUser + " for a missing detail, or reply normally using the verified context. Never repeat an unavailable action.]"
 	return text
 }
 
@@ -381,7 +415,16 @@ func (s *Service) completeTurn(ctx context.Context, msg command.ChatMessage, cat
 	if err != nil {
 		return parsedTurn{}, err
 	}
+	started := time.Now()
 	response, err := s.client.Complete(ctx, messages, catalog.tools)
+	event := s.log.Debug().
+		Dur("inference", time.Since(started)).
+		Int("messages", len(messages)).
+		Int("tools", len(catalog.tools))
+	if err != nil {
+		event = event.Err(err)
+	}
+	event.Msg("assistant model call")
 	if err != nil {
 		return parsedTurn{}, err
 	}

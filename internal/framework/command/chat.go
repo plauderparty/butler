@@ -597,7 +597,7 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 	}) {
 		return r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
 	}
-	preview := confirmationPreview(manifest, spec, args, r.targetLabel(target.Kind, target.ID))
+	preview := confirmationPreview(spec, args, r.targetLabel(target.Kind, target.ID))
 	return r.send(ctx, msg.Event, preview, surfaceAssistant.origin())
 }
 
@@ -805,7 +805,7 @@ func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
 			// Consume it here so an unrelated message can never bypass the AI
 			// request gate by masquerading as a framework follow-up.
 			r.setPending(key, flow)
-			return r.replyFollowUp(ctx, msg, "Please reply yes to confirm or no to cancel.")
+			return r.replyFollowUp(ctx, msg, "Please reply yes or no.")
 		}
 	case pendingTarget:
 		if answer == "no" || answer == "cancel" {

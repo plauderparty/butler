@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/plaintext"
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
@@ -50,26 +53,71 @@ func commandUsage(spec framework.CommandSpec) string {
 }
 
 // confirmationPreview renders the human confirmation for a state-changing
-// assistant tool call. It names the target instead of exposing a Matrix room
-// ID and includes any explicit command arguments for review.
-func confirmationPreview(manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments, targetLabel string) string {
-	var b strings.Builder
-	if action := strings.TrimSpace(spec.Confirm); action != "" {
-		fmt.Fprintf(&b, "This will %s.", strings.ReplaceAll(action, "{target}", targetLabel))
-	} else {
-		fmt.Fprintf(&b, "This will change %s:\n%s — %s.", targetLabel, manifest.Name, spec.Summary)
+// assistant tool call as one short yes/no question. It names the target
+// instead of exposing a Matrix room ID, expands explicit command arguments
+// from the Confirm template and appends any remaining arguments for review.
+func confirmationPreview(spec framework.CommandSpec, args framework.Arguments, targetLabel string) string {
+	targetLabel = strings.TrimSpace(targetLabel)
+	action := ""
+	usedParameters := make(map[string]bool)
+	if template := strings.TrimSpace(spec.Confirm); template != "" {
+		action, usedParameters = expandConfirmationTemplate(template, spec.Parameters, args, targetLabel)
+	}
+	if action == "" {
+		action = "confirm " + strings.TrimSpace(spec.Summary) + " for " + targetLabel
 	}
 	var details []string
 	for _, p := range spec.Parameters {
-		if value := strings.TrimSpace(args.String(p.Name)); value != "" {
+		if usedParameters[p.Name] {
+			continue
+		}
+		if value, ok := confirmationArgument(args, p.Name); ok {
 			details = append(details, p.Name+": "+value)
 		}
 	}
 	if len(details) > 0 {
-		b.WriteString("\nDetails: " + strings.Join(details, ", "))
+		action += " (" + strings.Join(details, ", ") + ")"
 	}
-	b.WriteString("\nReply yes to confirm or no to cancel.")
-	return b.String()
+	action = strings.TrimSpace(strings.TrimRight(action, ".!? "))
+	action = capitalizeFirst(action)
+	if action == "" {
+		action = "Confirm"
+	}
+	return action + "? Reply yes or no."
+}
+
+func expandConfirmationTemplate(template string, parameters []framework.Parameter, args framework.Arguments, targetLabel string) (string, map[string]bool) {
+	used := make(map[string]bool)
+	expanded := strings.ReplaceAll(template, "{target}", targetLabel)
+	for _, p := range parameters {
+		placeholder := "{" + p.Name + "}"
+		if !strings.Contains(expanded, placeholder) {
+			continue
+		}
+		value, _ := confirmationArgument(args, p.Name)
+		expanded = strings.ReplaceAll(expanded, placeholder, value)
+		if value != "" {
+			used[p.Name] = true
+		}
+	}
+	expanded = plaintext.Collapse(expanded)
+	for _, suffix := range []string{" ,", " .", " ;", " :", " ?", " !"} {
+		expanded = strings.ReplaceAll(expanded, suffix, strings.TrimPrefix(suffix, " "))
+	}
+	return strings.TrimSpace(expanded), used
+}
+
+func confirmationArgument(args framework.Arguments, name string) (string, bool) {
+	value := plaintext.Normalize(args.String(name), framework.MaxParameterValueRunes)
+	return value, value != ""
+}
+
+func capitalizeFirst(value string) string {
+	if value == "" {
+		return ""
+	}
+	r, size := utf8.DecodeRuneInString(value)
+	return string(unicode.ToUpper(r)) + value[size:]
 }
 
 func visibleCommand(spec framework.CommandSpec, isDM bool) bool {

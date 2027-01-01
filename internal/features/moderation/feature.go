@@ -89,6 +89,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 5, Name: "enable",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Access: owner, Applicable: f.host.EnabledTargetApplicability(false), Effect: framework.EffectChange,
+			Confirm: "enable moderation in {target}",
 			Summary: "Enable automatic adoption of native Matrix moderation events for a Space or standalone room",
 			Handler: f.cmdEnable,
 		},
@@ -96,6 +97,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 6, Name: "disable",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Access: owner, Applicable: f.host.EnabledTargetApplicability(true), Effect: framework.EffectChange,
+			Confirm: "disable moderation in {target}",
 			Summary: "Disable automatic adoption of native Matrix moderation events for a Space or standalone room",
 			Handler: f.cmdDisable,
 		},
@@ -104,7 +106,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Effect:  framework.EffectDestructive,
 			Summary: "Ban a user from a Space subtree or a standalone room",
-			Confirm: "ban this user from {target}",
+			Confirm: "ban {user} from {target}",
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, _, err := f.banInput(ctx, c)
 				return err
@@ -120,7 +122,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 20, Name: "kick",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Effect: framework.EffectDestructive, Summary: "Kick a user from a Space subtree or a standalone room",
-			Confirm: "kick this user from {target}",
+			Confirm: "kick {user} from {target}",
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, _, err := f.kickInput(ctx, c)
 				return err
@@ -132,7 +134,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 30, Name: "unban",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Effect: framework.EffectChange, Summary: "Lift a ban from a Space subtree or a standalone room",
-			Confirm: "lift the ban from {target}",
+			Confirm: "lift the ban for {user} from {target}",
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, _, err := f.unbanInput(ctx, c)
 				return err
@@ -144,7 +146,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 35, Name: "restore",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Effect: framework.EffectChange, Summary: "Clear a Space kick restriction and allow automatic enrollment again",
-			Confirm: "allow automatic enrollment again for the kicked user in {target}",
+			Confirm: "allow automatic enrollment again for {user} in {target}",
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, err := f.restoreInput(ctx, c)
 				return err
@@ -156,7 +158,7 @@ func (f *Feature) Register(host *framework.Host) error {
 			Group: []string{"moderation"}, Order: 40, Name: "cleanup",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Effect: framework.EffectDestructive, Summary: "Remove one user's messages in a fixed recent window",
-			Confirm: "remove one user's messages from {target}",
+			Confirm: "remove {user}'s messages from {target}",
 			Preflight: func(ctx context.Context, c *framework.CommandContext) error {
 				_, _, _, err := f.cleanupInput(ctx, c)
 				return err

@@ -68,6 +68,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Group: []string{"space", "member"}, Order: 10,
 		Name:       "enable",
+		Confirm:    "enable member enrollment in {target}",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable member enrollment for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
@@ -81,6 +82,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Group: []string{"space", "member"}, Order: 20,
 		Name:       "disable",
+		Confirm:    "disable member enrollment in {target}",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop enrolling members (existing memberships stay)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
@@ -94,6 +96,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.Command(framework.CommandSpec{
 		Group: []string{"space", "member"}, Order: 30,
 		Name:       "join",
+		Confirm:    "add Space members to channels in {target}",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Join all eligible local Space members, or one specified local user, into every verified channel and declared sub-Space",
 		Targets: []framework.Kind{framework.KindSpace}, Default: true, Effect: framework.EffectChange,
 		Model: &framework.ModelHint{
@@ -114,7 +117,6 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name:       "status",
 		DirectOnly: true, HiddenFromChat: true, Summary: "Show enrollment state and mode",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectReadOnly,
-		Model:   &framework.ModelHint{Name: "members_status", Description: "Show member enrollment status"},
 		Handler: f.cmdStatus,
 	})
 }

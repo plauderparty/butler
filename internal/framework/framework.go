@@ -550,6 +550,9 @@ func validateCommandSpec(spec CommandSpec) error {
 			return fmt.Errorf("command %s has invalid target kind %q", spec.Name, kind)
 		}
 	}
+	if spec.HiddenFromChat && spec.Model != nil {
+		return fmt.Errorf("hidden command %s cannot declare a model hint", spec.Name)
+	}
 	if spec.Model != nil {
 		if err := validateModelHint(spec.Model); err != nil {
 			return fmt.Errorf("command %s model hint: %w", spec.Name, err)

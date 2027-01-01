@@ -59,7 +59,6 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightDestinationAdd,
-			Model:      &framework.ModelHint{Name: "voice_destination_add", Description: "Add a voice room destination Space"},
 			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationAdd,
 		},
@@ -69,7 +68,6 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightDestinationRemove,
-			Model:      &framework.ModelHint{Name: "voice_destination_remove", Description: "Remove a voice room destination Space"},
 			Parameters: []framework.Parameter{{Name: "subspace", Summary: "Configured Space name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdDestinationRemove,
 		},
@@ -79,7 +77,6 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight: f.preflightRequestChannelSet,
-			Model:     &framework.ModelHint{Name: "voice_channel_set", Description: "Set a voice room request channel"},
 			Parameters: []framework.Parameter{
 				{Name: "room", Summary: "Request channel name, #alias:server or room ID", Type: framework.ParameterWord, Required: true},
 				{Name: "subspace", Summary: "Optional destination Space for this request channel", Type: framework.ParameterWord},
@@ -92,7 +89,6 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightRequestChannelRemove,
-			Model:      &framework.ModelHint{Name: "voice_channel_remove", Description: "Remove a voice room request channel"},
 			Parameters: []framework.Parameter{{Name: "room", Summary: "Request channel name, #alias:server or room ID", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdRequestChannelRemove,
 		},
@@ -102,7 +98,6 @@ func (f *Feature) commands() []framework.CommandSpec {
 			DirectOnly: true, HiddenFromChat: true, ResolveTargets: f.resolveConfiguredTargets,
 			Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Preflight:  f.preflightPrefixSet,
-			Model:      &framework.ModelHint{Name: "voice_prefix_set", Description: "Set voice room name prefix"},
 			Parameters: []framework.Parameter{{Name: "prefix", Summary: "Room name prefix, one token", Type: framework.ParameterWord, Required: true}},
 			Handler:    f.cmdPrefixSet,
 		},
@@ -113,7 +108,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
 			Model: &framework.ModelHint{
-				Name: "voice_create", Description: "Create a new temporary voice room (also called a temporary room or voice room). If invitees are named without visibility, use private. If the user gave neither visibility nor invitees, do not call this yet: use " + framework.ModelToolAskUser + " to ask public or private with this action pending.",
+				Name: "voice_create", Description: "Create a temporary room (voice room) only when the user has no active one. If invitees are named without visibility, use private. If the user gave neither visibility nor invitees, use " + framework.ModelToolAskUser + " to ask public or private with this action pending.",
 				Examples: []string{"create a temporary room", "make a private voice room for alice"},
 				Priority: framework.ModelPriorityCommon,
 			},
@@ -123,11 +118,12 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Group: []string{"voice", "room"}, Order: 20,
 			Name: "invite", Summary: "Invite or add more Space members to your active temporary voice room",
+			Confirm:     "invite {users} to {target}",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Applicable: f.inviteApplicable,
 			Effect: framework.EffectChange, Access: memberAccess,
 			Model: &framework.ModelHint{
-				Name: "voice_invite", Description: "Invite or add Space members to the user's existing temporary voice room.",
-				Examples: []string{"invite alice to my voice room"},
+				Name: "voice_invite", Description: "Invite or add Space members to the user's existing temporary voice room. Also use when the user asks to create a room and invite people but already has an active temporary voice room: invite them to that existing room instead.",
+				Examples: []string{"invite alice to my voice room", "create a room and invite alice"},
 				Priority: framework.ModelPriorityCommon,
 			},
 			Parameters: []framework.Parameter{{Name: "users", Summary: "Space members to invite or add automatically", ModelSummary: "Space members to invite or add automatically, as a comma-separated list of usernames or user IDs.", Type: framework.ParameterList, Required: true}},
@@ -136,6 +132,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Group: []string{"voice", "room"}, Order: 30,
 			Name: "move", Summary: "Move your active temporary voice room to another configured destination Space",
+			Confirm:     "move {target} to {subspace}",
 			ContextOnly: true, ContextAvailable: f.contextAvailable, Applicable: f.moveApplicable,
 			Effect: framework.EffectChange, Access: memberAccess,
 			ModelParameters: f.modelMoveParameters,
@@ -150,7 +147,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Group: []string{"voice", "room"}, Order: 40,
 			Name: "close", Summary: "Delete your temporary voice room now (Space owners may name a managed room)",
-			Confirm:     "delete this temporary voice room",
+			Confirm:     "delete temporary voice room {target}",
 			ContextOnly: true, ContextAvailable: f.closeAvailable, Applicable: f.closeApplicable,
 			Effect: framework.EffectDestructive, Access: memberAccess,
 			Preflight: f.preflightClose,
@@ -165,12 +162,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 		{
 			Group: []string{"voice", "room"}, Order: 50,
 			Name: "mine", Summary: "Show your voice room",
-			ContextOnly: true, ContextAvailable: f.contextAvailable, Effect: framework.EffectReadOnly, Access: memberAccess,
-			Model: &framework.ModelHint{
-				Name: "voice_mine", Description: "Show whether the user currently has a temporary voice room and its details. Never use this to create a room.",
-				Examples: []string{"do I have a voice room?", "show my temporary room"},
-				Priority: framework.ModelPriorityCommon,
-			},
+			HiddenFromChat: true,
+			ContextOnly:    true, ContextAvailable: f.contextAvailable, Effect: framework.EffectReadOnly, Access: memberAccess,
 			Handler: f.cmdMine,
 		},
 	}
@@ -452,7 +445,7 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	f.mu.Lock()
 	f.refreshed[roomID] = true
 	f.mu.Unlock()
-	queued, created, queueErr := f.enqueueInvites(ctx, rec, plan.users)
+	_, created, queueErr := f.enqueueInvites(ctx, rec, plan.users)
 	if len(created) > 0 {
 		rec.ManagedInvites = make([]string, 0, len(created))
 		for _, userID := range created {
@@ -466,8 +459,8 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	if !access.joined() {
 		text += " An invitation has been sent to you."
 	}
-	if queued > 0 {
-		text += fmt.Sprintf(" Queued %d invitation(s).", queued)
+	if len(created) > 0 {
+		text += " " + f.queuedInvitationText(created, rec, len(rec.ManagedInvites))
 	}
 	text += " The room expires one minute after nobody is in the call."
 	if queueErr != nil {
@@ -605,13 +598,14 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 	if len(added) == 0 {
 		return framework.Response{Text: fmt.Sprintf("No new invitations queued for %s: all named users are already managed by Butler or are yourself.", f.recordLabel(updated))}, nil
 	}
-	queued, created, queueErr := f.enqueueInvites(ctx, updated, added)
+	_, created, queueErr := f.enqueueInvites(ctx, updated, added)
+	managedCount := len(updated.ManagedInvites)
 	if len(created) != len(added) {
 		createdSet := make(map[string]bool, len(created))
 		for _, userID := range created {
 			createdSet[string(userID)] = true
 		}
-		_, _ = f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
+		trimmed, trimErr := f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
 			if current.RoomID != updated.RoomID {
 				return false, nil
 			}
@@ -624,13 +618,41 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 			current.ManagedInvites = kept
 			return true, nil
 		})
+		if trimErr == nil {
+			managedCount = len(trimmed.ManagedInvites)
+		}
 	}
 	f.Wake()
-	text := fmt.Sprintf("Queued %d invitation(s) for %s. Bot-managed invitations for this room: %d/%d.", queued, f.recordLabel(updated), len(updated.ManagedInvites), f.maxInvites)
+	text := f.queuedInvitationText(created, updated, managedCount)
 	if queueErr != nil {
 		text += "\nSome invitations could not be queued: " + queueErr.Error()
 	}
 	return framework.Response{Text: text}, nil
+}
+
+func (f *Feature) roomSummary(rec RoomRecord) string {
+	state := "active"
+	if rec.Closing {
+		state = "closing"
+	}
+	return fmt.Sprintf("%s (%s, %s, in %s, invites %d/%d)",
+		f.recordLabel(rec), rec.visibility(), state, f.spaceLabel(id.RoomID(rec.DestinationID)), len(rec.ManagedInvites), f.maxInvites)
+}
+
+func (f *Feature) queuedInvitationText(users []id.UserID, rec RoomRecord, managedCount int) string {
+	label := f.recordLabel(rec)
+	if len(users) == 0 {
+		return fmt.Sprintf("No invitations queued for %s (%d/%d).", label, managedCount, f.maxInvites)
+	}
+	names := make([]string, 0, len(users))
+	for _, userID := range users {
+		names = append(names, userLocalpart(userID))
+	}
+	noun := "invitation"
+	if len(users) != 1 {
+		noun = "invitations"
+	}
+	return fmt.Sprintf("Queued %s for %s to %s (%d/%d).", noun, strings.Join(names, ", "), label, managedCount, f.maxInvites)
 }
 
 func containsUser(users []id.UserID, want id.UserID) bool {
@@ -733,10 +755,5 @@ func (f *Feature) cmdMine(ctx context.Context, c *framework.CommandContext) (fra
 	if !ok {
 		return framework.Response{Text: "You do not own an active temporary voice room."}, nil
 	}
-	state := "active"
-	if rec.Closing {
-		state = "closing"
-	}
-	return framework.Response{Text: fmt.Sprintf("Your temporary voice room: %s\nSpace: %s\nVisibility: %s\nState: %s\nBot-managed invitations: %d",
-		f.recordLabel(rec), f.spaceLabel(id.RoomID(rec.DestinationID)), rec.visibility(), state, len(rec.ManagedInvites))}, nil
+	return framework.Response{Text: f.roomSummary(rec) + "."}, nil
 }

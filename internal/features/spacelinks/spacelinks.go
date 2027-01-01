@@ -122,7 +122,7 @@ func commandSpecs(host *framework.Host, kind spaces.Kind) []framework.CommandSpe
 		{
 			Group: group, Order: 20, Name: "add",
 			Summary:    fmt.Sprintf("Link an existing %s into this Space without creating or joining it", noun),
-			Confirm:    fmt.Sprintf("link this %s to {target}", noun),
+			Confirm:    fmt.Sprintf("link %s {%s} to {target}", noun, parameter),
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
 			Applicable:      addApplicable,
 			ModelParameters: choiceParameters(host, kind, true, parameter),
@@ -141,7 +141,7 @@ func commandSpecs(host *framework.Host, kind spaces.Kind) []framework.CommandSpe
 		{
 			Group: group, Order: 30, Name: "remove",
 			Summary:    fmt.Sprintf("Remove a direct %s from this Space without deleting it", noun),
-			Confirm:    fmt.Sprintf("remove this %s from {target} without deleting the %s", noun, noun),
+			Confirm:    fmt.Sprintf("remove %s {%s} from {target} without deleting the %s", noun, parameter, noun),
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectDestructive,
 			Applicable:      removeApplicable,
 			ModelParameters: choiceParameters(host, kind, false, parameter),

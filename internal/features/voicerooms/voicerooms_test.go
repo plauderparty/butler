@@ -355,7 +355,7 @@ func TestCreateVisibilityDefaultsFromVisibilityAndInvitees(t *testing.T) {
 	if rec, ok, err := fx.f.getRecord(ctx, fx.bob); err != nil || !ok || rec.Public {
 		t.Fatalf("invitee default record = %+v ok=%v err=%v", rec, ok, err)
 	}
-	if !strings.Contains(resp.Text, "private") || !strings.Contains(resp.Text, "Queued 1 invitation") {
+	if !strings.Contains(resp.Text, "private") || !strings.Contains(resp.Text, "Queued invitation") {
 		t.Fatalf("invitee default response = %q", resp.Text)
 	}
 
@@ -374,7 +374,7 @@ func TestCreateVisibilityDefaultsFromVisibilityAndInvitees(t *testing.T) {
 	if rec, ok, err := fx.f.getRecord(ctx, fx.owner); err != nil || !ok || !rec.Public {
 		t.Fatalf("explicit public record = %+v ok=%v err=%v", rec, ok, err)
 	}
-	if !strings.Contains(resp.Text, "public") || !strings.Contains(resp.Text, "Queued 1 invitation") {
+	if !strings.Contains(resp.Text, "public") || !strings.Contains(resp.Text, "Queued invitation") {
 		t.Fatalf("explicit public response = %q", resp.Text)
 	}
 }
@@ -526,6 +526,43 @@ func TestExplicitInviteCapAndSpaceMembership(t *testing.T) {
 	}
 	if got := fx.hs.Invites(roomID); got != 3 {
 		t.Fatalf("invites after duplicate command = %d, want 3", got)
+	}
+}
+
+func TestVoiceMineIsTypedOnlyAndInviteCopyStaysConcise(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	fx.configure(t, "")
+	for _, spec := range fx.f.commands() {
+		switch spec.Name {
+		case "mine":
+			if !spec.HiddenFromChat {
+				t.Fatal("voice mine should stay typed-only so chat answers from verified context")
+			}
+		case "invite":
+			if spec.Confirm != "invite {users} to {target}" {
+				t.Fatalf("invite confirmation = %q", spec.Confirm)
+			}
+		}
+	}
+	ctx := context.Background()
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	resp, err := fx.f.cmdMine(ctx, userCtx(fx.alice, fx.global, nil))
+	if err != nil {
+		t.Fatalf("mine: %v", err)
+	}
+	if want := "voice-Alice (private, active, in Gaming, invites 0/12)."; resp.Text != want {
+		t.Fatalf("mine response = %q, want %q", resp.Text, want)
+	}
+	resp, err = fx.f.cmdInvite(ctx, userCtx(fx.alice, fx.global, map[string]string{"users": string(fx.bob)}))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if want := "Queued invitation for bob to voice-Alice (1/12)."; resp.Text != want {
+		t.Fatalf("invite response = %q, want %q", resp.Text, want)
 	}
 }
 
@@ -1361,7 +1398,12 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 		t.Fatalf("create room: %v", err)
 	}
 	facts = strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
-	for _, want := range []string{"You have active temporary voice room", "visibility: private", "request channel"} {
+	for _, want := range []string{
+		"Your temporary voice room: voice-Alice (private, active, in Gaming, invites 0/12)",
+		"Creating another is unavailable",
+		"use voice_invite for named users",
+		"request channel",
+	} {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("owned-room context missing %q: %q", want, facts)
 		}

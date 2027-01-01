@@ -29,12 +29,7 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 	var facts []string
 	own, hasOwn, err := f.getRecord(ctx, q.Actor)
 	if err == nil && hasOwn {
-		state := "active"
-		if own.Closing {
-			state = "closing"
-		}
-		facts = append(facts, fmt.Sprintf("You have %s temporary voice room %q in %s (visibility: %s).",
-			state, f.recordLabel(own), f.spaceLabel(id.RoomID(own.SpaceID)), own.visibility()))
+		facts = append(facts, fmt.Sprintf("Your temporary voice room: %s. Creating another is unavailable; use voice_invite for named users.", f.roomSummary(own)))
 	} else if err == nil {
 		facts = append(facts, "You do not currently have a temporary voice room.")
 	}

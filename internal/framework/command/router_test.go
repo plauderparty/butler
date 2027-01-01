@@ -851,7 +851,7 @@ func TestToolCallReadOnlyExecutesAndMutationConfirms(t *testing.T) {
 	confirm := chatMsg(t, h, root, owner, "run it")
 	action := commands.ToolCall{Feature: "probe", Command: "probe/run", Arguments: map[string]string{"who": "kalle"}}
 	preview, sent := h.cmd.SubmitToolCall(context.Background(), confirm, action)
-	if !sent || !contains(preview, "Reply yes") || !contains(preview, "Details: who: kalle") || !contains(preview, "Space") || len(h.probe.defaultCalls) != 0 {
+	if !sent || !contains(preview, "Reply yes or no.") || !contains(preview, "(who: kalle)") || !contains(preview, "Space") || len(h.probe.defaultCalls) != 0 {
 		t.Fatalf("mutation ran before confirmation: sent=%v preview=%q calls=%d", sent, preview, len(h.probe.defaultCalls))
 	}
 	if contains(preview, string(root)) {

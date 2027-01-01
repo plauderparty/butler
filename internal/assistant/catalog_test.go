@@ -115,6 +115,10 @@ func TestFixedSystemPromptStaysConciseAndCoversPolicy(t *testing.T) {
 		"Never disable, remove or delete",
 		"Choose the most specific matching action",
 		"never invent a room or Space target",
+		"Only call listed tools",
+		"small talk and general questions in plain text, without tools",
+		"use invite for named users",
+		"Never echo the user's message",
 	} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Fatalf("fixed system prompt is missing rule %q: %s", want, systemPrompt)

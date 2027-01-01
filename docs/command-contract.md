@@ -52,7 +52,7 @@ Audience: coding agents adding or changing compiled features. This file is not r
 - MUST expose trusted, bounded choices through `ModelParameters` or framework target choices when the model must select an object. The model MUST NOT invent free-form room/Space targets or identifiers.
 - MUST keep administrator commands out of group model catalogs through `DirectOnly`.
 - MUST NOT add confirmation bypasses. `SkipConfirmation` is only for the explicitly additive temporary voice-room creation exception. For an action blocked only by a missing choice or detail, state that rule in the model description and use the assistant's `ask_user` pending-action mechanism rather than silently choosing a default or substituting a status action.
-- Confirmations MUST describe the concrete effect and target name. They MUST be shown only after successful preflight and all checks MUST rerun on confirmation.
+- Confirmations MUST describe the concrete effect and target name. They MUST be shown only after successful preflight and all checks MUST rerun on confirmation. Keep `Confirm` to a short action phrase; `{target}` and validated parameter names such as `{users}` are expanded into a one-line yes/no question, and arguments not named in the template are appended for review.
 
 ## Handlers and output
 

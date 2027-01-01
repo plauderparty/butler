@@ -20,6 +20,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 	return []framework.CommandSpec{
 		{
 			Group: []string{"reminder"}, Order: 5, Name: "enable", Summary: "Enable reminders for a Space or standalone room",
+			Confirm:    "enable reminders for {target}",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Access: owner, Applicable: f.host.EnabledTargetApplicability(false), Effect: framework.EffectChange,
 			Model: &framework.ModelHint{
@@ -30,6 +31,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Group: []string{"reminder"}, Order: 6, Name: "disable", Summary: "Disable reminders for a Space or standalone room",
+			Confirm:    "disable reminders for {target}",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
 			Access: owner, Applicable: f.host.EnabledTargetApplicability(true), Effect: framework.EffectChange,
 			Model: &framework.ModelHint{
@@ -40,6 +42,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Group: []string{"reminder"}, Order: 10, Name: "set", Summary: "Set your reminder for 1 minute to 24 hours from now",
+			Confirm:     "set a reminder for {duration} in {target}",
 			ContextOnly: true, Effect: framework.EffectChange, Default: true,
 			Applicable: f.setApplicable, Preflight: f.preflightSet,
 			Model: &framework.ModelHint{
@@ -61,6 +64,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Group: []string{"reminder"}, Order: 30, Name: "cancel", Summary: "Cancel your active reminder",
+			Confirm:     "cancel your active reminder in {target}",
 			ContextOnly: true, Effect: framework.EffectDestructive,
 			Applicable: f.cancelApplicable, Preflight: f.preflightCancel,
 			Model: &framework.ModelHint{
