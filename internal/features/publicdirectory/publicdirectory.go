@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package publicdirectory implements the opt-in public frontend provider.
-// Public top-level Spaces and their publicly joinable contents are listed
-// automatically. Owners can explicitly list private Spaces and channels, and
-// can explicitly unlist anything.
+// Top-level Spaces and standalone rooms stay unlisted until an owner lists
+// them in Butler's direct chat; listed communities expose public children
+// unless explicitly unlisted.
 package publicdirectory
 
 import (
@@ -114,14 +114,21 @@ func (f *Feature) currentlyListed(target framework.Target) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	st, explicit := settings.get(target.Kind, target.ID)
-	if explicit {
-		return st.Enabled, nil
+	return f.listedWithSettings(settings, target)
+}
+
+func (f *Feature) listedWithSettings(settings *listingSettings, target framework.Target) (bool, error) {
+	topLevel := len(f.host.Spaces().Parents(target.ID)) == 0
+	var rootID id.RoomID
+	if target.Kind == framework.KindSpace {
+		rootID = target.ID
+	} else if !topLevel {
+		if roots := f.topLevelRoots(target.ID); len(roots) > 0 {
+			rootID = roots[0]
+		}
 	}
-	if len(f.host.Spaces().Parents(target.ID)) == 0 {
-		return false, nil
-	}
-	return newJoinRuleCache(f.host.Rooms()).isPublicRoom(target.ID), nil
+	public := newJoinRuleCache(f.host.Rooms()).isPublicRoom(target.ID)
+	return settings.listed(target.Kind, target.ID, rootID, public, topLevel)
 }
 
 func (f *Feature) listApplicable(_ context.Context, c *framework.CommandContext) bool {
@@ -232,12 +239,18 @@ func (f *Feature) cmdStatus(_ context.Context, c *framework.CommandContext) (fra
 		return framework.Response{}, err
 	}
 	st, explicit := settings.get(c.Target.Kind, c.Target.ID)
+	listed, err := f.listedWithSettings(settings, c.Target)
+	if err != nil {
+		return framework.Response{}, err
+	}
 	state := "not listed (owner opt-in required)"
 	switch {
 	case explicit && !st.Enabled:
 		state = "explicitly unlisted"
 	case explicit && st.Enabled:
 		state = "explicitly listed"
+	case listed:
+		state = "listed automatically (public)"
 	}
 	kind := "Room"
 	position := ""

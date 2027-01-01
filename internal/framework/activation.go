@@ -13,12 +13,17 @@ import (
 	"github.com/plauderparty/butler/internal/spaces"
 )
 
+// ErrFeatureDisabled is the shared user-facing refusal for an opted-in feature
+// that has not been enabled for the target conversation.
+var ErrFeatureDisabled = errors.New("this feature is not enabled here; a Space owner can enable it in a direct chat with Butler")
+
 // FeatureEnabledForRoom reports whether a feature has been explicitly enabled
 // for the Space governing roomID, or for roomID itself when it is a standalone
 // room or a Space. A room-level setting overrides parent Spaces; otherwise
 // verified parent Spaces are searched outward. Missing settings mean disabled,
 // so a newly joined Space or standalone room starts with every opt-in feature
-// off until an owner enables it from Butler's direct chat.
+// off until an owner enables it from Butler's direct chat. Direct chats remain
+// available for owner configuration.
 func FeatureEnabledForRoom(
 	ctx context.Context,
 	bot *matrix.Bot,
@@ -41,6 +46,9 @@ func FeatureEnabledForRoom(
 	info, ok := bot.RoomInfo(roomID)
 	if !ok {
 		return false, nil
+	}
+	if info.IsDM() {
+		return true, nil
 	}
 	kind := spaces.KindRoom
 	if info.IsSpace() {

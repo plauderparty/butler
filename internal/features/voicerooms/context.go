@@ -19,6 +19,13 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 	if q.Actor == "" || q.SourceRoom == "" || f.host.Rooms().Protected(q.SourceRoom) {
 		return nil
 	}
+	// In group conversations, voice guidance is only relevant in an enabled
+	// request channel or the actor's own active temporary room. This keeps
+	// unconfigured or disabled Spaces from exposing voice-room capabilities to
+	// the assistant.
+	if !q.InDM && !f.contextRelevantToRoom(ctx, q.Actor, q.SourceRoom) {
+		return nil
+	}
 	var facts []string
 	own, hasOwn, err := f.getRecord(ctx, q.Actor)
 	if err == nil && hasOwn {
@@ -61,4 +68,16 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 	}
 	facts = append(facts, "Temporary voice rooms cannot be created here; they require a configured request channel. A Space owner can configure one from a direct chat.")
 	return facts
+}
+
+func (f *Feature) contextRelevantToRoom(ctx context.Context, actor id.UserID, roomID id.RoomID) bool {
+	if _, _, ok, err := f.findRequestConfig(roomID); err == nil && ok {
+		return true
+	}
+	records, err := f.listRecords(ctx)
+	if err != nil {
+		return false
+	}
+	rec, ok := recordByRoom(records, roomID)
+	return ok && rec.Owner == string(actor)
 }

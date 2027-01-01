@@ -1322,9 +1322,13 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 	query := func(room id.RoomID) framework.TargetQuery {
 		return framework.TargetQuery{Actor: fx.alice, SourceRoom: room}
 	}
-	facts := strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
-	if !strings.Contains(facts, "cannot be created here") {
-		t.Fatalf("unconfigured context facts = %q", facts)
+	if facts := fx.f.chatContext(ctx, query(fx.global)); len(facts) != 0 {
+		t.Fatalf("unconfigured group channel exposed voice context: %q", facts)
+	}
+	if dmFacts := strings.Join(fx.f.chatContext(ctx, framework.TargetQuery{
+		Actor: fx.alice, SourceRoom: id.RoomID("!dm:test"), InDM: true,
+	}), " | "); !strings.Contains(dmFacts, "not in a direct chat") {
+		t.Fatalf("unconfigured DM context facts = %q", dmFacts)
 	}
 	if fx.f.createApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
 		t.Fatal("create was applicable before configuration")
@@ -1336,7 +1340,7 @@ func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
 	}
 
 	fx.configure(t, "")
-	facts = strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
+	facts := strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
 	for _, want := range []string{"request channel", "do not currently have a temporary voice room"} {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("configured context facts missing %q: %q", want, facts)

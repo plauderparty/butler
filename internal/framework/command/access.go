@@ -124,7 +124,7 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 		}
 	}
 	if !o.IsDM && manifest.RequiresEnable && !r.featureEnabledForRoom(ctx, manifest, o.RoomID) {
-		return access.Member, "This feature is not enabled here. A Space owner can enable it in a direct chat with Butler."
+		return access.Member, framework.ErrFeatureDisabled.Error()
 	}
 	if !r.targetAllowed(spec, target.Kind) {
 		need := "a Space"

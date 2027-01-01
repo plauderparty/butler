@@ -165,15 +165,12 @@ func (f *Feature) requireRoomEnabled(ctx context.Context, c *framework.CommandCo
 	if roomID == "" {
 		roomID = c.Target.ID
 	}
-	if info, ok := f.host.Rooms().Info(roomID); ok && info.IsDM() {
-		return nil
-	}
 	enabled, err := f.host.EnabledForRoom(ctx, roomID)
 	if err != nil {
 		return err
 	}
 	if !enabled {
-		return errors.New("reminders are not enabled in this conversation; a Space owner can enable them in a direct chat with Butler")
+		return framework.ErrFeatureDisabled
 	}
 	return nil
 }
