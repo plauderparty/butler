@@ -60,10 +60,10 @@ func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T
 	if len(catalog.commands) != 3 {
 		t.Fatalf("actions = %d, want 3", len(catalog.commands))
 	}
-	if catalog.commands[0].item.Model.Name != "voice_mine" {
-		t.Fatalf("priority ordering = %s, want voice_mine first", catalog.commands[0].item.Model.Name)
+	if catalog.commands[0].Model.Name != "voice_mine" {
+		t.Fatalf("priority ordering = %s, want voice_mine first", catalog.commands[0].Model.Name)
 	}
-	if len(catalog.tools) != 5 || catalog.tools[3].Function.Name != toolNameHelp || catalog.tools[4].Function.Name != toolNameAskUser {
+	if len(catalog.tools) != 5 || catalog.tools[3].Function.Name != feature.ModelToolHelp || catalog.tools[4].Function.Name != feature.ModelToolAskUser {
 		t.Fatalf("tools = %#v, want 3 actions, help and ask_user", catalog.tools)
 	}
 	encodeTools := func(tools []toolDefinition) string {
@@ -193,7 +193,7 @@ func TestBuildTurnCatalogRejectsMissingOrCollidingNames(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("accepted colliding model action names")
 	}
-	for _, reserved := range []string{"do", "ask", "say", "ask_user", "butler_help"} {
+	for _, reserved := range []string{feature.ModelToolAskUser, feature.ModelToolHelp} {
 		if _, err := buildTurnCatalog(command.ChatView{Commands: []command.ChatCommand{{
 			Feature: "p", Command: "x", Model: feature.ModelHint{Name: reserved, Description: "x"},
 		}}}); err == nil {

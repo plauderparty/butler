@@ -35,7 +35,7 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 		facts = append(facts, "Temporary voice rooms are created by members in a configured request channel, not in a direct chat.")
 		return facts
 	}
-	if setting, _, ok, err := f.findRequestConfig(q.SourceRoom); err == nil && ok {
+	if setting, _, ok, err := f.createContext(q.SourceRoom); err == nil && ok {
 		space := f.spaceLabel(setting.SpaceID)
 		facts = append(facts, fmt.Sprintf("This channel is a configured temporary voice room request channel for %s; rooms can be created here.", space))
 		return facts
@@ -43,6 +43,8 @@ func (f *Feature) chatContext(ctx context.Context, q framework.TargetQuery) []st
 	if setting, _, ok, err := f.findMappedRequestConfig(q.SourceRoom, false); err == nil && ok {
 		if !setting.Enabled {
 			facts = append(facts, fmt.Sprintf("Temporary voice rooms are configured for %s but currently disabled.", f.spaceLabel(setting.SpaceID)))
+		} else {
+			facts = append(facts, fmt.Sprintf("Temporary voice rooms for %s are not fully configured; a Space owner must configure a destination Space.", f.spaceLabel(setting.SpaceID)))
 		}
 		return facts
 	}

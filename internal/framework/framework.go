@@ -163,6 +163,10 @@ const (
 	MaxModelActionExampleLength        = 80
 	MaxModelParameterDescriptionLength = 240
 
+	// Reserved assistant tool names shared by the framework and assistant.
+	ModelToolAskUser = "ask_user"
+	ModelToolHelp    = "butler_help"
+
 	// ModelPriorityCommon orders widely available actions before rarer
 	// administrative ones so permission views share a longer prompt prefix.
 	ModelPriorityCommon = -10
@@ -627,7 +631,7 @@ func ValidateModelActionName(name string) error {
 		return fmt.Errorf("name exceeds %d characters", MaxModelActionNameLength)
 	}
 	switch name {
-	case "do", "ask", "say", "ask_user", "butler_help":
+	case ModelToolAskUser, ModelToolHelp:
 		return fmt.Errorf("name %q is reserved", name)
 	}
 	for _, r := range name {

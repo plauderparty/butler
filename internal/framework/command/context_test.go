@@ -55,7 +55,7 @@ func TestChatViewIncludesSanitizedBoundedTrustedContext(t *testing.T) {
 	if view.Context.Location != `Room "Channel" in Space "Space"` {
 		t.Fatalf("location = %q", view.Context.Location)
 	}
-	if len(view.Context.Facts) == 0 || len(view.Context.Facts) > 8 {
+	if len(view.Context.Facts) == 0 || len(view.Context.Facts) > commands.MaxChatContextFacts {
 		t.Fatalf("facts = %d, want 1..8", len(view.Context.Facts))
 	}
 	total := 0
@@ -63,13 +63,13 @@ func TestChatViewIncludesSanitizedBoundedTrustedContext(t *testing.T) {
 		if strings.ContainsAny(fact, "\n\r\t\x00") {
 			t.Fatalf("fact retained control characters: %q", fact)
 		}
-		if len([]rune(fact)) > 240 {
+		if len([]rune(fact)) > commands.MaxChatContextFactRunes {
 			t.Fatalf("fact length = %d, want <= 240", len([]rune(fact)))
 		}
 		total += len([]rune(fact))
 	}
-	if total > 1200 {
-		t.Fatalf("total context = %d runes, want <= 1200", total)
+	if total > commands.MaxChatContextRunes {
+		t.Fatalf("total context = %d runes, want <= %d", total, commands.MaxChatContextRunes)
 	}
 	for i := 1; i < len(view.Context.Facts); i++ {
 		for j := 0; j < i; j++ {

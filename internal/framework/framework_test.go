@@ -81,7 +81,7 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 	}
 	for _, hint := range []*ModelHint{
 		{Name: "", Description: "x"},
-		{Name: "ask", Description: "x"},
+		{Name: ModelToolAskUser, Description: "x"},
 		{Name: "bad name", Description: "x"},
 		{Name: "show", Description: ""},
 		{Name: "show", Description: strings.Repeat("x", MaxModelActionDescriptionLength+1)},
@@ -94,7 +94,7 @@ func TestModelHintsAreBoundedAndReservedNamesRejected(t *testing.T) {
 		}
 	}
 	for _, hint := range []*ModelHint{
-		{Name: "ask_user", Description: "x"},
+		{Name: ModelToolHelp, Description: "x"},
 		{Name: "show", Description: "Show state", Examples: []string{"one", "two", "three"}},
 		{Name: "show", Description: "Show state", Examples: []string{""}},
 		{Name: "show", Description: "Show state", Examples: []string{strings.Repeat("x", MaxModelActionExampleLength+1)}},

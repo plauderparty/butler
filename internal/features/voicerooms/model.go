@@ -68,6 +68,17 @@ func moveSubspaceParameter() framework.Parameter {
 	}
 }
 
+// createContext resolves the enabled request-channel configuration required to
+// create a temporary room. Discovery, model parameters and assistant context
+// facts all share this single readiness rule.
+func (f *Feature) createContext(sourceRoom id.RoomID) (spaceSetting, RequestChannelConfig, bool, error) {
+	entry, channel, ok, err := f.findRequestConfig(sourceRoom)
+	if err != nil || !ok || len(entry.Config.Destinations) == 0 {
+		return spaceSetting{}, RequestChannelConfig{}, false, err
+	}
+	return entry, channel, true, nil
+}
+
 // modelCreateParameters exposes only real configured destinations to the
 // model. Bound channels and single-destination Spaces omit the choice entirely;
 // the handler resolves their unique default. Multiple destinations become a
@@ -75,15 +86,12 @@ func moveSubspaceParameter() framework.Parameter {
 // nor choose an unconfigured Space. Visibility is required for the model so an
 // action cannot silently fall back to a default instead of asking the user.
 func (f *Feature) modelCreateParameters(ctx context.Context, q framework.TargetQuery) ([]framework.Parameter, error) {
-	entry, channel, ok, err := f.findRequestConfig(q.SourceRoom)
+	entry, channel, ok, err := f.createContext(q.SourceRoom)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, errors.New("voice-rooms: source is not an enabled request channel")
-	}
-	if len(entry.Config.Destinations) == 0 {
-		return nil, errors.New("voice-rooms: no destination Space is configured")
+		return nil, errors.New("voice-rooms: source is not an enabled request channel with a configured destination")
 	}
 	visibility := visibilityParameter()
 	visibility.Type = framework.ParameterEnum

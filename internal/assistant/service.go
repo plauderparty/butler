@@ -338,9 +338,9 @@ func clonePendingAction(action *command.PendingAction) *command.PendingAction {
 func helpReply(catalog turnCatalog) string {
 	parts := make([]string, 0, len(catalog.commands))
 	for _, entry := range catalog.commands {
-		summary := plaintext.Normalize(entry.item.Summary, 120)
+		summary := plaintext.Normalize(entry.Summary, 120)
 		if summary == "" {
-			summary = plaintext.Normalize(entry.item.Model.Description, 120)
+			summary = plaintext.Normalize(entry.Model.Description, 120)
 		}
 		if summary != "" {
 			parts = append(parts, summary)
@@ -356,7 +356,7 @@ func helpReply(catalog turnCatalog) string {
 	if len(catalog.context.Facts) > 0 {
 		notes := make([]string, 0, len(catalog.context.Facts))
 		for _, fact := range catalog.context.Facts {
-			if fact = plaintext.Normalize(fact, 200); fact != "" {
+			if fact = plaintext.Normalize(fact, command.MaxChatContextFactRunes); fact != "" {
 				notes = append(notes, fact)
 			}
 		}
@@ -446,26 +446,6 @@ func (s *Service) messages(msg command.ChatMessage, catalog turnCatalog, extra s
 	remaining := budget - fixed
 	contextBlock := modelContextBlock(catalog.context)
 	extra = strings.TrimSpace(extra)
-	prefix := make([]string, 0, 2)
-	if contextBlock != "" {
-		prefix = append(prefix, contextBlock)
-	}
-	if extra != "" {
-		prefix = append(prefix, extra)
-	}
-	prefixText := strings.Join(prefix, "\n")
-	prefixBytes := 0
-	if prefixText != "" {
-		prefixBytes = len(prefixText) + 1
-	}
-	if prefixBytes+len(msg.Body) > remaining {
-		return nil, errPromptBudgetExceeded
-	}
-	noteLimit := remaining - prefixBytes - len(msg.Body) - 1
-	note := ""
-	if msg.Clarification != nil {
-		note = clarificationNoteWithin(msg.Clarification, noteLimit)
-	}
 	parts := make([]string, 0, 4)
 	if contextBlock != "" {
 		parts = append(parts, contextBlock)
@@ -473,8 +453,18 @@ func (s *Service) messages(msg command.ChatMessage, catalog turnCatalog, extra s
 	if extra != "" {
 		parts = append(parts, extra)
 	}
-	if note != "" {
-		parts = append(parts, note)
+	prefixBytes := 0
+	if len(parts) > 0 {
+		prefixBytes = len(strings.Join(parts, "\n")) + 1
+	}
+	if prefixBytes+len(msg.Body) > remaining {
+		return nil, errPromptBudgetExceeded
+	}
+	noteLimit := remaining - prefixBytes - len(msg.Body) - 1
+	if msg.Clarification != nil {
+		if note := clarificationNoteWithin(msg.Clarification, noteLimit); note != "" {
+			parts = append(parts, note)
+		}
 	}
 	parts = append(parts, msg.Body)
 	content := strings.Join(parts, "\n")
@@ -489,11 +479,11 @@ func (s *Service) messages(msg command.ChatMessage, catalog turnCatalog, extra s
 
 func modelContextBlock(context command.ChatContext) string {
 	lines := make([]string, 0, len(context.Facts)+1)
-	if location := plaintext.Normalize(context.Location, 160); location != "" {
+	if location := plaintext.Normalize(context.Location, command.MaxChatLocationRunes); location != "" {
 		lines = append(lines, "Location: "+location)
 	}
 	for _, raw := range context.Facts {
-		if fact := plaintext.Normalize(raw, 240); fact != "" {
+		if fact := plaintext.Normalize(raw, command.MaxChatContextFactRunes); fact != "" {
 			lines = append(lines, "- "+fact)
 		}
 	}

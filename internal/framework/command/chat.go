@@ -26,10 +26,10 @@ const (
 	MaxClarificationUserChars     = framework.MaxParameterValueRunes
 	MaxClarificationUsersChars    = 1024
 
-	maxChatContextFacts      = 8
-	maxChatContextFactRunes  = 240
-	maxChatLocationRunes     = 160
-	maxChatContextRunes      = 1200
+	MaxChatContextFacts      = 8
+	MaxChatContextFactRunes  = 240
+	MaxChatLocationRunes     = 160
+	MaxChatContextRunes      = 1200
 	maxPendingActionArgRunes = 1024
 )
 
@@ -140,14 +140,14 @@ func (r *Router) chatContext(ctx context.Context, msg ChatMessage) ChatContext {
 			Actor: msg.Actor, SourceRoom: msg.RoomID, InDM: msg.IsDM,
 		})
 		for _, raw := range facts {
-			if len(context.Facts) >= maxChatContextFacts {
+			if len(context.Facts) >= MaxChatContextFacts {
 				return context
 			}
-			fact := plaintext.Normalize(raw, maxChatContextFactRunes)
+			fact := plaintext.Normalize(raw, MaxChatContextFactRunes)
 			if fact == "" || seen[fact] {
 				continue
 			}
-			if used+utf8.RuneCountInString(fact) > maxChatContextRunes {
+			if used+utf8.RuneCountInString(fact) > MaxChatContextRunes {
 				return context
 			}
 			seen[fact] = true
@@ -170,7 +170,7 @@ func (r *Router) chatLocation(roomID id.RoomID, isDM bool) string {
 	if info.IsSpace() {
 		kind = "Space"
 	}
-	label := plaintext.Normalize(framework.RoomLabel(info), maxChatLocationRunes)
+	label := plaintext.Normalize(framework.RoomLabel(info), MaxChatLocationRunes)
 	if label == "" {
 		label = framework.KindLabel(spaces.KindFor(info))
 	}
@@ -183,7 +183,7 @@ func (r *Router) chatLocation(roomID id.RoomID, isDM bool) string {
 		if !ok || !parent.IsSpace() {
 			continue
 		}
-		parentLabel := plaintext.Normalize(framework.RoomLabel(parent), maxChatLocationRunes)
+		parentLabel := plaintext.Normalize(framework.RoomLabel(parent), MaxChatLocationRunes)
 		if parentLabel != "" {
 			location += " in Space \"" + parentLabel + "\""
 		}

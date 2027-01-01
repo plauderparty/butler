@@ -113,7 +113,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Effect: framework.EffectChange, Default: true, Access: memberAccess,
 			SkipConfirmation: true, Preflight: f.preflightCreate, ModelParameters: f.modelCreateParameters,
 			Model: &framework.ModelHint{
-				Name: "voice_create", Description: "Create a new temporary voice room (also called a temporary room or voice room). If invitees are named without visibility, use private. If the user gave neither visibility nor invitees, do not call this yet: use ask_user to ask public or private with this action pending.",
+				Name: "voice_create", Description: "Create a new temporary voice room (also called a temporary room or voice room). If invitees are named without visibility, use private. If the user gave neither visibility nor invitees, do not call this yet: use " + framework.ModelToolAskUser + " to ask public or private with this action pending.",
 				Examples: []string{"create a temporary room", "make a private voice room for alice"},
 				Priority: framework.ModelPriorityCommon,
 			},

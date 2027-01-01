@@ -165,12 +165,9 @@ func reply(text string) fakeResponse {
 func toolCall(name string, args any) modelToolCall {
 	raw, _ := json.Marshal(args)
 	return modelToolCall{
-		ID:   "call_" + name,
-		Type: "function",
-		Function: struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}{Name: name, Arguments: raw},
+		ID:       "call_" + name,
+		Type:     "function",
+		Function: modelFunctionCall{Name: name, Arguments: raw},
 	}
 }
 
@@ -186,7 +183,7 @@ func ask(question, remember, users string) fakeResponse {
 	if users != "" {
 		args["users"] = users
 	}
-	return fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameAskUser, args)}}
+	return fakeResponse{ToolCalls: []modelToolCall{toolCall(feature.ModelToolAskUser, args)}}
 }
 
 func askAction(question, action string, known map[string]string) fakeResponse {
@@ -194,7 +191,7 @@ func askAction(question, action string, known map[string]string) fakeResponse {
 	if len(known) > 0 {
 		args["args"] = known
 	}
-	return fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameAskUser, args)}}
+	return fakeResponse{ToolCalls: []modelToolCall{toolCall(feature.ModelToolAskUser, args)}}
 }
 
 type fakeModel struct {
@@ -633,13 +630,16 @@ func TestCorrectionTurnShowsRejectedActionAndRevalidates(t *testing.T) {
 }
 
 func TestModelCannotSelectATarget(t *testing.T) {
-	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_show","target":"missing"}`})
+	f := newAssistantFixture(t,
+		tool("probe_show", map[string]string{"target": "missing"}),
+		reply("I cannot choose a target."),
+	)
 	f.process(t, f.room, f.owner, "show the missing one")
 	if f.probe.count() != 0 {
 		t.Fatal("model-selected target executed a command")
 	}
-	if got := f.lastReply(t, f.room); got != FailureReply {
-		t.Fatalf("target-bearing action reply = %q, want %q", got, FailureReply)
+	if got := f.lastReply(t, f.room); got != "I cannot choose a target." {
+		t.Fatalf("target-bearing action reply = %q", got)
 	}
 }
 
@@ -702,23 +702,23 @@ func TestPromptAndSchemaUseExecutableCompactMetadata(t *testing.T) {
 	}
 }
 
-func TestMultipleModesAreRejectedWithFailureReply(t *testing.T) {
-	response := fakeResponse{Content: `{"do":"probe_show","say":"hello"}`}
-	f := newAssistantFixture(t, response)
+func TestTextAndToolCallAreRejectedWithDeterministicFallback(t *testing.T) {
+	response := fakeResponse{Content: "hello", ToolCalls: tool("probe_show", map[string]string{}).ToolCalls}
+	f := newAssistantFixture(t, response, response)
 	f.process(t, f.room, f.owner, "do both")
-	if got := f.lastReply(t, f.room); got != FailureReply {
-		t.Fatalf("multiple modes reply = %q, want %q", got, FailureReply)
+	if got := f.lastReply(t, f.room); got != FallbackReply {
+		t.Fatalf("mixed text and tool reply = %q, want %q", got, FallbackReply)
 	}
 	if f.probe.count() != 0 {
-		t.Fatal("multiple modes executed commands")
+		t.Fatal("mixed text and tool call executed a command")
 	}
 }
 
 func TestBareActionTextIsNeverPostedOrExecuted(t *testing.T) {
-	f := newAssistantFixture(t, reply("probe_change now"))
+	f := newAssistantFixture(t, reply("probe_change now"), reply("I cannot do that."))
 	f.process(t, f.room, f.owner, "change it")
-	if got := f.lastReply(t, f.room); got != FailureReply {
-		t.Fatalf("bare action reply = %q, want %q", got, FailureReply)
+	if got := f.lastReply(t, f.room); got != "I cannot do that." {
+		t.Fatalf("corrected bare action reply = %q", got)
 	}
 	if f.probe.count() != 0 {
 		t.Fatal("bare action text executed a command")
@@ -858,7 +858,7 @@ func TestClarificationPendingActionCarriesIntentAndKnownArguments(t *testing.T) 
 }
 
 func TestInvalidModelTurnGetsOneBoundedCorrection(t *testing.T) {
-	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_missing"}`}, reply("I can help with that."))
+	f := newAssistantFixture(t, tool("probe_missing", nil), reply("I can help with that."))
 	f.process(t, f.room, f.owner, "do something")
 	if got := f.lastReply(t, f.room); got != "I can help with that." {
 		t.Fatalf("corrected reply = %q", got)
@@ -871,7 +871,7 @@ func TestInvalidModelTurnGetsOneBoundedCorrection(t *testing.T) {
 		t.Fatalf("correction prompt missing: %q", requests[1][1].Content)
 	}
 
-	f = newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_missing"}`}, fakeResponse{Content: `{"do":"probe_missing"}`})
+	f = newAssistantFixture(t, tool("probe_missing", nil), tool("probe_missing", nil))
 	f.process(t, f.room, f.owner, "do something")
 	if got := f.lastReply(t, f.room); got != FallbackReply {
 		t.Fatalf("second invalid reply = %q, want %q", got, FallbackReply)
@@ -882,7 +882,7 @@ func TestInvalidModelTurnGetsOneBoundedCorrection(t *testing.T) {
 }
 
 func TestButlerHelpReturnsDeterministicCapabilitySummary(t *testing.T) {
-	f := newAssistantFixture(t, fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameHelp, map[string]any{})}})
+	f := newAssistantFixture(t, fakeResponse{ToolCalls: []modelToolCall{toolCall(feature.ModelToolHelp, map[string]any{})}})
 	f.probe.contextFacts = []string{"Temporary voice rooms are not configured here."}
 	f.process(t, f.room, f.owner, "what can you do?")
 	got := f.lastReply(t, f.room)

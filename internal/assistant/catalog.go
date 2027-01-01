@@ -16,12 +16,9 @@ import (
 // systemPrompt is intentionally concise. The native tool schemas carry action
 // names, descriptions, examples, argument meanings and enums; the fixed prompt
 // carries the behavioral rules the tool definitions cannot express.
-const systemPrompt = `You are Butler, the Matrix community assistant. Reply briefly in the user's language. Use the provided action tools for explicit requests. Use ask_user only when a required choice or detail is missing; when answering an earlier question with a pending action, continue that action. For ordinary conversation or questions needing no action, reply with plain text. Verified context contains trusted facts; use it only when relevant and never invent room names, Space names, users or state. Never claim you changed something or checked private state without an action or verified context. Never disable, remove or delete anything unless explicitly asked. Choose the most specific matching action. Targets are chosen by Butler from the conversation: never invent a room or Space target.`
+const systemPrompt = `You are Butler, the Matrix community assistant. Reply briefly in the user's language. Use the provided action tools for explicit requests. Use ` + framework.ModelToolAskUser + ` only when a required choice or detail is missing; when answering an earlier question with a pending action, continue that action. For ordinary conversation or questions needing no action, reply with plain text. Verified context contains trusted facts; use it only when relevant and never invent room names, Space names, users or state. Never claim you changed something or checked private state without an action or verified context. Never disable, remove or delete anything unless explicitly asked. Choose the most specific matching action. Targets are chosen by Butler from the conversation: never invent a room or Space target.`
 
 const (
-	toolNameAskUser = "ask_user"
-	toolNameHelp    = "butler_help"
-
 	// toolEnvelopeOverheadBytes reserves space for the chat template wrapper
 	// around tool JSON (Granite adds instructions, newlines and XML-like
 	// markers totalling roughly 650 bytes; keep a safety margin).
@@ -37,12 +34,8 @@ type turnCatalog struct {
 	tools     []toolDefinition
 	toolBytes int
 	context   command.ChatContext
-	commands  []catalogCommand
-	byName    map[string]catalogCommand
-}
-
-type catalogCommand struct {
-	item command.ChatCommand
+	commands  []command.ChatCommand
+	byName    map[string]command.ChatCommand
 }
 
 type toolDefinition struct {
@@ -65,7 +58,7 @@ func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
 	catalog := turnCatalog{
 		prompt:  systemPrompt,
 		context: view.Context,
-		byName:  make(map[string]catalogCommand, len(items)),
+		byName:  make(map[string]command.ChatCommand, len(items)),
 	}
 	names := make([]string, 0, len(items))
 	for _, item := range items {
@@ -80,9 +73,8 @@ func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
 		if description == "" {
 			return turnCatalog{}, fmt.Errorf("command %s.%s has no model action description", item.Feature, item.Command)
 		}
-		entry := catalogCommand{item: item}
-		catalog.commands = append(catalog.commands, entry)
-		catalog.byName[name] = entry
+		catalog.commands = append(catalog.commands, item)
+		catalog.byName[name] = item
 		names = append(names, name)
 		catalog.tools = append(catalog.tools, toolDefinition{
 			Type: "function",
@@ -166,7 +158,7 @@ func commandParameterSchema(parameters []framework.Parameter) map[string]any {
 
 func helpFunction() functionDefinition {
 	return functionDefinition{
-		Name:        toolNameHelp,
+		Name:        framework.ModelToolHelp,
 		Description: "List what Butler can currently do in this conversation and any relevant availability notes. Use only when the user asks what Butler can do or for help.",
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -208,7 +200,7 @@ func askUserFunction(actionNames []string) functionDefinition {
 	}
 	order = append(order, "args", "remember", "users")
 	return functionDefinition{
-		Name:        toolNameAskUser,
+		Name:        framework.ModelToolAskUser,
 		Description: "Ask the user one short question when a required choice or detail is missing. If completing an action is blocked on the answer, set action to that action's name and put already known arguments in args.",
 		Parameters: map[string]any{
 			"type":                 "object",

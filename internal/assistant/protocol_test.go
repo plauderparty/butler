@@ -30,11 +30,8 @@ func protocolCatalog(t *testing.T) turnCatalog {
 func nativeTool(name string, args any) modelResponse {
 	raw, _ := json.Marshal(args)
 	return modelResponse{ToolCalls: []modelToolCall{{
-		Type: "function",
-		Function: struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}{Name: name, Arguments: raw},
+		Type:     "function",
+		Function: modelFunctionCall{Name: name, Arguments: raw},
 	}}}
 }
 
@@ -53,7 +50,7 @@ func TestParseModelTurnAcceptsNativeActionAskAndReply(t *testing.T) {
 	if err != nil || turn.Action == nil || turn.Action.Arguments["visibility"] != "public" {
 		t.Fatalf("canonical action = %+v, %v", turn, err)
 	}
-	turn, err = parseModelTurn(nativeTool(toolNameAskUser, map[string]any{
+	turn, err = parseModelTurn(nativeTool(feature.ModelToolAskUser, map[string]any{
 		"question": "Public or private?",
 		"action":   "voice_create",
 		"args":     map[string]string{"users": "alice"},
@@ -87,43 +84,19 @@ func TestParseModelTurnRejectsMalformedOrUnauthorizedOutput(t *testing.T) {
 		"wrong argument type": nativeTool("voice_create", map[string]any{
 			"visibility": "private", "subspace": 3,
 		}),
-		"empty question":           nativeTool(toolNameAskUser, map[string]any{"question": ""}),
-		"unknown ask field":        nativeTool(toolNameAskUser, map[string]any{"question": "Which?", "target": "Team"}),
-		"ask pending unknown":      nativeTool(toolNameAskUser, map[string]any{"question": "Which?", "action": "missing"}),
-		"ask args without action":  nativeTool(toolNameAskUser, map[string]any{"question": "Which?", "args": map[string]string{"users": "a"}}),
-		"ask invalid pending args": nativeTool(toolNameAskUser, map[string]any{"question": "Which?", "action": "voice_create", "args": map[string]string{"evil": "x"}}),
+		"empty question":           nativeTool(feature.ModelToolAskUser, map[string]any{"question": ""}),
+		"unknown ask field":        nativeTool(feature.ModelToolAskUser, map[string]any{"question": "Which?", "target": "Team"}),
+		"ask pending unknown":      nativeTool(feature.ModelToolAskUser, map[string]any{"question": "Which?", "action": "missing"}),
+		"ask args without action":  nativeTool(feature.ModelToolAskUser, map[string]any{"question": "Which?", "args": map[string]string{"users": "a"}}),
+		"ask invalid pending args": nativeTool(feature.ModelToolAskUser, map[string]any{"question": "Which?", "action": "voice_create", "args": map[string]string{"evil": "x"}}),
 		"bare action text":         {Content: "voice_create sub-space-1"},
+		"structured json content":  {Content: `{"say":"hello"}`},
 		"unknown tool type":        {ToolCalls: []modelToolCall{{Type: "custom", Function: nativeTool("voice_create", map[string]string{"visibility": "private", "subspace": "Ops"}).ToolCalls[0].Function}}},
 		"empty response":           {},
 	}
 	for name, response := range cases {
 		if _, err := parseModelTurn(response, catalog); err == nil {
 			t.Fatalf("%s: accepted %#v", name, response)
-		}
-	}
-}
-
-func TestParseModelTurnAcceptsLegacyConstrainedJSONFallback(t *testing.T) {
-	catalog := protocolCatalog(t)
-	turn, err := parseModelTurn(modelResponse{Content: `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"}}`}, catalog)
-	if err != nil || turn.Action == nil || turn.Action.Arguments["visibility"] != "private" {
-		t.Fatalf("legacy action = %+v, %v", turn, err)
-	}
-	turn, err = parseModelTurn(modelResponse{Content: `{"ask":"Public or private?","remember":"voice room"}`}, catalog)
-	if err != nil || turn.Ask == nil || turn.Ask.Question != "Public or private?" {
-		t.Fatalf("legacy ask = %+v, %v", turn, err)
-	}
-	turn, err = parseModelTurn(modelResponse{Content: `{"say":"At your service."}`}, catalog)
-	if err != nil || turn.Reply != "At your service." {
-		t.Fatalf("legacy reply = %+v, %v", turn, err)
-	}
-	for name, content := range map[string]string{
-		"bare json action trailing": `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"}} trailing`,
-		"multiple modes":            `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"},"say":"hello"}`,
-		"unexpected target field":   `{"do":"voice_create","args":{"visibility":"private","subspace":"Ops"},"target":"Team"}`,
-	} {
-		if _, err := parseModelTurn(modelResponse{Content: content}, catalog); err == nil {
-			t.Fatalf("%s: accepted %q", name, content)
 		}
 	}
 }

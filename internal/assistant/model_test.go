@@ -69,7 +69,7 @@ func TestModelClientSendsNativeToolsAndParsesToolCalls(t *testing.T) {
 		}
 	}
 	if _, ok := body["response_format"]; ok {
-		t.Fatalf("legacy response_format still sent: %#v", body["response_format"])
+		t.Fatalf("response_format must not be sent with native tools: %#v", body["response_format"])
 	}
 	if _, ok := body["chat_template_kwargs"]; ok {
 		t.Fatalf("model-specific chat_template_kwargs still sent: %#v", body["chat_template_kwargs"])

@@ -24,8 +24,8 @@ func (f *Feature) canCreateNow(ctx context.Context, sourceRoom id.RoomID, actor 
 	if sourceRoom == "" || actor == "" {
 		return false
 	}
-	entry, _, ok, err := f.findRequestConfig(sourceRoom)
-	if err != nil || !ok || len(entry.Config.Destinations) == 0 {
+	entry, _, ok, err := f.createContext(sourceRoom)
+	if err != nil || !ok {
 		return false
 	}
 	if _, exists, err := f.getRecord(ctx, actor); err != nil || exists {

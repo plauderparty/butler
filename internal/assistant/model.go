@@ -37,13 +37,15 @@ type chatMessage struct {
 // modelToolCall is one OpenAI-compatible function call returned by the local
 // model server. Arguments stay raw because llama.cpp may encode them as a JSON
 // string or a direct object depending on the chat template.
+type modelFunctionCall struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
 type modelToolCall struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	} `json:"function"`
+	ID       string            `json:"id"`
+	Type     string            `json:"type"`
+	Function modelFunctionCall `json:"function"`
 }
 
 type modelResponse struct {
@@ -141,15 +143,8 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, tool
 	var completion struct {
 		Choices []struct {
 			Message struct {
-				Content   string `json:"content"`
-				ToolCalls []struct {
-					ID       string `json:"id"`
-					Type     string `json:"type"`
-					Function struct {
-						Name      string          `json:"name"`
-						Arguments json.RawMessage `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
+				Content   string          `json:"content"`
+				ToolCalls []modelToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -167,10 +162,8 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, tool
 	message := completion.Choices[0].Message
 	response := modelResponse{Content: strings.TrimSpace(message.Content)}
 	for _, call := range message.ToolCalls {
-		toolCall := modelToolCall{ID: call.ID, Type: call.Type}
-		toolCall.Function.Name = call.Function.Name
-		toolCall.Function.Arguments = append(json.RawMessage(nil), call.Function.Arguments...)
-		response.ToolCalls = append(response.ToolCalls, toolCall)
+		call.Function.Arguments = append(json.RawMessage(nil), call.Function.Arguments...)
+		response.ToolCalls = append(response.ToolCalls, call)
 	}
 	if response.Content == "" && len(response.ToolCalls) == 0 {
 		return modelResponse{}, errors.New("model returned empty content")
