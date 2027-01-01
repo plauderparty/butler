@@ -35,6 +35,7 @@ type Feature struct {
 	moves *moveStore
 
 	mu         sync.Mutex
+	discoverMu sync.Mutex
 	discovered map[id.RoomID]roomMarker
 	scannedAt  time.Time
 	emptySince map[id.RoomID]time.Time
@@ -124,11 +125,17 @@ func (f *Feature) reconcileAll(ctx context.Context) {
 }
 
 func (f *Feature) discover(ctx context.Context, force bool) (map[id.RoomID]roomMarker, error) {
+	f.discoverMu.Lock()
+	defer f.discoverMu.Unlock()
 	if !force && f.now().Sub(f.scannedAt) < rescanInterval {
 		return f.discovered, nil
 	}
 	found := make(map[id.RoomID]roomMarker)
 	for _, roomID := range f.host.Rooms().IDs() {
+		info, ok := f.host.Rooms().Info(roomID)
+		if !ok || info.Kind() != framework.RoomTypeCall {
+			continue
+		}
 		content, ok, err := f.host.Rooms().StateEvent(ctx, roomID, markerType, "")
 		if err != nil {
 			return nil, fmt.Errorf("read voice-channel marker: %w", err)
@@ -146,6 +153,11 @@ func (f *Feature) discover(ctx context.Context, force bool) (map[id.RoomID]roomM
 	}
 	f.discovered = found
 	f.scannedAt = f.now()
+	for roomID := range f.emptySince {
+		if _, ok := found[roomID]; !ok {
+			delete(f.emptySince, roomID)
+		}
+	}
 	return found, nil
 }
 
@@ -388,19 +400,44 @@ func (f *Feature) restore(ctx context.Context, cfg LadderConfig, target id.RoomI
 }
 
 func (f *Feature) retire(ctx context.Context, cfg LadderConfig, room roomFact) error {
+	if err := f.host.Rooms().RefreshState(ctx, room.ID, ""); err != nil {
+		return fmt.Errorf("refresh voice-channel occupancy: %w", err)
+	}
+	type linkRef struct {
+		parent id.RoomID
+		order  string
+	}
+	links := make([]linkRef, 0, len(room.ValidLinks))
+	for _, parent := range room.ValidLinks {
+		order := ""
+		if child, ok := f.host.Spaces().Child(parent, room.ID); ok {
+			order = child.Order
+		}
+		links = append(links, linkRef{parent: parent, order: order})
+	}
 	if err := f.host.Actions().SetRoomJoinRule(ctx, room.ID, framework.JoinRuleInvite); err != nil {
 		return fmt.Errorf("freeze surplus voice channel: %w", err)
 	}
-	for _, parent := range room.ValidLinks {
-		if err := f.host.Actions().RemoveSpaceLink(ctx, parent, room.ID); err != nil {
+	for _, link := range links {
+		if err := f.host.Actions().RemoveSpaceLink(ctx, link.parent, room.ID); err != nil {
 			return fmt.Errorf("unlink surplus voice channel: %w", err)
 		}
 	}
-	// Recheck occupancy immediately before leaving. A room with people in it
-	// is restored rather than abandoned outside the Space.
+	// Recheck live occupancy immediately before leaving. A room with people in
+	// it is restored rather than abandoned outside the Space.
+	if err := f.host.Rooms().RefreshState(ctx, room.ID, ""); err != nil {
+		return fmt.Errorf("refresh voice-channel occupancy: %w", err)
+	}
 	if len(f.host.Rooms().JoinedMembers(room.ID)) > 1 || len(f.host.Rooms().ActiveCallMembers(room.ID, f.now())) > 0 {
-		room.ValidLinks = nil
-		return f.restore(ctx, cfg, id.RoomID(cfg.TargetID), room)
+		if err := f.host.Actions().SetRoomJoinRule(ctx, room.ID, framework.JoinRuleRestricted, id.RoomID(cfg.RootID)); err != nil {
+			return fmt.Errorf("restore voice channel access: %w", err)
+		}
+		for _, link := range links {
+			if err := f.host.Actions().AddOrderedSpaceChild(ctx, link.parent, room.ID, link.order); err != nil {
+				return fmt.Errorf("restore voice-channel link: %w", err)
+			}
+		}
+		return nil
 	}
 	if err := f.host.Actions().Leave(ctx, room.ID, "automatic voice channel no longer needed"); err != nil {
 		return fmt.Errorf("leave surplus voice channel: %w", err)

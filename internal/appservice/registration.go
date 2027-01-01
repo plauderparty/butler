@@ -256,11 +256,36 @@ func WriteRegistration(opts GenerateOptions) (*appservice.Registration, error) {
 	if mode != 0o600 && mode != 0o640 {
 		return nil, fmt.Errorf("registration mode must be 0600 or 0640, got %04o", mode)
 	}
-	if err := os.WriteFile(opts.Path, []byte(yamlText), mode); err != nil {
-		return nil, fmt.Errorf("write registration %q: %w", opts.Path, err)
+	dirPath := filepath.Dir(opts.Path)
+	temp, err := os.CreateTemp(dirPath, ".registration-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temporary registration for %q: %w", opts.Path, err)
 	}
-	if err := os.Chmod(opts.Path, mode); err != nil {
+	tempName := temp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tempName)
+		}
+	}()
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
 		return nil, fmt.Errorf("set registration permissions %q: %w", opts.Path, err)
 	}
+	if _, err := temp.WriteString(yamlText); err != nil {
+		_ = temp.Close()
+		return nil, fmt.Errorf("write registration %q: %w", opts.Path, err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return nil, fmt.Errorf("sync registration %q: %w", opts.Path, err)
+	}
+	if err := temp.Close(); err != nil {
+		return nil, fmt.Errorf("close registration %q: %w", opts.Path, err)
+	}
+	if err := os.Rename(tempName, opts.Path); err != nil {
+		return nil, fmt.Errorf("replace registration %q: %w", opts.Path, err)
+	}
+	cleanup = false
 	return reg, nil
 }

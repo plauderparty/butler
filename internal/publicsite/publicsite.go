@@ -21,7 +21,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
 )
@@ -110,6 +109,7 @@ type Service struct {
 	lastAttempt time.Time
 	refreshing  bool
 	dirty       bool
+	generation  uint64
 	wake        chan struct{}
 	onChange    func()
 	wg          sync.WaitGroup
@@ -128,22 +128,23 @@ func New(bot *matrix.Bot, dataDir string, log zerolog.Logger) *Service {
 	return s
 }
 
-func (s *Service) SetProvider(p Provider) { s.provider = p }
+func (s *Service) SetProvider(p Provider) {
+	s.mu.Lock()
+	s.provider = p
+	s.mu.Unlock()
+}
+
+// Generation increments whenever the published snapshot changes. Consumers
+// use it to reject cache entries rendered from an older snapshot.
+func (s *Service) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.generation
+}
 func (s *Service) SetOnChange(fn func()) {
 	s.mu.Lock()
 	s.onChange = fn
 	s.mu.Unlock()
-}
-
-func (s *Service) Subscribe(bus *events.Bus) {
-	if bus == nil {
-		return
-	}
-	bus.Subscribe(events.Subscription{
-		Name:    "publicsite",
-		Kinds:   events.PresentationKinds(),
-		Handler: func(context.Context, events.Event) error { s.Trigger(); return nil },
-	})
 }
 
 func (s *Service) Start(ctx context.Context) {
@@ -223,8 +224,8 @@ func (s *Service) startRefresh(settings pb.Settings, checkDue bool) bool {
 	}
 	if checkDue {
 		now := time.Now()
-		due := s.lastSuccess.IsZero() || now.Sub(s.lastSuccess) >= time.Duration(settings.DirectoryRefreshSeconds)*time.Second
-		if !due && !s.dirty && s.snap != nil && !s.snap.NextExpiry.IsZero() && !now.Before(s.snap.NextExpiry) {
+		due := s.dirty || s.lastSuccess.IsZero() || now.Sub(s.lastSuccess) >= time.Duration(settings.DirectoryRefreshSeconds)*time.Second
+		if !due && s.snap != nil && !s.snap.NextExpiry.IsZero() && !now.Before(s.snap.NextExpiry) {
 			due = true
 		}
 		if !due {
@@ -252,7 +253,16 @@ func (s *Service) executeRefresh(ctx context.Context) error {
 	defer cancel()
 	snap, err := s.provider.Build(buildCtx)
 	if err != nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 		return s.fail(err)
+	}
+	if snap == nil {
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
+		return s.fail(errors.New("public directory provider returned no snapshot"))
 	}
 	SortAndIndex(snap)
 	if limitSnapshot(snap, settings.DirectoryMaxEntries) {
@@ -327,6 +337,7 @@ func limitSnapshot(snap *Snapshot, maxEntries int) bool {
 func (s *Service) publish(snap *Snapshot) {
 	s.mu.Lock()
 	s.snap = snap
+	s.generation++
 	if snap.Available {
 		s.lastSuccess = snap.FetchedAt
 		s.lastError = ""
@@ -349,6 +360,7 @@ func (s *Service) publishUnavailable(message string) {
 	}
 	s.lastError = message
 	s.snap = &Snapshot{Available: false, Error: message}
+	s.generation++
 	onChange := s.onChange
 	s.mu.Unlock()
 	if onChange != nil {
@@ -477,11 +489,12 @@ func SortAndIndex(snap *Snapshot) {
 		snap.bySlug[slug] = space
 	}
 
+	globalSeen := make(map[id.RoomID]struct{})
 	for _, space := range snap.Communities {
 		if space == nil {
 			continue
 		}
-		seen := make(map[id.RoomID]struct{})
+		seen := globalSeen
 		var index func(*Entry, *Entry)
 		index = func(e *Entry, root *Entry) {
 			if e == nil {

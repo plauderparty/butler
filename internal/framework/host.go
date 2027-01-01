@@ -91,12 +91,14 @@ func (h *Host) OnReady(fn func(context.Context) error) {
 	}
 }
 
-// Authorize checks the actor's Matrix-derived role for a target scope.
-func (h *Host) Authorize(actor id.UserID, kind Kind, roomID id.RoomID, required access.Role) bool {
-	if h.bot.IsProtectedRoom(roomID) {
+// Authorize refreshes current Matrix state and checks the actor's role for a
+// target scope. Warm projections never authorize a feature mutation.
+func (h *Host) Authorize(ctx context.Context, actor id.UserID, kind Kind, roomID id.RoomID, required access.Role) bool {
+	if h.bot.IsProtectedRoom(roomID) || h.bot.IsProtectedUser(actor) {
 		return false
 	}
-	return h.spacesSvc.Role(spaces.Target{Kind: kind, ID: roomID}, actor).AtLeast(required)
+	role, err := h.spacesSvc.LiveRole(ctx, spaces.Target{Kind: kind, ID: roomID}, actor)
+	return err == nil && role.AtLeast(required)
 }
 
 // IsProtectedUser reports whether a Matrix account is one of the sealed
@@ -142,6 +144,9 @@ func (h *Host) NotifyMention(
 ) (string, error) {
 	if h.bot.IsProtectedRoom(roomID) {
 		return "", ErrProtectedRoom
+	}
+	if recipient == "" || h.bot.IsProtectedUser(recipient) {
+		return "", ErrProtectedUser
 	}
 	var callback func(matrix.DeliveryOutcome)
 	if onResult != nil {
@@ -256,7 +261,7 @@ func (h *Host) Documents(namespace string) *FeatureDocuments {
 // ScheduledMessages returns this feature's pending recipient notifications.
 // Due rows are dispatched by the framework's PocketBase cron job.
 func (h *Host) ScheduledMessages() *ScheduledMessagesAPI {
-	return &ScheduledMessagesAPI{store: h.store, feature: h.key}
+	return &ScheduledMessagesAPI{bot: h.bot, store: h.store, feature: h.key}
 }
 
 type FeatureDocuments struct {

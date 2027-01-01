@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"maunium.net/go/mautrix/event"
@@ -80,13 +81,17 @@ func (a *SpaceLinksAPI) freshJoined(ctx context.Context, roomID id.RoomID) (matr
 }
 
 func spaceLinkName(info matrix.RoomInfo) string {
-	if info.Name != "" {
-		return info.Name
-	}
-	return string(info.CanonicalAlias())
+	return RoomLabel(RoomInfo(info))
 }
 
 func (a *SpaceLinksAPI) powerReady(actor id.UserID, info matrix.RoomInfo, eventType string) bool {
+	if actor == "" || a.bot.IsProtectedRoom(info.RoomID) {
+		return false
+	}
+	member, ok := a.bot.Member(info.RoomID, actor)
+	if !ok || member.Membership != event.MembershipJoin {
+		return false
+	}
 	required := requiredStatePower(info, eventType)
 	return info.ActorPowerLevel(actor) >= required && info.ActorPowerLevel(a.bot.UserID()) >= required
 }
@@ -150,9 +155,22 @@ func (a *SpaceLinksAPI) List(ctx context.Context, parentID id.RoomID, kind space
 	if err != nil {
 		return SpaceLinkList{}, err
 	}
-	var out SpaceLinkList
+	const maxListedChildren = 100
+	ids := make([]id.RoomID, 0, len(parent.SpaceChildren))
 	for childID := range parent.SpaceChildren {
+		ids = append(ids, childID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var out SpaceLinkList
+	for _, childID := range ids {
+		if err := ctx.Err(); err != nil {
+			return SpaceLinkList{}, err
+		}
 		if a.bot.IsProtectedRoom(childID) {
+			out.Omitted++
+			continue
+		}
+		if len(out.Children) >= maxListedChildren {
 			out.Omitted++
 			continue
 		}
@@ -243,7 +261,12 @@ func (a *SpaceLinksAPI) RemoveChoices(actor id.UserID, kind spaces.Kind) []Space
 		if !a.powerReady(actor, parent, event.StateSpaceChild.Type) {
 			continue
 		}
+		children := make([]id.RoomID, 0, len(parent.SpaceChildren))
 		for childID := range parent.SpaceChildren {
+			children = append(children, childID)
+		}
+		sort.Slice(children, func(i, j int) bool { return children[i] < children[j] })
+		for _, childID := range children {
 			if seen[childID] || a.bot.IsProtectedRoom(childID) {
 				continue
 			}
@@ -276,11 +299,11 @@ func (a *SpaceLinksAPI) CheckAdd(ctx context.Context, actor id.UserID, parentID 
 	if childID == parentID {
 		return "", errors.New("a Space cannot contain itself")
 	}
-	if _, exists := parent.SpaceChildren[childID]; exists {
-		return "", ErrSpaceLinkExists
-	}
 	if a.bot.IsProtectedRoom(childID) {
 		return "", ErrProtectedRoom
+	}
+	if _, exists := parent.SpaceChildren[childID]; exists {
+		return "", ErrSpaceLinkExists
 	}
 	child, err := a.freshJoined(ctx, childID)
 	if err != nil {
@@ -355,11 +378,11 @@ func (a *SpaceLinksAPI) CheckRemove(ctx context.Context, actor id.UserID, parent
 	if err != nil {
 		return "", err
 	}
-	if _, exists := parent.SpaceChildren[childID]; !exists {
-		return "", ErrSpaceLinkMissing
-	}
 	if a.bot.IsProtectedRoom(childID) {
 		return "", ErrProtectedRoom
+	}
+	if _, exists := parent.SpaceChildren[childID]; !exists {
+		return "", ErrSpaceLinkMissing
 	}
 	if info, ok := a.bot.RoomInfo(childID); ok && info.Membership == event.MembershipJoin {
 		if info.IsSpace() != (kind == spaces.KindSpace) {
@@ -383,12 +406,12 @@ func (a *SpaceLinksAPI) Remove(ctx context.Context, actor id.UserID, parentID id
 	if err := a.bot.RemoveSpaceChild(ctx, parentID, childID); err != nil {
 		return "", err
 	}
-	child, ok := a.bot.RoomInfo(childID)
-	if !ok || child.Membership != event.MembershipJoin {
-		return "Butler could not inspect the child to remove the reciprocal parent link", nil
-	}
-	if a.bot.IsProtectedRoom(childID) {
-		return "the reciprocal parent link was left untouched", nil
+	child, err := a.freshJoined(ctx, childID)
+	if err != nil {
+		if errors.Is(err, ErrProtectedRoom) {
+			return "the reciprocal parent link was left untouched", nil
+		}
+		return "Butler could not verify the child to remove the reciprocal parent link", nil
 	}
 	if err := a.requirePower(ctx, child, actor, event.StateSpaceParent.Type); err != nil {
 		return "the reciprocal parent link was left in place: " + err.Error(), nil

@@ -14,7 +14,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/plauderparty/butler/internal/mautrixcompat"
+	"github.com/plauderparty/butler/internal/matrixwire"
 )
 
 func recordTestEvent(t *testing.T, bot *Bot, evt *event.Event) {
@@ -45,6 +45,7 @@ func seedCallTestMember(t *testing.T, bot *Bot, roomID id.RoomID, user id.UserID
 	evt.Content.VeryRaw, _ = json.Marshal(content)
 	_ = evt.Content.ParseRaw(event.StateMember)
 	recordTestEvent(t, bot, evt)
+	bot.markMembersComplete(roomID)
 }
 
 func seedRTCSlot(t *testing.T, bot *Bot, roomID id.RoomID, slotID, appType, encryption string) {
@@ -269,13 +270,13 @@ func TestRTCPresenceSurvivesStateSnapshotWithoutPersistence(t *testing.T) {
 
 	// An authoritative state snapshot replaces slots but preserves sticky
 	// timeline memberships; presence is only active while the slot exists.
-	bot.applyRoomMetadataSnapshot(roomID, []*event.Event{
+	bot.applyRoomMetadataSnapshot(context.Background(), roomID, []*event.Event{
 		testStateEvent(roomID, id.UserID("@admin:test"), "", event.StateRoomName, map[string]any{"name": "Voice"}, now.UnixMilli()),
 	})
 	if active := bot.ActiveCallMembers(roomID, now); len(active) != 0 {
 		t.Fatalf("presence active without slot after snapshot: %+v", active)
 	}
-	bot.applyRoomMetadataSnapshot(roomID, []*event.Event{
+	bot.applyRoomMetadataSnapshot(context.Background(), roomID, []*event.Event{
 		testStateEvent(roomID, id.UserID("@admin:test"), "m.call#room",
 			event.Type{Type: RTCSlotEventType, Class: event.StateEventType},
 			map[string]any{"status": "open", "application": map[string]any{"type": "m.call"}}, now.UnixMilli()),
@@ -315,7 +316,7 @@ func TestBootstrapRoomRTCLoadsStickySection(t *testing.T) {
 	defer server.Close()
 
 	bot, _ := newMatrixTestBot(t, server.URL)
-	bot.Client().Client.Transport = &mautrixcompat.StickyTransport{}
+	bot.Client().Client.Transport = &matrixwire.StickyTransport{}
 	alice := id.UserID("@alice:test")
 	seedCallTestMember(t, bot, roomID, alice, "Alice")
 	seedRTCSlot(t, bot, roomID, "m.call#room", "m.call", "")
@@ -365,7 +366,7 @@ func TestStableStickyMatrixJSONAdaptsForParser(t *testing.T) {
 			"member":{"id":"raw-1","membership":"join"}
 		}
 	}`
-	normalized, changed, err := mautrixcompat.NormalizeStickyJSON([]byte(raw))
+	normalized, changed, err := matrixwire.NormalizeStickyJSON([]byte(raw))
 	if err != nil || !changed {
 		t.Fatalf("normalize: changed=%v err=%v", changed, err)
 	}

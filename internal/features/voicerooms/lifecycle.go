@@ -95,17 +95,21 @@ func (f *Feature) endClose(roomID id.RoomID) {
 	f.mu.Unlock()
 }
 
-func (f *Feature) unlinkSpace(ctx context.Context, roomID id.RoomID, destinationID string) {
+func (f *Feature) unlinkSpace(ctx context.Context, roomID id.RoomID, destinationID string) error {
 	if destinationID == "" {
-		return
+		return nil
 	}
 	if err := f.host.Actions().RemoveSpaceLink(ctx, id.RoomID(destinationID), roomID); err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Str("subspace_id", destinationID).Msg("failed to remove Space link for temporary voice room")
+		return err
 	}
+	return nil
 }
 
 func (f *Feature) retireInactiveRecord(ctx context.Context, rec RoomRecord) {
-	f.unlinkSpace(ctx, id.RoomID(rec.RoomID), rec.DestinationID)
+	if err := f.unlinkSpace(ctx, id.RoomID(rec.RoomID), rec.DestinationID); err != nil {
+		f.log.Warn().Err(err).Str("room_id", rec.RoomID).Msg("failed to remove inactive temporary voice room Space link")
+	}
 	if err := f.deleteRecordIfRoom(ctx, id.UserID(rec.Owner), id.RoomID(rec.RoomID)); err != nil {
 		f.log.Warn().Err(err).Str("room_id", rec.RoomID).Msg("failed to delete inactive temporary voice room record")
 	}
@@ -127,14 +131,15 @@ func (f *Feature) cleanupRoomResources(ctx context.Context, rec RoomRecord, reas
 	roomID := id.RoomID(rec.RoomID)
 	info, ok := f.host.Rooms().Info(roomID)
 	if !ok || info.Membership != event.MembershipJoin {
-		f.unlinkSpace(ctx, roomID, rec.DestinationID)
+		_ = f.unlinkSpace(ctx, roomID, rec.DestinationID)
 		return true, nil
 	}
 	// Remove the Space link before kicking members so member-follow stops
 	// managing the room. The room is still made inaccessible and Butler still
-	// leaves if the link cannot be removed (for example after a Space
-	// permission change); Space owners can prune the stale link later.
-	f.unlinkSpace(ctx, roomID, rec.DestinationID)
+	// leaves if the link cannot be removed; the obligation stays retryable.
+	if err := f.unlinkSpace(ctx, roomID, rec.DestinationID); err != nil {
+		return false, fmt.Errorf("remove Space link: %w", err)
+	}
 	if err := f.host.Actions().SetRoomJoinRule(ctx, roomID, framework.JoinRuleInvite); err != nil {
 		return false, fmt.Errorf("make room invite-only: %w", err)
 	}
@@ -145,6 +150,11 @@ func (f *Feature) cleanupRoomResources(ctx context.Context, rec RoomRecord, reas
 // It returns done=false without error when the bounded kick budget defers the
 // remaining work.
 func (f *Feature) evictAndLeaveRoom(ctx context.Context, roomID id.RoomID, reason string) (bool, error) {
+	if f.host.Ready() {
+		if err := f.host.Rooms().RefreshState(ctx, roomID, ""); err != nil {
+			return false, fmt.Errorf("refresh room membership before cleanup: %w", err)
+		}
+	}
 	members := f.host.Rooms().Members(roomID)
 	users := make([]id.UserID, 0, len(members))
 	for userID, state := range members {
@@ -351,9 +361,12 @@ func (f *Feature) reconcileOrphans(ctx context.Context) {
 				// The owner already has a newer active room. Clean up the
 				// orphan without overwriting the owner's record.
 				if done, err := f.cleanupRoomResources(ctx, rec, "duplicate temporary voice room recovered"); err != nil {
+					complete = false
 					f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to clean duplicate temporary voice room")
 				} else if done {
 					f.log.Info().Str("room_id", string(roomID)).Msg("cleaned duplicate unreferenced temporary voice room")
+				} else {
+					complete = false
 				}
 			}
 			continue

@@ -21,7 +21,7 @@ import (
 var ErrRoomUnresolvable = errors.New("room is unknown to this homeserver")
 
 // IsRoomUnresolvableError reports whether err is an explicit M_NOT_FOUND room
-// resolution failure from a join operation. mautrix's HTTPError/RespError
+// resolution failure from a join operation. The protocol client's error
 // chain already implements errors.Is for standard Matrix error codes.
 func IsRoomUnresolvableError(err error) bool {
 	return err != nil && (errors.Is(err, ErrRoomUnresolvable) || errors.Is(err, mautrix.MNotFound))
@@ -85,8 +85,8 @@ func (q *JoinQueue) Run(ctx context.Context) {
 		}
 		settings := q.bot.Settings()
 		interval := time.Duration(float64(time.Second) / settings.JoinRate)
-		if interval < 100*time.Millisecond {
-			interval = 100 * time.Millisecond
+		if interval <= 0 {
+			interval = time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -207,12 +207,26 @@ func (b *Bot) InviteUser(ctx context.Context, roomID id.RoomID, userID id.UserID
 // replaying the full member list. A successful snapshot is authoritative: state
 // entries missing from the response are removed. Member state is reconciled
 // separately and is not replaced by a metadata refresh.
+var ErrEmptyRoomState = errors.New("homeserver returned an empty room state snapshot")
+
+var ErrRoomStateChanged = errors.New("room state changed while refreshing metadata")
+
 func (b *Bot) RefreshRoomMetadata(ctx context.Context, roomID id.RoomID) error {
+	generation := b.roomGeneration(roomID)
 	events, err := b.fetchRoomState(ctx, roomID)
 	if err != nil {
 		return err
 	}
-	b.applyRoomMetadataSnapshot(roomID, events)
+	if b.roomGeneration(roomID) != generation {
+		return ErrRoomStateChanged
+	}
+	if len(events) == 0 {
+		// An empty snapshot would erase every cached field even though the
+		// homeserver returned no replacement state. Keep the projection and
+		// let the caller decide whether an already-fresh cache is usable.
+		return ErrEmptyRoomState
+	}
+	b.applyRoomMetadataSnapshot(ctx, roomID, events)
 	b.markRoomMetadataFresh(roomID)
 	return nil
 }

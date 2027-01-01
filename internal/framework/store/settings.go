@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -72,8 +73,8 @@ func (s *Store) Set(featureKey string, targetType spaces.Kind, targetID id.RoomI
 }
 
 func (s *Store) List(featureKey string) ([]Setting, error) {
-	records, err := s.app.FindRecordsByFilter(pb.CollectionFeatureSettings,
-		pb.Eq(pb.FieldFeature, "f"), pb.FieldTargetType+","+pb.FieldTargetID, 1000, 0, map[string]any{"f": featureKey})
+	records, err := listAllRecords(context.Background(), s.app, pb.CollectionFeatureSettings,
+		pb.Eq(pb.FieldFeature, "f"), pb.FieldTargetType+","+pb.FieldTargetID, dbx.Params{"f": featureKey})
 	if err != nil {
 		return nil, err
 	}

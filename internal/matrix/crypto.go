@@ -14,10 +14,10 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// filterCryptoLogger removes the duplicate warning that mautrix's cryptohelper
-// emits before invoking DecryptErrorCallback. Butler's callback is the single
-// reporting path and applies the reset timestamp rule for undecryptable
-// history.
+// filterCryptoLogger removes the duplicate warning that the protocol crypto
+// helper emits before invoking DecryptErrorCallback. Butler's callback is the
+// single reporting path and applies the reset timestamp rule for
+// undecryptable history.
 func filterCryptoLogger(log zerolog.Logger) zerolog.Logger {
 	return log.Hook(zerolog.HookFunc(func(evt *zerolog.Event, _ zerolog.Level, message string) {
 		if message == "Failed to decrypt event" {
@@ -26,9 +26,9 @@ func filterCryptoLogger(log zerolog.Logger) zerolog.Logger {
 	}))
 }
 
-// initCrypto wires mautrix's cryptohelper to the shared PocketBase database.
-// The helper creates its own tables inside data.db, so a PocketBase backup
-// snapshot includes the Olm account and all Megolm sessions.
+// initCrypto wires the protocol crypto helper to PocketBase's data.db. The
+// helper creates its key tables inside that database, so a normal PocketBase
+// backup includes the Olm account and all Megolm sessions.
 func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	if !b.cfg.Matrix.E2EE {
 		if b.cfg.Matrix.RequireE2EE {
@@ -56,7 +56,7 @@ func (b *Bot) initCrypto(ctx context.Context, cli *mautrix.Client) error {
 	}
 	// Pass the concrete crypto store instead of the shared dbutil.Database.
 	// cryptohelper then treats the store as unmanaged and its Close method
-	// never closes the database owned by pbutil.
+	// never closes PocketBase's underlying database pool.
 	cli.Log = filterCryptoLogger(cli.Log)
 	helper, err := cryptohelper.NewCryptoHelper(cli, b.cfg.Matrix.PickleKey, store)
 	if err != nil {
@@ -125,6 +125,9 @@ func (b *Bot) handleDecryptError(evt *event.Event, err error, resetAt time.Time)
 		logger.Debug().Msg("ignoring undecryptable event from before local E2EE state reset")
 		return
 	}
+	if b.cfg != nil && b.cfg.Matrix.UsesTransactions() && evt.ID != "" {
+		b.queuePendingDecrypt(evt)
+	}
 	// Keep the warning for events that should be decryptable with the current
 	// crypto state.
 	logger.Warn().Msg("failed to decrypt event")
@@ -148,24 +151,76 @@ func (b *Bot) cryptoFailure(ctx context.Context, cli *mautrix.Client, err error)
 func (b *Bot) IsEncrypted(roomID id.RoomID) bool {
 	b.roomsMu.RLock()
 	info, known := b.rooms[roomID]
+	fresh := b.metadataFresh[roomID]
 	encrypted := known && info != nil && (info.Encrypted || IsHydrationBlocked(*info))
 	b.roomsMu.RUnlock()
 	if encrypted {
 		return true
 	}
+	if !known || !fresh || !b.Ready() {
+		// Unknown, stale or not-yet-hydrated rooms must never be treated as
+		// plaintext-safe. A reconnect can change encryption state at any time.
+		return true
+	}
 	crypto := b.Crypto()
 	if crypto == nil {
-		// Without E2EE we can only trust a known unencrypted room. An unknown
-		// room fails closed instead of risking a plaintext send.
-		return !known
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	enc, err := crypto.Machine().StateStore.IsEncrypted(ctx, roomID)
 	if err != nil {
-		// Fail closed: an unreadable state store must never turn an unknown room
-		// into a plaintext send.
 		return true
 	}
 	return enc
+}
+
+func (b *Bot) queuePendingDecrypt(evt *event.Event) {
+	if evt == nil || evt.ID == "" {
+		return
+	}
+	b.pendingDecryptMu.Lock()
+	defer b.pendingDecryptMu.Unlock()
+	if b.pendingDecrypt == nil {
+		b.pendingDecrypt = make(map[id.EventID]pendingDecryptEvent)
+	}
+	if len(b.pendingDecrypt) >= 512 {
+		// Drop the oldest queued event to keep memory bounded.
+		var oldestID id.EventID
+		var oldest time.Time
+		for id, item := range b.pendingDecrypt {
+			if oldestID == "" || item.queued.Before(oldest) {
+				oldestID, oldest = id, item.queued
+			}
+		}
+		if oldestID != "" {
+			delete(b.pendingDecrypt, oldestID)
+		}
+	}
+	b.pendingDecrypt[evt.ID] = pendingDecryptEvent{evt: evt, queued: time.Now()}
+}
+
+func (b *Bot) retryPendingDecrypts(ctx context.Context) {
+	helper := b.Crypto()
+	if helper == nil {
+		return
+	}
+	var retry []*event.Event
+	b.pendingDecryptMu.Lock()
+	if len(b.pendingDecrypt) > 0 {
+		now := time.Now()
+		for id, item := range b.pendingDecrypt {
+			delete(b.pendingDecrypt, id)
+			if now.Sub(item.queued) <= 5*time.Minute {
+				retry = append(retry, item.evt)
+			}
+		}
+	}
+	b.pendingDecryptMu.Unlock()
+	for _, evt := range retry {
+		if ctx.Err() != nil {
+			return
+		}
+		helper.HandleEncrypted(ctx, evt)
+	}
 }

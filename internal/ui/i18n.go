@@ -193,7 +193,7 @@ var (
 			"status.operational":            "Betriebsbereit",
 			"status.degraded":               "Beeinträchtigt",
 			"status.title":                  "Status",
-			"status.eyebrow":                "Public availability",
+			"status.eyebrow":                "Öffentliche Verfügbarkeit",
 			"status.intro":                  "Aktuelle öffentliche Verfügbarkeit von Butler.",
 			"status.operationalMessage":     "Butler arbeitet normal.",
 			"status.degradedMessage":        "Butler ist derzeit beeinträchtigt. Einige Funktionen sind möglicherweise nicht verfügbar.",

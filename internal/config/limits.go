@@ -33,8 +33,13 @@ func ValidSpaceMaxDepth(v int) bool {
 	return v >= MinSpaceMaxDepth && v <= MaxSpaceMaxDepth
 }
 
-func ValidRetentionInboxDays(v int) bool {
-	return v >= 0
+const (
+	MinRetentionHours = 1
+	MaxRetentionHours = 24 * 365
+)
+
+func ValidRetentionHours(v int) bool {
+	return v >= MinRetentionHours && v <= MaxRetentionHours
 }
 
 func ValidDirectoryRefreshSeconds(v int) bool {

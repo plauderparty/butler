@@ -4,8 +4,9 @@ package framework
 
 import (
 	"context"
-
+	"errors"
 	"github.com/plauderparty/butler/internal/framework/store"
+	"github.com/plauderparty/butler/internal/matrix"
 )
 
 // ErrScheduledExists means the feature already has a pending obligation with
@@ -20,12 +21,29 @@ type ScheduledMessage = store.ScheduledMessage
 // ScheduledMessagesAPI is the feature-scoped durable schedule. The framework
 // wakes due rows, builds the Matrix mention and transfers them to the outbox.
 type ScheduledMessagesAPI struct {
+	bot     *matrix.Bot
 	store   *store.Store
 	feature string
 }
 
 func (a *ScheduledMessagesAPI) Put(ctx context.Context, message ScheduledMessage) error {
 	message.Feature = a.feature
+	if message.RoomID == "" || message.Recipient == "" {
+		return errors.New("scheduled message requires room and recipient")
+	}
+	if a.bot != nil && (a.bot.IsProtectedRoom(message.RoomID) || a.bot.IsProtectedUser(message.Recipient)) {
+		return ErrProtectedRoom
+	}
+	if a.bot != nil && a.bot.Ready() {
+		if protected, err := a.bot.HasProtectedMember(ctx, message.RoomID); err != nil {
+			return err
+		} else if protected {
+			return ErrProtectedRoom
+		}
+	}
+	if len(message.Text) > 4000 || len(message.Lead) > 200 {
+		return errors.New("scheduled message text is too long")
+	}
 	return a.store.PutScheduled(ctx, message)
 }
 

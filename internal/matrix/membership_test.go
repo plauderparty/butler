@@ -27,6 +27,8 @@ func TestRefreshMemberUsesLiveState(t *testing.T) {
 	roomID := id.RoomID("!room:example.org")
 	userID := id.UserID("@alice:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	b.members[roomID] = map[id.UserID]MemberState{userID: {Membership: event.MembershipJoin}}
 
 	state, known, err := b.RefreshMember(context.Background(), roomID, userID)
@@ -55,6 +57,8 @@ func TestRefreshMemberClearsAbsentStaleMember(t *testing.T) {
 	roomID := id.RoomID("!room:example.org")
 	userID := id.UserID("@alice:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	b.members[roomID] = map[id.UserID]MemberState{userID: {Membership: event.MembershipJoin}}
 	_, known, err := b.RefreshMember(context.Background(), roomID, userID)
 	if err != nil {
@@ -93,7 +97,11 @@ func TestReconcileMemberCacheReplacesStaleMembersOnce(t *testing.T) {
 	bob := id.UserID("@bob:example.org")
 	stale := id.UserID("@stale:example.org")
 	b.rooms[joined] = &RoomInfo{RoomID: joined, Type: pb.RoomTypeRoom, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(joined)
+	b.markMembersComplete(joined)
 	b.rooms[left] = &RoomInfo{RoomID: left, Type: pb.RoomTypeRoom, Membership: event.MembershipLeave}
+	b.markRoomMetadataFresh(left)
+	b.markMembersComplete(left)
 	b.members[joined] = map[id.UserID]MemberState{
 		alice: {Membership: event.MembershipLeave},
 		stale: {Membership: event.MembershipJoin},

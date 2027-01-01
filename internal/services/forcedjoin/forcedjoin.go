@@ -73,7 +73,14 @@ type Service struct {
 }
 
 func New(bot *matrix.Bot) *Service {
-	return &Service{bot: bot, ttl: 5 * time.Minute}
+	s := &Service{bot: bot, ttl: 5 * time.Minute}
+	if bot != nil {
+		bot.OnConnected(func(context.Context) error {
+			s.Invalidate()
+			return nil
+		})
+	}
+	return s
 }
 
 // Availability probes the configured homeserver. The result is cached briefly.
@@ -92,10 +99,15 @@ func (s *Service) Availability(ctx context.Context) (bool, error) {
 
 func (s *Service) storeProbe(ok bool, err error) {
 	s.mu.Lock()
-	s.checkedAt = time.Now()
+	defer s.mu.Unlock()
 	s.available = ok
 	s.err = err
-	s.mu.Unlock()
+	if err != nil && !IsCapabilityError(err) {
+		// Transport/5xx errors are transient and must not poison the cache.
+		s.checkedAt = time.Time{}
+		return
+	}
+	s.checkedAt = time.Now()
 }
 
 func (s *Service) Invalidate() {

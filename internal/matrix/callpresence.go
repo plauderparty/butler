@@ -70,8 +70,13 @@ func applyRTCSlotStateEvent(info *RoomInfo, evt *event.Event, stateKey string) b
 	if info.CallSlots == nil {
 		info.CallSlots = make(map[string]CallSlot)
 	}
-	if current, exists := info.CallSlots[stateKey]; exists && current == slot {
-		return false
+	if current, exists := info.CallSlots[stateKey]; exists {
+		if current.Timestamp > slot.Timestamp {
+			return false
+		}
+		if current == slot {
+			return false
+		}
 	}
 	info.CallSlots[stateKey] = slot
 	return true
@@ -94,7 +99,7 @@ func parseRTCSlot(evt *event.Event, stateKey string) (CallSlot, bool) {
 	if !validRTCSlotID(stateKey, appType) {
 		return CallSlot{}, false
 	}
-	slot := CallSlot{ApplicationType: appType}
+	slot := CallSlot{ApplicationType: appType, Timestamp: evt.Timestamp}
 	if encryptionValue, exists := raw["encryption"]; exists {
 		encryption, ok := encryptionValue.(map[string]any)
 		if !ok || encryption == nil {

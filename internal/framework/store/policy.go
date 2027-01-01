@@ -128,20 +128,22 @@ func (s *Store) UpdatePolicy(
 }
 
 func (s *Store) DeletePolicy(ctx context.Context, feature string, roomID id.RoomID) error {
-	rec, err := s.app.WithContext(ctx).FindFirstRecordByFilter(pb.CollectionFeaturePolicies, policyFilter,
-		dbx.Params{"f": feature, "r": string(roomID)})
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	return s.app.WithContext(ctx).RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindFirstRecordByFilter(pb.CollectionFeaturePolicies, policyFilter,
+			dbx.Params{"f": feature, "r": string(roomID)})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
 		}
-		return err
-	}
-	return s.app.WithContext(ctx).Delete(rec)
+		return tx.Delete(rec)
+	})
 }
 
 func (s *Store) ListPolicies(ctx context.Context, feature string) ([]Policy, error) {
-	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionFeaturePolicies,
-		pb.Eq(pb.FieldFeature, "f"), pb.FieldPolicyRoomID, 1000, 0, dbx.Params{"f": feature})
+	records, err := listAllRecords(ctx, s.app, pb.CollectionFeaturePolicies,
+		pb.Eq(pb.FieldFeature, "f"), pb.FieldPolicyRoomID, dbx.Params{"f": feature})
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +163,16 @@ func policyFromRecord(rec *core.Record) Policy {
 		ChangedBy: id.UserID(rec.GetString(pb.FieldChangedBy)),
 	}
 	if data, err := recordutil.FieldJSON(rec, pb.FieldPolicyCommands); err == nil && len(data) > 0 {
-		_ = json.Unmarshal(data, &p.Commands)
+		if err := json.Unmarshal(data, &p.Commands); err != nil {
+			// A corrupt allowlist must fail closed rather than widening access:
+			// keep a non-nil slice that matches no command.
+			p.Commands = []string{"__corrupt_policy__"}
+		}
+	}
+	if !validPolicyChat(p.Chat) {
+		p.Allowed = false
+		p.Commands = []string{"__corrupt_policy__"}
+		p.Chat = pb.PolicyChatDeny
 	}
 	if at := pb.TimeOf(rec, pb.FieldChangedAt); !at.IsZero() {
 		p.ChangedAt = at.UTC().Format("2006-01-02 15:04 UTC")

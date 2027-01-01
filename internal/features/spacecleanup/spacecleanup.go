@@ -185,6 +185,39 @@ func (f *Feature) cmdPrune(ctx context.Context, c *framework.CommandContext) (fr
 			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + ctx.Err().Error()})
 			continue
 		}
+		// Revalidate the finding immediately before mutating; a scan result can
+		// become stale while a long prune is running.
+		if !f.host.Authorize(ctx, c.Actor, framework.KindSpace, finding.ParentID, framework.Owner) {
+			skipped++
+			outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "skipped: you are no longer an owner of the parent Space"})
+			continue
+		}
+		switch finding.Kind {
+		case kindTombstoned:
+			if err := f.host.Rooms().RefreshMetadata(ctx, finding.ChildID); err != nil {
+				skipped++
+				outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "skipped: child state could not be refreshed"})
+				continue
+			}
+			if info, ok := f.host.Rooms().Info(finding.ChildID); !ok || info.UpgradedTo == "" {
+				skipped++
+				outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "skipped: child is no longer tombstoned"})
+				continue
+			}
+		case kindMissing:
+			exists, err := f.host.Members().RoomExists(ctx, finding.ChildID)
+			if err != nil {
+				failed++
+				lastErr = err
+				outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "failed: " + err.Error()})
+				continue
+			}
+			if exists {
+				skipped++
+				outcomes = append(outcomes, pruneOutcome{Finding: finding, Status: "skipped: child room now exists"})
+				continue
+			}
+		}
 		if finding.NeedsElevation {
 			if err := elevationErrors[finding.ParentID]; err != nil {
 				failed++
@@ -359,6 +392,11 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 						CanRemove: capability.canRemove(), NeedsElevation: capability.needsElevation(),
 						SkipReason: capability.skipReason,
 					})
+				} else {
+					result.Notes = append(result.Notes, treeNote{
+						SpaceID: child.RoomID, SpaceLabel: framework.RoomLabel(info),
+						Reason: "existing child is not joined by Butler; its kind and descendants could not be verified",
+					})
 				}
 			}
 		}
@@ -386,7 +424,7 @@ func (f *Feature) scan(ctx context.Context, rootID id.RoomID, actor id.UserID) (
 
 func (f *Feature) parentCapability(ctx context.Context, spaceID id.RoomID, actor id.UserID, info framework.RoomInfo) parentCapability {
 	capability := parentCapability{
-		actorOwner: f.host.Authorize(actor, framework.KindSpace, spaceID, framework.Owner),
+		actorOwner: f.host.Authorize(ctx, actor, framework.KindSpace, spaceID, framework.Owner),
 		botCanEdit: canEditSpaceChildren(info, f.host.UserID()),
 	}
 	if !capability.actorOwner {

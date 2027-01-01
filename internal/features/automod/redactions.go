@@ -61,7 +61,7 @@ func (f *Feature) runRedaction(ctx context.Context, task *actionTask) {
 		f.log.Warn().Err(err).Msg("failed to record automod redaction obligation")
 		return
 	}
-	if err := f.host.Jobs(queueRedact).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
+	if _, err := f.host.Jobs(queueRedact).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
 		f.log.Warn().Err(err).Msg("failed to enqueue automod redaction obligation")
 	}
 }
@@ -77,7 +77,7 @@ func (f *Feature) ensureRedactionJobs(ctx context.Context) {
 		if json.Unmarshal(doc.Value, &obligation) != nil || obligation.ID == "" || obligation.ID != doc.Key {
 			continue
 		}
-		if err := f.host.Jobs(queueRedact).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
+		if _, err := f.host.Jobs(queueRedact).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
 			f.log.Warn().Err(err).Str("obligation", obligation.ID).Msg("failed to ensure automod redaction job")
 		}
 	}

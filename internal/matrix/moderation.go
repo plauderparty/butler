@@ -133,6 +133,9 @@ func (b *Bot) RoomMessages(ctx context.Context, roomID id.RoomID, from string, l
 		if evt == nil {
 			continue
 		}
+		if evt.RoomID == "" {
+			evt.RoomID = roomID
+		}
 		out = append(out, HistoryEvent{
 			ID:        evt.ID,
 			RoomID:    evt.RoomID,

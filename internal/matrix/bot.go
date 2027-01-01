@@ -26,7 +26,6 @@ import (
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/pb"
-	"github.com/plauderparty/butler/internal/pbutil"
 )
 
 // Sink receives live message events that may be commands.
@@ -39,11 +38,15 @@ type MemberState struct {
 	DisplayName string
 }
 
+type pendingDecryptEvent struct {
+	evt    *event.Event
+	queued time.Time
+}
+
 type Bot struct {
 	cfg *config.Config
 	app core.App
 	log zerolog.Logger
-	mdb *pbutil.DB
 
 	service           *appservice.Service
 	clientMu          sync.RWMutex
@@ -58,15 +61,23 @@ type Bot struct {
 	settingsMu sync.RWMutex
 	settings   pb.Settings
 
-	roomsMu    sync.RWMutex
-	rooms      map[id.RoomID]*RoomInfo
-	staleRooms map[id.RoomID]struct{}
-	members    map[id.RoomID]map[id.UserID]MemberState
+	protectedUsers  []id.UserID
+	directMu        sync.RWMutex
+	directRooms     map[id.RoomID]bool
+	roomsMu         sync.RWMutex
+	rooms           map[id.RoomID]*RoomInfo
+	members         map[id.RoomID]map[id.UserID]MemberState
+	membersComplete map[id.RoomID]bool
+	metadataFresh   map[id.RoomID]bool
+	roomGen         map[id.RoomID]uint64
 
 	quarantineMu  sync.RWMutex
 	quarantined   map[id.RoomID]string
 	intentionalMu sync.Mutex
 	intentional   map[id.RoomID]time.Time
+
+	pendingDecryptMu sync.Mutex
+	pendingDecrypt   map[id.EventID]pendingDecryptEvent
 
 	sink            Sink
 	messageObserver MessageObserver
@@ -95,7 +106,7 @@ type Bot struct {
 	closed atomic.Bool
 }
 
-func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (*Bot, error) {
+func New(cfg *config.Config, app core.App, log zerolog.Logger) (*Bot, error) {
 	settings, err := pb.LoadSettings(app, cfg)
 	if err != nil {
 		return nil, err
@@ -108,24 +119,27 @@ func New(cfg *config.Config, app core.App, mdb *pbutil.DB, log zerolog.Logger) (
 		SocketMode:       cfg.Matrix.AppserviceSocketMode,
 		Transactions:     cfg.Matrix.UsesTransactions(),
 		E2EE:             cfg.Matrix.E2EE,
-	}, mdb.Database(), logger)
+	}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("matrix appservice: %w", err)
 	}
 	b := &Bot{
-		cfg:         cfg,
-		service:     svc,
-		app:         app,
-		mdb:         mdb,
-		log:         logger,
-		settings:    settings,
-		rooms:       make(map[id.RoomID]*RoomInfo),
-		staleRooms:  make(map[id.RoomID]struct{}),
-		members:     make(map[id.RoomID]map[id.UserID]MemberState),
-		quarantined: make(map[id.RoomID]string),
-		intentional: make(map[id.RoomID]time.Time),
+		cfg:             cfg,
+		service:         svc,
+		app:             app,
+		log:             logger,
+		settings:        settings,
+		directRooms:     make(map[id.RoomID]bool),
+		rooms:           make(map[id.RoomID]*RoomInfo),
+		members:         make(map[id.RoomID]map[id.UserID]MemberState),
+		membersComplete: make(map[id.RoomID]bool),
+		metadataFresh:   make(map[id.RoomID]bool),
+		roomGen:         make(map[id.RoomID]uint64),
+		quarantined:     make(map[id.RoomID]string),
+		intentional:     make(map[id.RoomID]time.Time),
 	}
 	b.syncErr.Store("")
+	b.protectedUsers = b.buildProtectedUsers()
 	b.processor = newAppserviceProcessor(b)
 	if cfg.Matrix.UsesTransactions() {
 		b.service.SetTransactionHandler(b.processTransaction)
@@ -229,8 +243,8 @@ func (b *Bot) closeCrypto() {
 	b.cryptoReady.Store(false)
 	b.cryptoMu.Unlock()
 	if helper != nil {
-		// The helper uses an unmanaged crypto store over pbutil's shared
-		// database handle, so Close does not release the database connection.
+		// The crypto store is unmanaged and shares PocketBase's connection
+		// pool, so closing the helper does not close the database itself.
 		if err := helper.Close(); err != nil {
 			b.log.Warn().Err(err).Msg("closing crypto helper")
 		}
@@ -304,6 +318,7 @@ func (b *Bot) Start(parent context.Context) error {
 		cancel()
 		return err
 	}
+	b.outbox.Recover(ctx)
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
@@ -388,8 +403,12 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.service.SetConnected(true)
 	b.connErr.Store("")
 	b.runConnectedHooks(ctx)
-	b.reconcileJoinedRooms(ctx)
-	b.reconcileMemberCache(ctx)
+	if err := b.reconcileJoinedRooms(ctx); err != nil {
+		return err
+	}
+	if err := b.reconcileMemberCache(ctx); err != nil {
+		return err
+	}
 	b.cacheReady.Store(true)
 	b.refreshStartupCallPresence(ctx)
 	b.runReadyHooks(ctx)
@@ -555,6 +574,9 @@ func (b *Bot) runSync(ctx context.Context, cli *mautrix.Client) error {
 }
 
 func (b *Bot) processSyncBatch(ctx context.Context, cli *mautrix.Client, resp *mautrix.RespSync, since string) error {
+	if since == "" {
+		ctx = withReplayEventContext(ctx)
+	}
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		lastErr = cli.Syncer.ProcessResponse(ctx, resp, since)

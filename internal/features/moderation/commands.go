@@ -47,7 +47,7 @@ func (f *Feature) cmdBan(ctx context.Context, c *framework.CommandContext) (fram
 	}
 	text := fmt.Sprintf("Ban recorded for %s in %s (%s).\nRooms banned now: %d; already banned: %d; unavailable: %d; failed: %d.",
 		userID, f.host.TargetLabel(framework.Target{Kind: kind, ID: scopeID}), until, applied, already, skipped, failed)
-	if failed > 0 {
+	if failed > 0 || lastErr != nil {
 		text += "\nSome rooms failed; Butler will retry the policy."
 		if lastErr != nil {
 			text += " Last error: " + lastErr.Error()
@@ -122,7 +122,7 @@ func (f *Feature) cmdKick(ctx context.Context, c *framework.CommandContext) (fra
 	f.Wake()
 	text := fmt.Sprintf("Space kick recorded for %s in %s.\nRemoved now: %d; unavailable: %d; failed: %d. Automatic enrollment is blocked until this user returns or a moderator clears the restriction.",
 		userID, f.host.TargetLabel(framework.Target{Kind: kind, ID: scopeID}), removed, skipped, failed)
-	if lastErr != nil && failed > 0 {
+	if lastErr != nil {
 		text += "\nLast error: " + lastErr.Error()
 	}
 	return framework.Response{Text: text}, nil
@@ -186,6 +186,9 @@ func (f *Feature) cmdUnban(ctx context.Context, c *framework.CommandContext) (fr
 		}
 	}
 	f.Wake()
+	if removed == 0 && pending > 0 {
+		return framework.Response{Text: fmt.Sprintf("%d ban withdrawal(s) could not finish yet and will be retried; nothing was confirmed lifted.", pending)}, nil
+	}
 	if removed == 0 {
 		return framework.Response{Text: "No matching Butler moderation ban was found; nothing changed."}, nil
 	}
@@ -284,8 +287,12 @@ func parseFlexiblePeriod(raw string) (time.Duration, error) {
 	if suffix == "m" {
 		return 0, errors.New("1m is ambiguous; use min for minutes or mo/30d for a month")
 	}
+	const maxPeriod = 10 * 365 * 24 * time.Hour
 	for _, unit := range units[:len(units)-1] {
 		if suffix == unit.suffix {
+			if unit.d <= 0 || time.Duration(n) > maxPeriod/unit.d {
+				return 0, errors.New("cleanup period is too large")
+			}
 			return time.Duration(n) * unit.d, nil
 		}
 	}
@@ -335,23 +342,38 @@ func (f *Feature) cmdRestore(ctx context.Context, c *framework.CommandContext) (
 	if err != nil {
 		return framework.Response{}, err
 	}
-	removed := 0
+	removed, failed := 0, 0
+	var lastErr error
 	for _, policy := range kicks {
 		if policy.UserID == userID && policy.ScopeKind == kind && policy.ScopeID == scopeID {
 			if err := f.host.Moderation().DeletePolicy(ctx, policy.ID); err == nil {
 				removed++
+			} else {
+				failed++
+				lastErr = err
 			}
 		}
 	}
 	f.Wake()
+	if removed == 0 && failed > 0 {
+		return framework.Response{}, fmt.Errorf("clear kick restriction: %w", lastErr)
+	}
 	if removed == 0 {
 		return framework.Response{Text: "No matching kick restriction was found; nothing changed."}, nil
 	}
-	return framework.Response{Text: fmt.Sprintf("Cleared %d kick restriction(s) for %s in %s. Automatic enrollment may resume; no rooms were joined automatically.", removed, userID, f.host.Label(kind, scopeID))}, nil
+	text := fmt.Sprintf("Cleared %d kick restriction(s) for %s in %s. Automatic enrollment may resume; no rooms were joined automatically.", removed, userID, f.host.Label(kind, scopeID))
+	if failed > 0 {
+		text += fmt.Sprintf("\n%d restriction(s) could not be cleared and remain active.", failed)
+	}
+	return framework.Response{Text: text}, nil
 }
 
 func (f *Feature) cmdCleanup(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	userID, rooms, period, err := f.cleanupInput(ctx, c)
+	if err != nil {
+		return framework.Response{}, err
+	}
+	kind, scopeID, err := f.scope(c)
 	if err != nil {
 		return framework.Response{}, err
 	}
@@ -360,7 +382,7 @@ func (f *Feature) cmdCleanup(ctx context.Context, c *framework.CommandContext) (
 	if period >= 0 {
 		start = now.Add(-period)
 	}
-	if err := f.startCleanup(ctx, rooms, userID, c.Actor, start, now, f.baseReason(), c.SourceRoom); err != nil {
+	if err := f.startCleanup(ctx, kind, scopeID, userID, c.Actor, start, now, f.baseReason(), c.SourceRoom); err != nil {
 		return framework.Response{}, err
 	}
 	window := "all accessible history"
@@ -478,7 +500,7 @@ func (f *Feature) onFollowUp(ctx context.Context, actor id.UserID, roomID id.Roo
 	f.mu.Lock()
 	delete(f.pending, key)
 	f.mu.Unlock()
-	if err := f.startCleanup(ctx, prompt.Rooms, prompt.UserID, actor, start, prompt.EndAt, prompt.Reason, roomID); err != nil {
+	if err := f.startCleanup(ctx, prompt.ScopeKind, prompt.ScopeID, prompt.UserID, actor, start, prompt.EndAt, prompt.Reason, roomID); err != nil {
 		return true, "Could not queue message cleanup: " + err.Error()
 	}
 	return true, fmt.Sprintf("Message cleanup queued for %s across %d room(s).", prompt.UserID, len(prompt.Rooms))

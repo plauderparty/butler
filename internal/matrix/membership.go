@@ -90,18 +90,31 @@ func (b *Bot) replaceRoomMembers(roomID id.RoomID, next map[id.UserID]MemberStat
 	if next == nil {
 		next = make(map[id.UserID]MemberState)
 	}
+	if b.membersComplete == nil {
+		b.membersComplete = make(map[id.RoomID]bool)
+	}
 	b.mutateRoom(roomID, func(info *RoomInfo) {
 		b.members[roomID] = next
+		b.membersComplete[roomID] = true
 		info.MemberCount = countJoinedMembers(next)
 	})
 }
 
+func (b *Bot) markMembersComplete(roomID id.RoomID) {
+	b.roomsMu.Lock()
+	if b.membersComplete == nil {
+		b.membersComplete = make(map[id.RoomID]bool)
+	}
+	b.membersComplete[roomID] = true
+	b.roomsMu.Unlock()
+}
+
 // reconcileMemberCache refreshes membership from the homeserver once after a
 // connection is established. Subsequent changes arrive through normal events.
-func (b *Bot) reconcileMemberCache(ctx context.Context) {
+func (b *Bot) reconcileMemberCache(ctx context.Context) error {
 	cli := b.Client()
 	if cli == nil {
-		return
+		return errors.New("matrix client is not connected")
 	}
 	roomIDs := b.RoomIDs()
 	joined := make([]id.RoomID, 0, len(roomIDs))
@@ -110,18 +123,28 @@ func (b *Bot) reconcileMemberCache(ctx context.Context) {
 			joined = append(joined, roomID)
 		}
 	}
+	var firstErr error
 	for _, roomID := range joined {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		roomCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		resp, err := cli.Members(roomCtx, roomID)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return ctx.Err()
 			}
 			b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to refresh room members")
+			b.roomsMu.Lock()
+			b.membersComplete[roomID] = false
+			b.roomsMu.Unlock()
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if resp == nil {
 			continue
 		}
 		next := make(map[id.UserID]MemberState, len(resp.Chunk))
@@ -140,4 +163,5 @@ func (b *Bot) reconcileMemberCache(ctx context.Context) {
 		}
 		b.replaceRoomMembers(roomID, next)
 	}
+	return firstErr
 }

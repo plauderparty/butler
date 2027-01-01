@@ -22,6 +22,9 @@ var (
 	// ErrProtectedRoom is returned for every feature-facing operation on a
 	// room containing a protected account. Such rooms are never manageable.
 	ErrProtectedRoom = errors.New("this room is reserved for server administration and unavailable to Butler")
+	// ErrProtectedUser is returned when a target or recipient is a sealed
+	// protected account.
+	ErrProtectedUser = errors.New("this account is protected and unavailable to Butler")
 )
 
 // RoomsAPI exposes read-only room state and bounded refresh operations.
@@ -198,6 +201,9 @@ func (r *RoomsAPI) Hierarchy(ctx context.Context, roomID id.RoomID, maxDepth int
 		}
 		allowed := make([]id.RoomID, 0, len(chunk.AllowedRoomIDs))
 		for _, allowedRoom := range chunk.AllowedRoomIDs {
+			if r.Protected(id.RoomID(allowedRoom)) {
+				continue
+			}
 			allowed = append(allowed, id.RoomID(allowedRoom))
 		}
 		roomType := RoomTypeRoom
@@ -306,6 +312,9 @@ type ActionsAPI struct {
 // CreateRoom creates a room with framework-enforced creator power levels and
 // hydrates its state into the shared cache.
 func (a *ActionsAPI) CreateRoom(ctx context.Context, req RoomCreateRequest) (id.RoomID, error) {
+	if a.bot.IsProtectedUser(req.Owner) {
+		return "", ErrProtectedUser
+	}
 	for _, roomID := range req.AllowedRoomIDs {
 		if a.bot.IsProtectedRoom(roomID) {
 			return "", ErrProtectedRoom
@@ -337,7 +346,24 @@ func (a *ActionsAPI) KickUser(ctx context.Context, roomID id.RoomID, userID id.U
 	if a.deny(roomID) {
 		return ErrProtectedRoom
 	}
+	if a.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	return a.bot.KickUser(ctx, roomID, userID, reason)
+}
+
+// SetRoomState writes one state event into a room Butler can manage. It is
+// protected by the same sealing checks as every other mutation.
+func (a *ActionsAPI) SetRoomState(ctx context.Context, roomID id.RoomID, eventType, stateKey string, content map[string]any) error {
+	if a.bot.IsProtectedRoom(roomID) {
+		return ErrProtectedRoom
+	}
+	if protected, err := a.bot.HasProtectedMember(ctx, roomID); err != nil {
+		return err
+	} else if protected {
+		return ErrProtectedRoom
+	}
+	return a.bot.SetRoomStateContent(ctx, roomID, eventType, stateKey, content)
 }
 
 // AddSpaceChild adds a reciprocal parent/child Space link.
@@ -386,6 +412,9 @@ func (a *ActionsAPI) Invite(ctx context.Context, roomID id.RoomID, userID id.Use
 	if a.deny(roomID) {
 		return ErrProtectedRoom
 	}
+	if userID == "" || a.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	return a.bot.InviteUser(ctx, roomID, userID, reason)
 }
 
@@ -423,12 +452,18 @@ func (m *MembersAPI) JoinLocalUser(ctx context.Context, roomID id.RoomID, userID
 	if m.bot.IsProtectedRoom(roomID) {
 		return ErrProtectedRoom
 	}
+	if userID == "" || m.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	return m.forced.JoinLocalUser(ctx, roomID, userID, via...)
 }
 
 func (m *MembersAPI) MakeRoomAdmin(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
 	if m.bot.IsProtectedRoom(roomID) {
 		return ErrProtectedRoom
+	}
+	if userID == "" || m.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
 	}
 	return m.forced.MakeRoomAdmin(ctx, roomID, userID)
 }

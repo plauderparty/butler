@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -32,9 +33,14 @@ type Feature struct {
 	host *framework.Host
 	wake chan struct{}
 	log  zerolog.Logger
+
+	markerMu    sync.Mutex
+	publicCalls map[id.RoomID]bool
 }
 
-func New() *Feature { return &Feature{} }
+func New() *Feature {
+	return &Feature{publicCalls: make(map[id.RoomID]bool)}
+}
 
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
@@ -160,10 +166,17 @@ func (f *Feature) cmdJoin(ctx context.Context, c *framework.CommandContext) (fra
 	if userArg == "" {
 		cache := f.spaceCache(ctx, c.Target.ID)
 		members := f.eligibleMembers(cache)
-		f.enqueueSpaceCache(ctx, c.Target.ID, cache)
+		if !cache.complete {
+			return framework.Response{}, errors.New("the Space hierarchy is incomplete; try again when Matrix state is fully available")
+		}
+		queued, total, queueErr := f.enqueueSpaceCache(ctx, c.Target.ID, cache)
 		f.Wake()
-		return framework.Response{Text: fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d",
-			f.host.TargetLabel(c.Target), len(cache.targets), len(members))}, nil
+		text := fmt.Sprintf("Member-follow join queued for all eligible members in %s\nTargets: %d\nMembers: %d\nNewly queued: %d of %d",
+			f.host.TargetLabel(c.Target), len(cache.targets), len(members), queued, total)
+		if queueErr != nil {
+			text += "\nSome jobs could not be queued: " + queueErr.Error()
+		}
+		return framework.Response{Text: text}, nil
 	}
 	userID, ok := framework.NormalizeUserID(userArg, string(f.host.UserID()))
 	if !ok {
@@ -284,6 +297,9 @@ func (f *Feature) run(ctx context.Context) {
 		Initial:  time.Second,
 		Debounce: 300 * time.Millisecond,
 	}, func(cycleCtx context.Context) {
+		if !f.host.Ready() {
+			return
+		}
 		f.reconcile(cycleCtx)
 		f.processJobs(cycleCtx)
 	})
@@ -307,7 +323,9 @@ func (f *Feature) reconcile(ctx context.Context) {
 		}
 		cache := f.spaceCache(ctx, st.TargetID)
 		caches[st.TargetID] = cache
-		f.enqueueSpaceCache(ctx, st.TargetID, cache)
+		if cache.complete {
+			_, _, _ = f.enqueueSpaceCache(ctx, st.TargetID, cache)
+		}
 	}
 	f.cleanupJobs(ctx, enabled, caches)
 }
@@ -332,8 +350,24 @@ func (f *Feature) cleanupJobs(ctx context.Context, enabled map[id.RoomID]bool, c
 			continue
 		}
 		cache, ok := caches[spaceID]
-		if !enabled[spaceID] || !ok || !cache.targets[roomID] {
-			f.deleteJob(ctx, job, "space, target or feature is no longer enabled")
+		if !enabled[spaceID] {
+			f.deleteJob(ctx, job, "space or feature is no longer enabled")
+			continue
+		}
+		if !ok || !cache.complete {
+			// Unavailable or truncated hierarchy is not proof that the target
+			// disappeared; keep the obligation for the next complete scan.
+			continue
+		}
+		if !cache.targets[roomID] {
+			if cache.unverified {
+				if info, ok := f.host.Rooms().Info(roomID); !ok || info.Membership != event.MembershipJoin {
+					// An untraversed child may hide this target; keep the job
+					// until the hierarchy is fully verifiable.
+					continue
+				}
+			}
+			f.deleteJob(ctx, job, "target is no longer enabled")
 			continue
 		}
 		eligible, err := f.memberOfSpaceTreeLive(ctx, userID, cache)
@@ -352,8 +386,10 @@ func (f *Feature) cleanupJobs(ctx context.Context, enabled map[id.RoomID]bool, c
 // sub-Spaces whose joined members are eligible, and all verified target
 // channels and declared target sub-Spaces.
 type spaceCache struct {
-	targets map[id.RoomID]bool
-	spaces  []id.RoomID
+	targets    map[id.RoomID]bool
+	spaces     []id.RoomID
+	complete   bool
+	unverified bool
 }
 
 func (c *spaceCache) sortedTargets() []id.RoomID {
@@ -365,6 +401,25 @@ func (c *spaceCache) sortedTargets() []id.RoomID {
 	return targets
 }
 
+func (f *Feature) cachedPublicCall(roomID id.RoomID) (bool, bool) {
+	f.markerMu.Lock()
+	defer f.markerMu.Unlock()
+	if f.publicCalls == nil {
+		return false, false
+	}
+	value, ok := f.publicCalls[roomID]
+	return value, ok
+}
+
+func (f *Feature) cachePublicCall(roomID id.RoomID, public bool) {
+	f.markerMu.Lock()
+	defer f.markerMu.Unlock()
+	if f.publicCalls == nil || len(f.publicCalls) >= 4096 {
+		f.publicCalls = make(map[id.RoomID]bool)
+	}
+	f.publicCalls[roomID] = public
+}
+
 func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache {
 	c := &spaceCache{targets: make(map[id.RoomID]bool)}
 	root, ok := f.host.Rooms().Info(spaceID)
@@ -373,9 +428,14 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 	}
 	c.spaces = append(c.spaces, spaceID)
 	c.targets[spaceID] = true
-	f.host.Spaces().Walk(ctx, spaceID, func(item framework.WalkItem) bool {
+	unverified := false
+	walkComplete := f.host.Spaces().Walk(ctx, spaceID, func(item framework.WalkItem) bool {
 		child := item.Child
-		if !child.Known || child.Info.Membership != event.MembershipJoin {
+		if !child.Known {
+			unverified = true
+			return false
+		}
+		if child.Info.Membership != event.MembershipJoin {
 			return false
 		}
 		if !child.Reciprocal && framework.RequiresReciprocal(child.Info) {
@@ -389,16 +449,24 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 		// rooms remain target channels so member-follow can enroll current and
 		// future Space members. Permanent call rooms are always eligible.
 		if child.Info.Kind() == framework.RoomTypeCall {
-			content, marked, err := f.host.Rooms().StateEvent(ctx, child.RoomID, framework.TemporaryRoomMarkerType, "")
-			if err != nil {
-				f.log.Debug().Err(err).Str("room_id", string(child.RoomID)).Msg("deferring temporary-room check; skipping call room")
-				return false
-			}
-			if marked {
-				marker, valid := framework.ParseTemporaryRoomMarker(content)
-				if !valid || !marker.Public() {
+			public, cached := f.cachedPublicCall(child.RoomID)
+			if !cached {
+				content, marked, err := f.host.Rooms().StateEvent(ctx, child.RoomID, framework.TemporaryRoomMarkerType, "")
+				if err != nil {
+					f.log.Debug().Err(err).Str("room_id", string(child.RoomID)).Msg("deferring temporary-room check; skipping call room")
 					return false
 				}
+				public = true
+				if marked {
+					marker, valid := framework.ParseTemporaryRoomMarker(content)
+					if !valid || !marker.Public() {
+						public = false
+					}
+				}
+				f.cachePublicCall(child.RoomID, public)
+			}
+			if !public {
+				return false
 			}
 		}
 		if child.Info.IsSpace() {
@@ -407,6 +475,8 @@ func (f *Feature) spaceCache(ctx context.Context, spaceID id.RoomID) *spaceCache
 		c.targets[child.RoomID] = true
 		return child.Info.IsSpace()
 	})
+	c.complete = walkComplete
+	c.unverified = unverified
 	return c
 }
 
@@ -439,9 +509,6 @@ func (f *Feature) memberOfSpaceTree(userID id.UserID, cache *spaceCache) bool {
 }
 
 func (f *Feature) memberOfSpaceTreeLive(ctx context.Context, userID id.UserID, cache *spaceCache) (bool, error) {
-	if f.memberOfSpaceTree(userID, cache) {
-		return true, nil
-	}
 	for _, spaceID := range cache.spaces {
 		state, known, err := f.host.Rooms().RefreshMember(ctx, spaceID, userID)
 		if err != nil {
@@ -482,14 +549,14 @@ func jobResultMode(job framework.Job) string {
 	return result.Mode
 }
 
-func (f *Feature) enqueueSpaceCache(ctx context.Context, spaceID id.RoomID, cache *spaceCache) {
+func (f *Feature) enqueueSpaceCache(ctx context.Context, spaceID id.RoomID, cache *spaceCache) (queued, total int, err error) {
 	targets := cache.sortedTargets()
 	members := f.eligibleMembers(cache)
 	existing := make(map[roomUser]struct{})
 	jobs, err := f.jobs().List(ctx)
 	if err != nil {
 		f.log.Warn().Err(err).Str("space_id", string(spaceID)).Msg("failed to load member jobs")
-		return
+		return 0, 0, err
 	}
 	for _, job := range jobs {
 		data, ok := jobPayload(job)
@@ -498,14 +565,26 @@ func (f *Feature) enqueueSpaceCache(ctx context.Context, spaceID id.RoomID, cach
 		}
 		existing[roomUser{room: id.RoomID(data.RoomID), user: id.UserID(data.UserID)}] = struct{}{}
 	}
+	var firstErr error
 	for _, userID := range members {
 		for _, roomID := range targets {
+			total++
 			if _, exists := existing[roomUser{room: roomID, user: userID}]; exists {
 				continue
 			}
-			f.enqueueJob(ctx, spaceID, roomID, userID)
+			created, err := f.enqueueJob(ctx, spaceID, roomID, userID)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if created {
+				queued++
+			}
 		}
 	}
+	return queued, total, firstErr
 }
 
 type roomUser struct {
@@ -513,18 +592,22 @@ type roomUser struct {
 	user id.UserID
 }
 
-func (f *Feature) enqueueJob(ctx context.Context, spaceID, roomID id.RoomID, userID id.UserID) {
+func (f *Feature) enqueueJob(ctx context.Context, spaceID, roomID id.RoomID, userID id.UserID) (bool, error) {
 	key := string(spaceID) + "|" + string(roomID) + "|" + string(userID)
-	err := f.jobs().Enqueue(ctx, key, enrollmentJob{
+	created, err := f.jobs().Enqueue(ctx, key, enrollmentJob{
 		SpaceID: string(spaceID), RoomID: string(roomID), UserID: string(userID),
 	}, 0)
 	if err != nil {
 		f.log.Debug().Err(err).Str("room_id", string(roomID)).Str("user_id", string(userID)).Msg("failed to queue member enrollment job")
 	}
+	return created, err
 }
 
 func (f *Feature) processJobs(ctx context.Context) {
-	jobs, err := f.jobs().Due(ctx, time.Now().UTC(), 500)
+	if !f.host.Ready() {
+		return
+	}
+	jobs, err := f.jobs().ClaimDue(ctx, time.Now().UTC(), 500, 10*time.Minute)
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load member jobs")
 		return
@@ -656,9 +739,8 @@ func (f *Feature) retryJob(ctx context.Context, job framework.Job, mode string, 
 	}
 	log := f.jobLog(job).With().Int("attempts", attempts).Str("mode", mode).Logger()
 	if attempts >= maxAttempts {
-		job.Status = framework.JobSkipped
-		if saveErr := f.jobs().Save(ctx, job); saveErr != nil {
-			f.log.Warn().Err(saveErr).Msg("failed to persist member job terminal state")
+		if delErr := f.jobs().Delete(ctx, job.ID); delErr != nil {
+			f.log.Warn().Err(delErr).Msg("failed to settle member job after permanent failure")
 		}
 		log.Warn().Err(err).Msg("member-follow job failed permanently")
 		return
@@ -683,8 +765,8 @@ func (f *Feature) finishJob(ctx context.Context, job framework.Job, status, reas
 	if mode != "" {
 		job.Result = marshalResult(enrollmentResult{Mode: mode})
 	}
-	if err := f.jobs().Save(ctx, job); err != nil {
-		f.log.Warn().Err(err).Msg("failed to save member job result")
+	if err := f.jobs().Settle(ctx, job.ID); err != nil {
+		f.log.Warn().Err(err).Msg("failed to settle member job")
 	}
 	log := f.jobLog(job)
 	switch status {

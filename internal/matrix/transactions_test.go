@@ -114,7 +114,7 @@ func TestTransactionModeProcessesPushedEvents(t *testing.T) {
 	}
 
 	// Stable MSC4354 sticky fields in appservice transactions are adapted for
-	// mautrix and validated against stable MatrixRTC slot state.
+	// protocol client and validated against stable MatrixRTC slot state.
 	rtcPayload := `{"events":[
 		{"type":"m.room.member","room_id":"!rtc:test","sender":"@alice:test","state_key":"@alice:test","origin_server_ts":1001,"event_id":"$mc","content":{"membership":"join","displayname":"Alice"}},
 		{"type":"m.rtc.slot","room_id":"!rtc:test","sender":"@admin:test","state_key":"m.call#room","origin_server_ts":1002,"event_id":"$slot","content":{"status":"open","application":{"type":"m.call"}}},

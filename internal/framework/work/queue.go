@@ -123,7 +123,14 @@ func (q *FairQueue[T]) TakeTicket(ctx context.Context) (*Ticket[T], bool) {
 				q.queues[key] = items
 				q.order = append(q.order[1:], key)
 			}
+			hasMore := q.total > 0
 			q.mu.Unlock()
+			if hasMore {
+				select {
+				case q.wake <- struct{}{}:
+				default:
+				}
+			}
 			return ticket, true
 		}
 		q.mu.Unlock()

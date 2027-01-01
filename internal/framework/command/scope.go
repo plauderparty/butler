@@ -119,9 +119,9 @@ func (r *Router) targetSelectable(kind spaces.Kind, roomID id.RoomID) bool {
 // eligibleTarget applies command target-kind and Matrix-role checks to an
 // already selected room. Every target source (generic scope or a feature
 // resolver) passes through this one function.
-func (r *Router) eligibleTarget(o origin, manifest framework.Manifest, spec framework.CommandSpec, info framework.RoomInfo) (targetChoice, bool) {
+func (r *Router) eligibleTarget(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, info framework.RoomInfo) (targetChoice, bool) {
 	kind := spaces.KindFor(info)
-	if !r.targetAllowed(spec, kind) || !r.roleAllowed(o.Actor, kind, info.RoomID, manifest, spec) {
+	if !r.targetAllowed(spec, kind) || !r.roleAllowed(ctx, o.Actor, kind, info.RoomID, manifest, spec) {
 		return targetChoice{}, false
 	}
 	return targetChoiceFromInfo(info), true
@@ -146,7 +146,7 @@ func (r *Router) commandTargets(ctx context.Context, o origin, manifest framewor
 		}) {
 			return nil, nil
 		}
-		choice, ok := r.eligibleTarget(o, manifest, spec, info)
+		choice, ok := r.eligibleTarget(ctx, o, manifest, spec, info)
 		if !ok {
 			return nil, nil
 		}
@@ -184,7 +184,7 @@ func (r *Router) commandTargets(ctx context.Context, o origin, manifest framewor
 		if !ok || spaces.KindFor(info) != candidate.Kind {
 			continue
 		}
-		choice, ok := r.eligibleTarget(o, manifest, spec, info)
+		choice, ok := r.eligibleTarget(ctx, o, manifest, spec, info)
 		if !ok {
 			continue
 		}
@@ -217,7 +217,7 @@ func (r *Router) applicableChoices(ctx context.Context, o origin, manifest frame
 	}
 	out := make([]targetChoice, 0, len(choices))
 	for _, choice := range choices {
-		cctx := r.commandContext(ctx, o, manifest, spec, framework.Target{Kind: choice.Kind, ID: choice.ID}, args, r.roleFor(o.Actor, choice.Kind, choice.ID, spec))
+		cctx := r.commandContext(ctx, o, manifest, spec, framework.Target{Kind: choice.Kind, ID: choice.ID}, args, r.roleFor(ctx, o.Actor, choice.Kind, choice.ID, spec))
 		if spec.Applicable(ctx, cctx) {
 			out = append(out, choice)
 		}
@@ -302,10 +302,10 @@ func (r *Router) planTarget(ctx context.Context, o origin, manifest framework.Ma
 	}
 	if spec.ContextOnly {
 		info, ok := r.selectableRoom(o.RoomID)
-		if !ok || o.IsDM || !r.targetAllowed(spec, spaces.KindFor(info)) {
+		if !ok || o.IsDM || !r.targetAllowed(spec, spaces.KindFor(info)) || len(choices) == 0 {
 			return targetPlan{problem: r.contextOnlyProblem(o, spec)}
 		}
-		if !r.roleAllowed(o.Actor, spaces.KindFor(info), info.RoomID, manifest, spec) {
+		if !r.roleAllowed(ctx, o.Actor, spaces.KindFor(info), info.RoomID, manifest, spec) {
 			return targetPlan{problem: "That command is not available to you here."}
 		}
 		return targetPlan{target: framework.Target{Kind: spaces.KindFor(info), ID: info.RoomID}, hasTarget: true}

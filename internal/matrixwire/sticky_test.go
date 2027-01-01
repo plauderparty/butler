@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package mautrixcompat
+package matrixwire
 
 import (
 	"encoding/json"

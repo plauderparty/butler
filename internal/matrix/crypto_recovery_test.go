@@ -33,12 +33,12 @@ func seedStaleBotDevice(hs *fakeCryptoHomeserver) {
 
 func requireDatabaseOpen(t *testing.T, bot *Bot, when string) {
 	t.Helper()
-	db := bot.mdb.Database()
-	if db == nil {
-		t.Fatalf("shared mautrix database handle is nil %s", when)
+	db, err := pocketBaseSQLDB(bot.app)
+	if err != nil {
+		t.Fatalf("PocketBase database handle is unavailable %s: %v", when, err)
 	}
-	if err := db.RawDB.PingContext(context.Background()); err != nil {
-		t.Fatalf("shared mautrix database is closed %s: %v", when, err)
+	if err := db.PingContext(context.Background()); err != nil {
+		t.Fatalf("PocketBase database is closed %s: %v", when, err)
 	}
 }
 
@@ -188,7 +188,11 @@ func TestCryptoIdentityPersistsAndRowDeletionRotates(t *testing.T) {
 	}
 	bot.closeCrypto()
 
-	if _, err := bot.mdb.Database().RawDB.ExecContext(ctx,
+	rawDB, rawErr := pocketBaseSQLDB(bot.app)
+	if rawErr != nil {
+		t.Fatalf("PocketBase database handle: %v", rawErr)
+	}
+	if _, err := rawDB.ExecContext(ctx,
 		"INSERT INTO crypto_secrets (account_id, name, secret) VALUES ('', 'wipe-marker', ?)",
 		[]byte("old-state")); err != nil {
 		t.Fatalf("seed crypto state marker: %v", err)
@@ -232,7 +236,11 @@ func TestCryptoIdentityPersistsAndRowDeletionRotates(t *testing.T) {
 		t.Fatalf("local crypto store device = %q, want %q", storedID, rotatedID)
 	}
 	var markerCount int
-	if err := bot.mdb.Database().RawDB.QueryRowContext(ctx,
+	rawDB, rawErr = pocketBaseSQLDB(bot.app)
+	if rawErr != nil {
+		t.Fatalf("PocketBase database handle: %v", rawErr)
+	}
+	if err := rawDB.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM crypto_secrets WHERE name = 'wipe-marker'").Scan(&markerCount); err != nil {
 		t.Fatalf("count crypto state marker: %v", err)
 	}
@@ -252,7 +260,11 @@ func TestCryptoRotationRepairsMissingLocalOrServerState(t *testing.T) {
 			name: "local crypto tables missing",
 			damage: func(t *testing.T, ctx context.Context, bot *Bot, _ *fakeCryptoHomeserver, _ id.DeviceID) {
 				t.Helper()
-				if _, err := bot.mdb.Database().RawDB.ExecContext(ctx, "DELETE FROM crypto_account"); err != nil {
+				rawDB, err := pocketBaseSQLDB(bot.app)
+				if err != nil {
+					t.Fatalf("PocketBase database handle: %v", err)
+				}
+				if _, err := rawDB.ExecContext(ctx, "DELETE FROM crypto_account"); err != nil {
 					t.Fatalf("damage local crypto store: %v", err)
 				}
 			},

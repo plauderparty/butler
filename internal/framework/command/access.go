@@ -16,11 +16,18 @@ import (
 
 // roleFor resolves the actor's Matrix role for one command target. Room-local
 // commands intentionally ignore parent Space authority.
-func (r *Router) roleFor(actor id.UserID, kind spaces.Kind, roomID id.RoomID, spec framework.CommandSpec) access.Role {
+func (r *Router) roleFor(ctx context.Context, actor id.UserID, kind spaces.Kind, roomID id.RoomID, spec framework.CommandSpec) access.Role {
 	if kind == spaces.KindRoom && spec.UsesLocalRoomAuthority() {
-		return r.spaces.LocalRole(roomID, actor)
+		if role, err := r.spaces.LiveRoleLocal(ctx, roomID, actor); err == nil {
+			return role
+		}
+		return access.Member
 	}
-	return r.spaces.Role(spaces.Target{Kind: kind, ID: roomID}, actor)
+	role, err := r.spaces.LiveRole(ctx, spaces.Target{Kind: kind, ID: roomID}, actor)
+	if err != nil {
+		return access.Member
+	}
+	return role
 }
 
 func (r *Router) targetAllowed(spec framework.CommandSpec, kind spaces.Kind) bool {
@@ -37,11 +44,11 @@ func (r *Router) targetAllowed(spec framework.CommandSpec, kind spaces.Kind) boo
 
 // roleAllowed is the single command authorization check: target kind plus
 // the Matrix role required by this command for the target scope.
-func (r *Router) roleAllowed(actor id.UserID, kind spaces.Kind, roomID id.RoomID, manifest framework.Manifest, spec framework.CommandSpec) bool {
+func (r *Router) roleAllowed(ctx context.Context, actor id.UserID, kind spaces.Kind, roomID id.RoomID, manifest framework.Manifest, spec framework.CommandSpec) bool {
 	if !r.targetAllowed(spec, kind) {
 		return false
 	}
-	return r.roleFor(actor, kind, roomID, spec).AtLeast(spec.MinimumRole(manifest))
+	return r.roleFor(ctx, actor, kind, roomID, spec).AtLeast(spec.MinimumRole(manifest))
 }
 
 func (r *Router) actorInDM(actor id.UserID) bool {
@@ -101,6 +108,16 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 	if spec.DirectOnly && !o.IsDM {
 		return access.Member, "This command is only available in a direct chat with Butler."
 	}
+	if spec.ContextOnly {
+		if o.IsDM || target.ID != o.RoomID {
+			return access.Member, "This command only works in its source room."
+		}
+		if spec.ContextAvailable != nil && !spec.ContextAvailable(ctx, framework.TargetQuery{
+			Actor: o.Actor, SourceRoom: o.RoomID, InDM: o.IsDM, Arguments: args,
+		}) {
+			return access.Member, "This command is not available here."
+		}
+	}
 	if surface.chat() {
 		if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
 			return access.Member, "That command is not available to chat."
@@ -139,7 +156,7 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 		}
 	}
 	required := spec.MinimumRole(manifest)
-	role := r.roleFor(o.Actor, target.Kind, target.ID, spec)
+	role := r.roleFor(ctx, o.Actor, target.Kind, target.ID, spec)
 	if !role.AtLeast(required) {
 		return role, fmt.Sprintf("Permission denied: %s requires the %s role for this target; you are %s.", manifest.Name, required.String(), role.String())
 	}

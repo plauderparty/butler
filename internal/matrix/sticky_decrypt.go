@@ -21,7 +21,7 @@ type stickyDecryptEntry struct {
 }
 
 // stickyDecryptCache preserves the outer MSC4354 sticky duration across
-// mautrix decryption. The dependency builds a new decrypted event and copies
+// protocol decryption. The dependency builds a new decrypted event and copies
 // unsigned data but not the top-level sticky field.
 type stickyDecryptCache struct {
 	mu      sync.Mutex

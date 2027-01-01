@@ -31,7 +31,7 @@ func RoomLabel(info RoomInfo) string {
 		return KindLabel(KindRoom)
 	}
 	if len([]rune(label)) > maxRoomLabelRunes {
-		label = plaintext.Truncate(label, maxRoomLabelRunes) + "…"
+		label = plaintext.Truncate(label, maxRoomLabelRunes-1) + "…"
 	}
 	return label
 }

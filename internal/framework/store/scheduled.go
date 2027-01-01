@@ -92,8 +92,8 @@ func (s *Store) PutScheduled(ctx context.Context, m ScheduledMessage) error {
 // ListScheduled returns all pending notifications for one feature in due
 // order.
 func (s *Store) ListScheduled(ctx context.Context, feature string) ([]ScheduledMessage, error) {
-	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionScheduled,
-		pb.Eq(pb.FieldFeature, "f"), pb.FieldDueAt+","+pb.FieldScheduledKey, 10000, 0, dbx.Params{"f": feature})
+	records, err := listAllRecords(ctx, s.app, pb.CollectionScheduled,
+		pb.Eq(pb.FieldFeature, "f"), pb.FieldDueAt+","+pb.FieldScheduledKey, dbx.Params{"f": feature})
 	if err := emptyWhenNoRows(err); err != nil {
 		return nil, err
 	}

@@ -135,6 +135,9 @@ func moderationUserLevel(levels *event.PowerLevelsEventContent, userID id.UserID
 }
 
 func (m *ModerationAPI) BanRoom(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	if userID == "" || m.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	if m.Protects(roomID, userID) {
 		return ErrProtectedRoom
 	}
@@ -142,6 +145,9 @@ func (m *ModerationAPI) BanRoom(ctx context.Context, roomID id.RoomID, userID id
 }
 
 func (m *ModerationAPI) UnbanRoom(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	if userID == "" || m.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	if m.Protects(roomID, userID) {
 		return ErrProtectedRoom
 	}
@@ -149,6 +155,9 @@ func (m *ModerationAPI) UnbanRoom(ctx context.Context, roomID id.RoomID, userID 
 }
 
 func (m *ModerationAPI) KickRoom(ctx context.Context, roomID id.RoomID, userID id.UserID, reason string) error {
+	if userID == "" || m.bot.IsProtectedUser(userID) {
+		return ErrProtectedUser
+	}
 	if m.Protects(roomID, userID) {
 		return ErrProtectedRoom
 	}

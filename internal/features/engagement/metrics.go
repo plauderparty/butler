@@ -109,6 +109,7 @@ type timelineFacts struct {
 	scores   scoreTable
 	authors  map[id.EventID]id.UserID
 	redacted map[id.EventID]bool
+	seen     map[id.EventID]bool
 }
 
 // extractScores derives current counters from a room's timeline. The result
@@ -120,10 +121,13 @@ func (f *Feature) extractScores(events []framework.TimelineEvent, since time.Tim
 func (f *Feature) analyzeTimeline(events []framework.TimelineEvent, since time.Time) timelineFacts {
 	facts := timelineFacts{
 		scores: make(scoreTable), authors: make(map[id.EventID]id.UserID),
-		redacted: make(map[id.EventID]bool),
+		redacted: make(map[id.EventID]bool), seen: make(map[id.EventID]bool),
 	}
 	reactions := make(map[id.EventID]reactionFact)
 	for _, evt := range events {
+		if evt.ID != "" {
+			facts.seen[evt.ID] = true
+		}
 		if evt.Type != event.EventRedaction.Type {
 			continue
 		}
@@ -140,6 +144,9 @@ func (f *Feature) analyzeTimeline(events []framework.TimelineEvent, since time.T
 		}
 		switch evt.Type {
 		case event.EventMessage.Type:
+			if evt.Redacted || facts.redacted[evt.ID] {
+				continue
+			}
 			fact, ok := f.messageScores(evt)
 			if !ok {
 				continue

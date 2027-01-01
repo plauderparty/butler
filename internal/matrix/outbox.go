@@ -39,6 +39,8 @@ type Outbox struct {
 	wake chan struct{}
 	wg   sync.WaitGroup
 
+	recoverOnce sync.Once
+
 	callbacksMu sync.Mutex
 	callbacks   map[string]func(DeliveryOutcome)
 }
@@ -166,23 +168,28 @@ func (o *Outbox) wakeUp() {
 	}
 }
 
+// Recover resets rows left sending by a crashed process and settles
+// abandoned replaceable placeholders once before any new traffic starts.
+func (o *Outbox) Recover(ctx context.Context) {
+	o.recoverOnce.Do(func() {
+		resetQuery := "UPDATE " + pb.CollectionOutbox +
+			" SET " + pb.FieldStatus + " = {:failed}, " + pb.FieldNextAttemptAt + " = {:now}" +
+			" WHERE " + pb.FieldStatus + " = {:sending}"
+		if _, err := o.bot.app.DB().NewQuery(resetQuery).
+			Bind(dbx.Params{
+				"failed":  pb.OutboxFailed,
+				"now":     pb.FilterDate(time.Now().UTC()),
+				"sending": pb.OutboxSending,
+			}).Execute(); err != nil {
+			o.log.Warn().Err(err).Msg("failed to reset stale outbox rows")
+		}
+		o.reconcileOpenReplaceables(ctx)
+	})
+}
+
 // Run processes the queue until the context is cancelled.
 func (o *Outbox) Run(ctx context.Context) {
-	defer o.wg.Wait()
-	// Single-replica deployment: any row still marked "sending" is from a
-	// previous process that died mid-send and must be retried.
-	resetQuery := "UPDATE " + pb.CollectionOutbox +
-		" SET " + pb.FieldStatus + " = {:failed}, " + pb.FieldNextAttemptAt + " = {:now}" +
-		" WHERE " + pb.FieldStatus + " = {:sending}"
-	if _, err := o.bot.app.DB().NewQuery(resetQuery).
-		Bind(dbx.Params{
-			"failed":  pb.OutboxFailed,
-			"now":     pb.FilterDate(time.Now().UTC()),
-			"sending": pb.OutboxSending,
-		}).Execute(); err != nil {
-		o.log.Warn().Err(err).Msg("failed to reset stale outbox rows")
-	}
-	o.reconcileOpenReplaceables(ctx)
+	o.Recover(ctx)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -227,8 +234,8 @@ func (o *Outbox) dispatchDue(ctx context.Context) error {
 
 func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 	cli := o.bot.Client()
-	if cli == nil {
-		// Leave the row pending/failed and retry when the client reconnects.
+	if cli == nil || !o.bot.Ready() || (o.bot.cfg.Matrix.UsesTransactions() && !o.bot.TransactionsReady()) {
+		// Leave the row pending/failed and retry when the client is ready.
 		return
 	}
 	claimed, ok := o.claim(rec.Id)
@@ -256,6 +263,19 @@ func (o *Outbox) sendOne(ctx context.Context, rec *core.Record) {
 			o.settle(rec.Id, reason)
 			return
 		}
+	}
+	// Re-check sealing live at delivery time: a retry may run long after the
+	// row was queued and the room may have become protected meanwhile.
+	if o.bot.IsProtectedUser(id.UserID(rec.GetString(pb.FieldDeliveryRecipient))) {
+		o.settle(rec.Id, "recipient is protected")
+		return
+	}
+	if protected, err := o.bot.HasProtectedMember(sendCtx, roomID); err != nil {
+		o.fail(rec.Id, fmt.Errorf("verify room protection: %w", err), false)
+		return
+	} else if protected {
+		o.settle(rec.Id, "room is protected")
+		return
 	}
 	operation := rec.GetString(pb.FieldMessageOperation)
 	if operation == pb.MessageEdit {
@@ -415,7 +435,7 @@ func (o *Outbox) fail(recID string, err error, permanent bool) bool {
 		txnID = rec.GetString(pb.FieldTxnID)
 		attempts := rec.GetInt(pb.FieldAttempts) + 1
 		rec.Set(pb.FieldAttempts, attempts)
-		rec.Set(pb.FieldLastError, err.Error())
+		rec.Set(pb.FieldLastError, truncateErrorMessage(err.Error()))
 		if permanent || attempts >= outboxMaxAttempts {
 			rec.Set(pb.FieldStatus, pb.OutboxDead)
 			dead = true
@@ -483,7 +503,7 @@ func (o *Outbox) cancel(recID, reason string) {
 	o.complete(txnID, DeliveryOutcome{TxnID: txnID, Err: errors.New(reason), Permanent: true})
 }
 
-// asHTTPError extracts the HTTP response metadata from a mautrix error.
+// asHTTPError extracts the HTTP response metadata from a protocol client error.
 func asHTTPError(err error) (mautrix.HTTPError, bool) {
 	var httpErr mautrix.HTTPError
 	if err == nil || !errors.As(err, &httpErr) {
@@ -536,4 +556,13 @@ func randomHex(n int) string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buf)
+}
+
+// truncateErrorMessage bounds error text before it reaches the validation layer.
+func truncateErrorMessage(message string) string {
+	const max = 8 << 10
+	if len(message) <= max {
+		return message
+	}
+	return message[:max]
 }

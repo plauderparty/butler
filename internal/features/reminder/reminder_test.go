@@ -186,8 +186,8 @@ func TestAdminScopeListRemoveAndClear(t *testing.T) {
 	if err != nil || !strings.Contains(removed.Text, "Removed 1") {
 		t.Fatalf("remove = %q, %v", removed.Text, err)
 	}
-	if _, err := ff.f.cmdRemove(ctx, command(ff.owner, ff.room1, space, removeArgs)); err == nil {
-		t.Fatal("removed reminder was removed twice")
+	if again, err := ff.f.cmdRemove(ctx, command(ff.owner, ff.room1, space, removeArgs)); err != nil || !strings.Contains(again.Text, "None of those reminders") {
+		t.Fatalf("second remove = %q, %v", again.Text, err)
 	}
 	// Administrative removal does not reset the creator's cooldown.
 	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, room1, map[string]string{"duration": "5m"})); err == nil ||

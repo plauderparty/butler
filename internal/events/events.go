@@ -51,7 +51,10 @@ type Event struct {
 	RoomType  string
 	IsDM      bool
 	Encrypted bool
-	Content   json.RawMessage
+	// Replayed marks state hydrated from initial sync or a room-state snapshot
+	// rather than a new live transition.
+	Replayed bool
+	Content  json.RawMessage
 	// Member transitions carry the membership before and after the event. A
 	// kick, unban and leave all end in "leave"; only the transition identifies
 	// what the homeserver accepted.

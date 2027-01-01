@@ -194,6 +194,9 @@ func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (f
 	if err != nil {
 		return framework.Response{}, err
 	}
+	if enabled, err := f.host.Enabled(key.Kind, key.ID); err == nil && enabled {
+		return framework.Response{Text: fmt.Sprintf("Automatic moderation is already enabled for %s; use policy to change its preset.", f.host.TargetLabel(c.Target))}, nil
+	}
 	if err := f.host.SetEnabled(key.Kind, key.ID, true, policyConfig{Preset: policy.Preset}, c.Actor); err != nil {
 		return framework.Response{}, err
 	}
@@ -379,7 +382,7 @@ func (f *Feature) cmdLift(ctx context.Context, c *framework.CommandContext) (fra
 		}); err != nil {
 			return framework.Response{}, err
 		}
-		if err := f.host.Jobs(queueLiftNow).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
+		if _, err := f.host.Jobs(queueLiftNow).Enqueue(ctx, obligation.ID, obligationJob{ID: obligation.ID}, 0); err != nil {
 			return framework.Response{}, err
 		}
 		updated++

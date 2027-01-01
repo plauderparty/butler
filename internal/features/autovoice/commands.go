@@ -68,7 +68,7 @@ func (f *Feature) commandConfig(ctx context.Context, c *framework.CommandContext
 	if err := f.host.Rooms().RefreshMetadata(ctx, c.Target.ID); err != nil {
 		return LadderConfig{}, errors.New("the Space is not currently available")
 	}
-	if !f.host.Authorize(c.Actor, framework.KindSpace, c.Target.ID, framework.Owner) {
+	if !f.host.Authorize(ctx, c.Actor, framework.KindSpace, c.Target.ID, framework.Owner) {
 		return LadderConfig{}, errors.New("you are not an owner of this Space")
 	}
 	cfg, ok, err := f.cfg.get(ctx, c.Target.ID)
@@ -152,11 +152,11 @@ func (f *Feature) validateEnable(ctx context.Context, c *framework.CommandContex
 		return LadderConfig{}, errors.New("select a Space")
 	}
 	root := c.Target.ID
-	if !f.host.Authorize(c.Actor, framework.KindSpace, root, framework.Owner) {
-		return LadderConfig{}, errors.New("you are not an owner of this Space")
-	}
 	if err := f.host.Rooms().RefreshMetadata(ctx, root); err != nil {
 		return LadderConfig{}, errors.New("the Space is not currently available")
+	}
+	if !f.host.Authorize(ctx, c.Actor, framework.KindSpace, root, framework.Owner) {
+		return LadderConfig{}, errors.New("you are not an owner of this Space")
 	}
 	rootInfo, ok := f.host.Rooms().Info(root)
 	if !ok || rootInfo.Type != framework.RoomTypeSpace {
@@ -169,7 +169,7 @@ func (f *Feature) validateEnable(ctx context.Context, c *framework.CommandContex
 	if err := f.host.Rooms().RefreshMetadata(ctx, target); err != nil {
 		return LadderConfig{}, errors.New("the destination Space is not currently available")
 	}
-	if !f.host.Authorize(c.Actor, framework.KindSpace, target, framework.Owner) {
+	if !f.host.Authorize(ctx, c.Actor, framework.KindSpace, target, framework.Owner) {
 		return LadderConfig{}, errors.New("you are not an owner of the destination Space")
 	}
 	targetInfo, _ := f.host.Rooms().Info(target)
@@ -207,6 +207,8 @@ func (f *Feature) validateEnable(ctx context.Context, c *framework.CommandContex
 }
 
 func (f *Feature) preflightEnable(ctx context.Context, c *framework.CommandContext) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	_, err := f.validateEnable(ctx, c)
 	return err
 }
@@ -271,11 +273,11 @@ func (f *Feature) validatePlace(ctx context.Context, c *framework.CommandContext
 	if err != nil {
 		return LadderConfig{}, roomFact{}, "", "", err
 	}
-	if !f.host.Authorize(c.Actor, framework.KindSpace, dest, framework.Owner) {
-		return LadderConfig{}, roomFact{}, "", "", errors.New("you are not an owner of the destination Space")
-	}
 	if err := f.host.Rooms().RefreshMetadata(ctx, dest); err != nil {
 		return LadderConfig{}, roomFact{}, "", "", errors.New("the destination Space is not currently available")
+	}
+	if !f.host.Authorize(ctx, c.Actor, framework.KindSpace, dest, framework.Owner) {
+		return LadderConfig{}, roomFact{}, "", "", errors.New("you are not an owner of the destination Space")
 	}
 	destInfo, _ := f.host.Rooms().Info(dest)
 	if !framework.CanSendEvent(destInfo, f.host.UserID(), event.StateSpaceChild) {
@@ -307,6 +309,8 @@ func (f *Feature) validatePlace(ctx context.Context, c *framework.CommandContext
 }
 
 func (f *Feature) preflightPlace(ctx context.Context, c *framework.CommandContext) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	_, _, _, _, err := f.validatePlace(ctx, c)
 	return err
 }

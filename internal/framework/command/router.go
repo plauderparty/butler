@@ -83,6 +83,14 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	if evt == nil || evt.Sender == r.bot.UserID() {
 		return
 	}
+	if r.bot.IsProtectedRoom(evt.RoomID) || r.bot.IsProtectedUser(evt.Sender) {
+		return
+	}
+	if r.bot.Ready() && r.bot.Client() != nil {
+		if protected, err := r.bot.HasProtectedMember(ctx, evt.RoomID); err != nil || protected {
+			return
+		}
+	}
 	body := messageBody(evt)
 	if body == "" {
 		return
@@ -258,7 +266,14 @@ func (r *Router) dispatchParsed(ctx context.Context, evt *event.Event, isDM bool
 		r.reply(ctx, evt, "This command is only available in a direct chat with Butler.")
 		return
 	}
-	rest, explicit, err := parseTargetFlags(rest)
+	flagLimit := -1
+	if len(spec.Parameters) > 0 {
+		last := spec.Parameters[len(spec.Parameters)-1].Type
+		if last == framework.ParameterList || last == framework.ParameterText {
+			flagLimit = len(spec.Parameters) - 1
+		}
+	}
+	rest, explicit, err := parseTargetFlags(rest, flagLimit)
 	if err != nil {
 		r.reply(ctx, evt, err.Error())
 		return
@@ -375,8 +390,13 @@ func (r *Router) reply(ctx context.Context, evt *event.Event, text string) {
 }
 
 func (r *Router) send(ctx context.Context, evt *event.Event, text, origin string) (string, bool) {
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || evt == nil || r.bot.IsProtectedRoom(evt.RoomID) || r.bot.IsProtectedUser(evt.Sender) {
 		return "", false
+	}
+	if r.bot.Ready() && r.bot.Client() != nil {
+		if protected, err := r.bot.HasProtectedMember(ctx, evt.RoomID); err != nil || protected {
+			return "", false
+		}
 	}
 	if origin == surfaceAssistant.origin() {
 		if turn := chatTurnFromContext(ctx); turn != nil {

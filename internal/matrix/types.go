@@ -28,6 +28,7 @@ type SpaceParent struct {
 type CallSlot struct {
 	ApplicationType string `json:"application_type"`
 	EncryptionType  string `json:"encryption_type,omitempty"`
+	Timestamp       int64  `json:"timestamp,omitempty"`
 }
 
 // CallMember is one MatrixRTC membership candidate from a sticky m.rtc.member

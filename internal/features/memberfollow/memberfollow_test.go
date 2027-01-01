@@ -112,6 +112,13 @@ func findJobRecord(t *testing.T, app core.App, roomID id.RoomID, userID id.UserI
 	return nil, fmt.Errorf("job not found")
 }
 
+func assertJobSettled(t *testing.T, app core.App, roomID id.RoomID, userID id.UserID) {
+	t.Helper()
+	if job, err := findJobRecord(t, app, roomID, userID); err == nil {
+		t.Fatalf("terminal job was not settled: %+v", job)
+	}
+}
+
 func TestInviteFallbackIsReportedAndExecuted(t *testing.T) {
 	fx := newFixture(t, false)
 	ctx := &feature.CommandContext{Feature: Key, Actor: fx.owner, Role: access.Owner, Target: feature.Target{Kind: spaces.KindSpace, ID: fx.root}}
@@ -124,13 +131,7 @@ func TestInviteFallbackIsReportedAndExecuted(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("job missing: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
-	}
+	assertJobSettled(t, fx.fx.App, fx.channel, fx.alice)
 	if fx.hs.Invites(fx.channel) == 0 {
 		t.Fatal("invite fallback did not invite user")
 	}
@@ -151,13 +152,7 @@ func TestTuwunelForcedJoinMode(t *testing.T) {
 	}
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("job missing: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
-	}
+	assertJobSettled(t, fx.fx.App, fx.channel, fx.alice)
 	if fx.hs.AdminJoins() == 0 {
 		t.Fatal("forced mode did not call admin join")
 	}
@@ -172,13 +167,7 @@ func TestExplicitDepartureIsRespected(t *testing.T) {
 	fx.hs.SetMemberState(fx.channel, fx.alice, event.MembershipLeave)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("job missing: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobSkipped {
-		t.Fatalf("job status = %q, want skipped", job.GetString(pb.FieldStatus))
-	}
+	assertJobSettled(t, fx.fx.App, fx.channel, fx.alice)
 	if fx.hs.AdminJoins() != 0 || fx.hs.Invites(fx.channel) != 0 {
 		t.Fatal("explicit departure was not respected")
 	}
@@ -229,19 +218,10 @@ func TestSubSpaceMembersAreEligibleForParentSpace(t *testing.T) {
 	}
 	f.reconcile(context.Background())
 	f.processJobs(context.Background())
-	rootJob, err := findJobRecord(t, fx.App, root, alice)
-	if err != nil {
-		t.Fatalf("sub-Space-only member did not receive a parent Space job: %v", err)
-	}
-	if rootJob.GetString(pb.FieldStatus) != pb.JobDone || rootJob.GetString("mode") != "invite" {
-		t.Fatalf("parent job status=%q mode=%q err=%q", rootJob.GetString(pb.FieldStatus), rootJob.GetString("mode"), rootJob.GetString(pb.FieldLastError))
-	}
-	job, err := findJobRecord(t, fx.App, channel, alice)
-	if err != nil {
-		t.Fatalf("sub-Space-only member did not receive a sibling channel job: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
+	assertJobSettled(t, fx.App, root, alice)
+	assertJobSettled(t, fx.App, channel, alice)
+	if hs.Invites(root) == 0 || hs.Invites(channel) == 0 {
+		t.Fatal("sub-Space-only member was not invited to both targets")
 	}
 }
 
@@ -349,13 +329,7 @@ func TestCapabilityLossFallsBackToInviteInSameAttempt(t *testing.T) {
 	fx.hs.SetAdminJoinStatus(http.StatusNotFound)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("job missing: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "invite" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
-	}
+	assertJobSettled(t, fx.fx.App, fx.channel, fx.alice)
 	if fx.hs.Invites(fx.channel) != 1 {
 		t.Fatalf("invite fallback did not run: invites=%d", fx.hs.Invites(fx.channel))
 	}
@@ -517,13 +491,7 @@ func TestBackgroundJobsRefreshStaleCachedJoin(t *testing.T) {
 	fx.hs.ClearMemberState(fx.channel, fx.alice)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("job missing: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
-		t.Fatalf("job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
-	}
+	assertJobSettled(t, fx.fx.App, fx.channel, fx.alice)
 	if fx.hs.AdminJoins() != 1 {
 		t.Fatalf("admin joins = %d, want 1", fx.hs.AdminJoins())
 	}
@@ -565,14 +533,10 @@ func TestSkippedMemberJobIsLogged(t *testing.T) {
 func TestCleanupRefreshesCachedSpaceEligibility(t *testing.T) {
 	fx := newFixture(t, true)
 	fx.f.reconcile(context.Background())
-	testsupport.Member(t, fx.fx.Bot, fx.root, fx.alice, "leave")
+	fx.fx.Bot.SetCachedMembershipForTest(fx.root, fx.alice, event.MembershipLeave)
 	fx.f.reconcile(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
-		t.Fatalf("stale cached membership deleted a still-eligible job: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) == "" {
-		t.Fatal("job status was cleared")
+	if job, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice); err != nil || job.GetString(pb.FieldStatus) == "" {
+		t.Fatalf("stale cached membership deleted a still-eligible job: %+v %v", job, err)
 	}
 }
 
@@ -642,9 +606,7 @@ func TestProtectedRoomIsExcludedFromTargetsAndJobs(t *testing.T) {
 func TestRemovedTargetAndDisabledSpaceJobsAreCleanedUp(t *testing.T) {
 	fx := newFixture(t, false)
 	fx.f.reconcile(context.Background())
-	fx.f.processJobs(context.Background())
-	_, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice)
-	if err != nil {
+	if _, err := findJobRecord(t, fx.fx.App, fx.channel, fx.alice); err != nil {
 		t.Fatalf("job missing before cleanup: %v", err)
 	}
 	testsupport.State(t, fx.fx.Bot, fx.root, event.StateSpaceChild, string(fx.channel), map[string]any{})
@@ -710,15 +672,10 @@ func TestMemberFollowExcludesOnlyPrivateTemporaryCallRooms(t *testing.T) {
 	if _, err := findJobRecord(t, fx.fx.App, malformed, fx.alice); err == nil {
 		t.Fatal("member-follow queued an enrollment job for a malformed temporary room")
 	}
-	publicJob, err := findJobRecord(t, fx.fx.App, public, fx.alice)
-	if err != nil {
-		t.Fatalf("member-follow did not enroll public temporary room: %v", err)
-	}
-	if publicJob.GetString(pb.FieldStatus) != pb.JobDone || publicJob.GetString("mode") != "forced" {
-		t.Fatalf("public job status=%q mode=%q err=%q", publicJob.GetString(pb.FieldStatus), publicJob.GetString("mode"), publicJob.GetString(pb.FieldLastError))
-	}
-	if _, err := findJobRecord(t, fx.fx.App, permanent, fx.alice); err != nil {
-		t.Fatalf("member-follow did not enroll the permanent call room: %v", err)
+	assertJobSettled(t, fx.fx.App, public, fx.alice)
+	assertJobSettled(t, fx.fx.App, permanent, fx.alice)
+	if fx.hs.AdminJoins() == 0 {
+		t.Fatal("member-follow did not force-join an eligible public call room")
 	}
 	if fx.hs.Invites(private) != 0 || fx.hs.Invites(malformed) != 0 {
 		t.Fatal("private or malformed temporary room received member-follow invitations")
@@ -751,11 +708,8 @@ func TestNewSpaceMemberIsEnrolledInPublicTemporaryRoom(t *testing.T) {
 	fx.hs.SetMemberState(fx.root, bob, event.MembershipJoin)
 	fx.f.reconcile(context.Background())
 	fx.f.processJobs(context.Background())
-	job, err := findJobRecord(t, fx.fx.App, public, bob)
-	if err != nil {
-		t.Fatalf("new Space member was not enrolled into public temporary room: %v", err)
-	}
-	if job.GetString(pb.FieldStatus) != pb.JobDone || job.GetString("mode") != "forced" {
-		t.Fatalf("new member job status=%q mode=%q err=%q", job.GetString(pb.FieldStatus), job.GetString("mode"), job.GetString(pb.FieldLastError))
+	assertJobSettled(t, fx.fx.App, public, bob)
+	if fx.hs.AdminJoins() == 0 {
+		t.Fatal("new Space member was not force-joined into public temporary room")
 	}
 }

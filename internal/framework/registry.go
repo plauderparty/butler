@@ -461,6 +461,11 @@ func (r *Registry) StartAll(ctx context.Context) {
 			r.wg.Add(1)
 			go func(fn func(context.Context)) {
 				defer r.wg.Done()
+				defer func() {
+					if rec := recover(); rec != nil {
+						h.log.Error().Interface("panic", rec).Msg("feature worker panicked")
+					}
+				}()
 				fn(ctx)
 			}(fn)
 		}

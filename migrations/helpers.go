@@ -11,39 +11,116 @@ import (
 	"github.com/plauderparty/butler/internal/pb"
 )
 
-func createCollection(app core.App, c *core.Collection) error {
-	if c.Fields.GetByName(pb.FieldCreated) == nil {
-		c.Fields.Add(&core.AutodateField{Name: pb.FieldCreated, OnCreate: true, System: true})
+func createCollection(app core.App, desired *core.Collection) error {
+	if desired.Fields.GetByName(pb.FieldCreated) == nil {
+		desired.Fields.Add(&core.AutodateField{Name: pb.FieldCreated, OnCreate: true, System: true})
 	}
-	if c.Fields.GetByName(pb.FieldUpdated) == nil {
-		c.Fields.Add(&core.AutodateField{Name: pb.FieldUpdated, OnCreate: true, OnUpdate: true, System: true})
+	if desired.Fields.GetByName(pb.FieldUpdated) == nil {
+		desired.Fields.Add(&core.AutodateField{Name: pb.FieldUpdated, OnCreate: true, OnUpdate: true, System: true})
 	}
-	if existing, err := app.FindCollectionByNameOrId(c.Name); err == nil {
-		changed := false
-		for _, field := range c.Fields {
-			if existing.Fields.GetByName(field.GetName()) == nil {
-				existing.Fields.Add(field)
-				changed = true
-			}
-		}
-		for _, index := range c.Indexes {
-			if !slices.Contains(existing.Indexes, index) {
-				existing.Indexes = append(existing.Indexes, index)
-				changed = true
-			}
-		}
-		if !changed {
-			return nil
-		}
-		if err := app.Save(existing); err != nil {
-			return fmt.Errorf("merge collection %s: %w", c.Name, err)
+	existing, err := app.FindCollectionByNameOrId(desired.Name)
+	if err != nil {
+		if err := app.Save(desired); err != nil {
+			return fmt.Errorf("create collection %s: %w", desired.Name, err)
 		}
 		return nil
 	}
-	if err := app.Save(c); err != nil {
-		return fmt.Errorf("create collection %s: %w", c.Name, err)
+	changed := false
+	for _, field := range desired.Fields {
+		current := existing.Fields.GetByName(field.GetName())
+		if current == nil {
+			existing.Fields.Add(field)
+			changed = true
+			continue
+		}
+		if mergeField(current, field) {
+			changed = true
+		}
+	}
+	for _, index := range desired.Indexes {
+		name := indexName(index)
+		replaced := false
+		for i, current := range existing.Indexes {
+			if name != "" && indexName(current) == name {
+				if current != index {
+					existing.Indexes[i] = index
+					changed = true
+				}
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			existing.Indexes = append(existing.Indexes, index)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := app.Save(existing); err != nil {
+		return fmt.Errorf("merge collection %s: %w", desired.Name, err)
 	}
 	return nil
+}
+
+func mergeField(current, desired core.Field) bool {
+	switch dst := current.(type) {
+	case *core.TextField:
+		src, ok := desired.(*core.TextField)
+		if !ok {
+			return false
+		}
+		if dst.Required == src.Required && dst.Max == src.Max {
+			return false
+		}
+		dst.Required, dst.Max = src.Required, src.Max
+		return true
+	case *core.NumberField:
+		src, ok := desired.(*core.NumberField)
+		if !ok {
+			return false
+		}
+		if dst.OnlyInt == src.OnlyInt && dst.Required == src.Required {
+			return false
+		}
+		dst.OnlyInt, dst.Required = src.OnlyInt, src.Required
+		return true
+	case *core.BoolField:
+		src, ok := desired.(*core.BoolField)
+		if !ok || dst.Required == src.Required {
+			return false
+		}
+		dst.Required = src.Required
+		return true
+	case *core.DateField:
+		src, ok := desired.(*core.DateField)
+		if !ok || dst.Required == src.Required {
+			return false
+		}
+		dst.Required = src.Required
+		return true
+	case *core.JSONField:
+		src, ok := desired.(*core.JSONField)
+		if !ok || dst.MaxSize == src.MaxSize && dst.Required == src.Required {
+			return false
+		}
+		dst.MaxSize, dst.Required = src.MaxSize, src.Required
+		return true
+	case *core.SelectField:
+		src, ok := desired.(*core.SelectField)
+		if !ok {
+			return false
+		}
+		if slices.Equal(dst.Values, src.Values) && dst.MaxSelect == src.MaxSelect && dst.Required == src.Required {
+			return false
+		}
+		dst.Values = append([]string(nil), src.Values...)
+		dst.MaxSelect, dst.Required = src.MaxSelect, src.Required
+		return true
+	default:
+		return false
+	}
 }
 
 func dropCollection(app core.App, name string) error {

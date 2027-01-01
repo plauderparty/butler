@@ -71,7 +71,7 @@ func TestOwnerKickHonouredNonOwnerKickRejoins(t *testing.T) {
 	testsupport.Member(t, fx.Bot, room, id.UserID("@butler:test"), "leave")
 	key := string(fx.Bot.UserID())
 	content, _ := json.Marshal(map[string]any{"membership": "leave"})
-	g.handleMemberEvent(events.Event{RoomID: room, Actor: owner, StateKey: &key, Content: content})
+	g.handleMemberEvent(events.Event{RoomID: room, Actor: owner, StateKey: &key, Content: content, PreviousMembership: event.MembershipJoin, Membership: event.MembershipLeave})
 	info, _ := fx.Bot.RoomInfo(room)
 	if !info.OwnerKicked {
 		t.Fatal("owner kick was not recorded")
@@ -82,7 +82,7 @@ func TestOwnerKickHonouredNonOwnerKickRejoins(t *testing.T) {
 
 	// Non-owner kick: clear owner-kick state and verify a rejoin is attempted.
 	fx.Bot.UpdateRoomMeta(room, func(info *matrix.RoomInfo) { info.OwnerKicked = false; info.Membership = event.MembershipLeave })
-	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content})
+	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content, PreviousMembership: event.MembershipJoin, Membership: event.MembershipLeave})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && hs.Joins(room) == 0 {
 		time.Sleep(10 * time.Millisecond)
@@ -101,7 +101,7 @@ func TestBannedBotDoesNotRejoin(t *testing.T) {
 	testsupport.Member(t, fx.Bot, room, id.UserID("@butler:test"), "ban")
 	key := string(fx.Bot.UserID())
 	content, _ := json.Marshal(map[string]any{"membership": "ban"})
-	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content})
+	g.handleMemberEvent(events.Event{RoomID: room, Actor: member, StateKey: &key, Content: content, PreviousMembership: event.MembershipJoin, Membership: event.MembershipBan})
 	time.Sleep(50 * time.Millisecond)
 	if hs.Joins(room) != 0 {
 		t.Fatal("banned bot was rejoined")
@@ -117,18 +117,18 @@ func TestDirectChatInviteRequiresOperatorOrOwner(t *testing.T) {
 	dmOwner := id.RoomID("!dm1:test")
 	dmStranger := id.RoomID("!dm2:test")
 	content, _ := json.Marshal(map[string]any{"membership": "invite", "is_direct": true})
-	g.processInvite(t.Context(), events.Event{RoomID: dmOwner, Actor: owner, Content: content})
+	g.processInvite(t.Context(), events.Event{RoomID: dmOwner, Actor: owner, IsDM: true, Content: content})
 	if hs.Joins(dmOwner) != 1 {
 		t.Fatal("owner-owned Space owner was not admitted to direct chat")
 	}
-	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, Content: content})
+	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, IsDM: true, Content: content})
 	if hs.Joins(dmStranger) != 0 {
 		t.Fatal("stranger direct-chat invite was joined")
 	}
 	if hs.Leaves(dmStranger) == 0 {
 		t.Fatal("stranger direct-chat invite was not rejected")
 	}
-	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, Content: content})
+	g.processInvite(t.Context(), events.Event{RoomID: dmStranger, Actor: stranger, IsDM: true, Content: content})
 	if leaves := hs.Leaves(dmStranger); leaves != 1 {
 		t.Fatalf("repeat direct-chat invite was not cooled down: leaves=%d", leaves)
 	}

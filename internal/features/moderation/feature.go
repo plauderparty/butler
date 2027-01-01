@@ -180,6 +180,9 @@ func (f *Feature) run(ctx context.Context) {
 	framework.RunWatcher(ctx, f.wake, framework.WatcherOptions{
 		Interval: 15 * time.Second, Initial: time.Second, Debounce: 250 * time.Millisecond,
 	}, func(cycle context.Context) {
+		if !f.host.Ready() {
+			return
+		}
 		f.reconcile(cycle)
 		f.processCleanup(cycle)
 		f.expirePrompts()
@@ -374,15 +377,16 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 		// If hierarchy is unavailable, still try the originating scope room.
 		rooms = []id.RoomID{policy.ScopeID}
 	}
-	// A room may have left the Space while the policy was active. Its derived
-	// room ban is still ours and must be withdrawn when the policy ends.
-	seenRooms := make(map[id.RoomID]bool, len(rooms))
+	covered := make(map[id.RoomID]bool, len(rooms))
 	for _, roomID := range rooms {
-		seenRooms[roomID] = true
+		covered[roomID] = true
 	}
+	// A room may have left the Space while the policy was active. Inspect
+	// other rooms only when the exact policy marker is present there; never
+	// lift an unrelated automod or moderator ban.
 	for _, roomID := range f.host.Rooms().IDs() {
-		if !seenRooms[roomID] && !f.host.Rooms().Protected(roomID) {
-			seenRooms[roomID] = true
+		if !covered[roomID] && !f.host.Rooms().Protected(roomID) {
+			covered[roomID] = true
 			rooms = append(rooms, roomID)
 		}
 	}
@@ -393,8 +397,24 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			break
 		}
 		state, known, err := f.host.Rooms().RefreshMember(ctx, roomID, policy.UserID)
-		if err != nil || !known || state.Membership != event.MembershipBan {
+		if err != nil {
+			failed++
+			lastErr = err
 			continue
+		}
+		if !known || state.Membership != event.MembershipBan {
+			continue
+		}
+		if !f.host.Moderation().Covers(policy.ScopeID, roomID) {
+			content, contentErr := f.host.Moderation().MemberContent(ctx, roomID, policy.UserID)
+			if contentErr != nil {
+				failed++
+				lastErr = contentErr
+				continue
+			}
+			if !framework.HasModerationMarker(content.Reason, policy.ID) {
+				continue
+			}
 		}
 		var other *framework.ModerationPolicy
 		for i := range remaining {
@@ -408,8 +428,16 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			other = nil
 		}
 		if other != nil {
-			if ok, _ := f.host.Moderation().BotAllows(ctx, roomID, policy.UserID, framework.ModerationBan); ok {
-				_ = f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, framework.ModerationReason(other.Reason, other.ID))
+			if ok, allowErr := f.host.Moderation().BotAllows(ctx, roomID, policy.UserID, framework.ModerationBan); allowErr != nil {
+				failed++
+				lastErr = allowErr
+				continue
+			} else if ok {
+				if err := f.host.Moderation().BanRoom(ctx, roomID, policy.UserID, framework.ModerationReason(other.Reason, other.ID)); err != nil {
+					failed++
+					lastErr = err
+					continue
+				}
 			}
 			kept++
 			continue
@@ -420,11 +448,17 @@ func (f *Feature) withdrawBan(ctx context.Context, policy framework.ModerationPo
 			lastErr = err
 			continue
 		}
-		if !framework.HasModerationMarker(content.Reason, "") {
+		if !framework.HasModerationMarker(content.Reason, policy.ID) {
 			kept++
 			continue
 		}
-		if ok, _ := f.host.Moderation().BotAllows(ctx, roomID, policy.UserID, framework.ModerationUnban); !ok {
+		ok, allowErr := f.host.Moderation().BotAllows(ctx, roomID, policy.UserID, framework.ModerationUnban)
+		if allowErr != nil {
+			failed++
+			lastErr = allowErr
+			continue
+		}
+		if !ok {
 			failed++
 			continue
 		}
@@ -525,8 +559,10 @@ func (f *Feature) reconcile(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !f.policyScopeExists(policy) {
-			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
+		exists, known := f.policyScopeState(policy)
+		if !known || !exists {
+			// Metadata being unavailable is not proof that the scope is gone.
+			// Keep the durable intent and retry once Matrix state is reachable.
 			continue
 		}
 		if !policy.ExpiresAt.IsZero() && !now.Before(policy.ExpiresAt) {
@@ -544,30 +580,36 @@ func (f *Feature) reconcile(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !f.policyScopeExists(policy) {
-			_ = f.host.Moderation().DeletePolicy(ctx, policy.ID)
+		exists, known := f.policyScopeState(policy)
+		if !known || !exists {
 			continue
 		}
 		f.enforceKick(ctx, policy)
 	}
 }
 
-func (f *Feature) policyScopeExists(policy framework.ModerationPolicy) bool {
-	if f.host.Rooms().Protected(policy.ScopeID) {
-		return false
+// policyScopeState distinguishes a definitively usable scope from unverified
+// or temporarily unavailable metadata. Callers must not settle durable policy
+// on an unknown result.
+func (f *Feature) policyScopeState(policy framework.ModerationPolicy) (exists, known bool) {
+	if policy.ScopeID == "" || f.host.Rooms().Protected(policy.ScopeID) {
+		return false, true
+	}
+	if err := f.host.Rooms().RefreshMetadata(context.Background(), policy.ScopeID); err != nil {
+		return false, false
 	}
 	info, ok := f.host.Rooms().Info(policy.ScopeID)
 	if !ok {
-		return false
+		return false, false
 	}
-	if policy.ScopeKind == framework.KindSpace {
-		return info.IsSpace()
+	if policy.ScopeKind == framework.KindSpace && !info.IsSpace() {
+		return false, true
 	}
-	return true
+	return true, true
 }
 
 func (f *Feature) onMember(_ context.Context, evt framework.Event) error {
-	if evt.Type != event.StateMember || evt.Member == "" || evt.Actor == f.host.UserID() {
+	if !f.host.Ready() || evt.Replayed || evt.Type != event.StateMember || evt.Member == "" || evt.Actor == f.host.UserID() {
 		return nil
 	}
 	target := evt.Member
@@ -632,10 +674,13 @@ func (f *Feature) observedBan(evt framework.Event, target id.UserID) {
 			}
 		}
 	}
-	// An unauthorised native room action stays room-local, but its author may
-	// still be allowed to remove messages in that one room.
-	if allowed, _ := f.host.Moderation().Allows(ctx, framework.KindRoom, evt.RoomID, evt.Actor, target, framework.ModerationRedact); allowed {
-		f.askCleanup(ctx, evt.RoomID, framework.KindRoom, evt.RoomID, evt.Actor, target, reason, evt.Timestamp)
+	// A standalone room has no governing Space, so its own moderators may
+	// still remove messages there. Channels under a Space must not fall back
+	// to room-local authority.
+	if len(f.host.Moderation().Parents(evt.RoomID)) == 0 {
+		if allowed, _ := f.host.Moderation().Allows(ctx, framework.KindRoom, evt.RoomID, evt.Actor, target, framework.ModerationRedact); allowed {
+			f.askCleanup(ctx, evt.RoomID, framework.KindRoom, evt.RoomID, evt.Actor, target, reason, evt.Timestamp)
+		}
 	}
 }
 

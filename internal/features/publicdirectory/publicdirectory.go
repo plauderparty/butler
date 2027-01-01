@@ -18,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
+	"github.com/plauderparty/butler/internal/plaintext"
 	"github.com/plauderparty/butler/internal/publicsite"
 )
 
@@ -56,8 +57,10 @@ func (f *Feature) Register(host *framework.Host) error {
 		DirectOnly: true, Summary: "List a non-public Space or channel; public entries are listed automatically",
 		Confirm: "list {target} in the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_publish", Description: "Publish in public directory"},
-		Handler: f.cmdList,
+		Preflight:  f.preflightList,
+		Applicable: f.listApplicable,
+		Model:      &framework.ModelHint{Name: "directory_publish", Description: "Publish in public directory"},
+		Handler:    f.cmdList,
 	}); err != nil {
 		return err
 	}
@@ -67,8 +70,10 @@ func (f *Feature) Register(host *framework.Host) error {
 		DirectOnly: true, Summary: "Hide a Space or channel even when it is public",
 		Confirm: "hide {target} from the public directory",
 		Effect:  framework.EffectChange, Access: &framework.AccessRule{Role: framework.Owner, RoomLocal: true},
-		Model:   &framework.ModelHint{Name: "directory_hide", Description: "Hide from public directory"},
-		Handler: f.cmdUnlist,
+		Preflight:  f.preflightUnlist,
+		Applicable: f.unlistApplicable,
+		Model:      &framework.ModelHint{Name: "directory_hide", Description: "Hide from public directory"},
+		Handler:    f.cmdUnlist,
 	}); err != nil {
 		return err
 	}
@@ -98,11 +103,65 @@ func (f *Feature) requireEnabled() error {
 	return nil
 }
 
-func (f *Feature) cmdList(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
+func (f *Feature) listApplicable(_ context.Context, c *framework.CommandContext) bool {
+	if c == nil || !f.host.DirectoryEnabled() {
+		return false
+	}
+	st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID)
+	if err != nil {
+		return false
+	}
+	return !ok || !st.Enabled
+}
+
+func (f *Feature) unlistApplicable(_ context.Context, c *framework.CommandContext) bool {
+	if c == nil || !f.host.DirectoryEnabled() {
+		return false
+	}
+	st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID)
+	if err != nil {
+		return false
+	}
+	return !ok || st.Enabled
+}
+
+func (f *Feature) preflightList(ctx context.Context, c *framework.CommandContext) error {
+	if err := f.requireEnabled(); err != nil {
+		return err
+	}
+	if c.Target.Kind == framework.KindRoom && len(f.host.Spaces().Parents(c.Target.ID)) > 0 {
+		_, ok, err := f.listedCommunityFor(c.Target.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("this channel is not in a listed top-level community")
+		}
+	}
+	return nil
+}
+
+func (f *Feature) preflightUnlist(_ context.Context, c *framework.CommandContext) error {
+	if err := f.requireEnabled(); err != nil {
+		return err
+	}
+	if c == nil || c.Target.ID == "" {
+		return errors.New("a target is required")
+	}
+	return nil
+}
+
+func (f *Feature) cmdList(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if err := f.requireEnabled(); err != nil {
 		return framework.Response{}, err
 	}
+	if err := f.preflightList(ctx, c); err != nil {
+		return framework.Response{}, err
+	}
 	label := f.host.TargetLabel(c.Target)
+	if st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID); err == nil && ok && st.Enabled {
+		return framework.Response{Text: fmt.Sprintf("%s is already explicitly listed in the public directory.", label)}, nil
+	}
 	if c.Target.Kind == framework.KindSpace {
 		if err := f.host.SetEnabled(framework.KindSpace, c.Target.ID, true, nil, c.Actor); err != nil {
 			return framework.Response{}, err
@@ -137,6 +196,9 @@ func (f *Feature) cmdList(_ context.Context, c *framework.CommandContext) (frame
 func (f *Feature) cmdUnlist(_ context.Context, c *framework.CommandContext) (framework.Response, error) {
 	if err := f.requireEnabled(); err != nil {
 		return framework.Response{}, err
+	}
+	if st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID); err == nil && ok && !st.Enabled {
+		return framework.Response{Text: fmt.Sprintf("%s is already hidden from the public directory.", f.host.TargetLabel(c.Target))}, nil
 	}
 	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, false, nil, c.Actor); err != nil {
 		return framework.Response{}, err
@@ -311,7 +373,10 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 	return snap, nil
 }
 
+const maxBuildEntries = 10000
+
 type directoryBuild struct {
+	entries    int
 	f          *Feature
 	ctx        context.Context
 	settings   *listingSettings
@@ -362,6 +427,15 @@ func (d *directoryBuild) appendChildren(parentID id.RoomID, parent *publicsite.E
 // hidden. Hierarchy-only rooms are checked for protected-account membership
 // before publication; lookup failures fail closed.
 func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, info framework.RoomInfo, state framework.JoinRuleState, verified bool, order string, seen map[id.RoomID]bool, verifyProtection bool) (*publicsite.Entry, error) {
+	if info.UpgradedTo != "" {
+		return nil, nil
+	}
+	if d.entries >= maxBuildEntries {
+		return nil, nil
+	}
+	if err := d.ctx.Err(); err != nil {
+		return nil, err
+	}
 	public := d.rules.isPublic(info.RoomID, state)
 	kind := framework.KindRoom
 	if info.IsSpace() {
@@ -393,6 +467,7 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 		}
 	}
 	seen[info.RoomID] = true
+	d.entries++
 	entry := d.entryFromInfo(info)
 	entry.Order = order
 	entry.Public = public
@@ -402,7 +477,7 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 
 func (d *directoryBuild) appendVerifiedChildren(parentID id.RoomID, parent *publicsite.Entry, byParent map[id.RoomID][]framework.Node, seen map[id.RoomID]bool, depth int) error {
 	for _, node := range byParent[parentID] {
-		if !node.Joined || seen[node.RoomID] {
+		if !node.Joined || seen[node.RoomID] || !d.f.host.Rooms().Fresh(node.RoomID) {
 			continue
 		}
 		entry, err := d.addChild(parentID, parent, node.Info, framework.JoinRuleStateFromRoomInfo(node.Info), node.Verified, node.Order, seen, false)
@@ -440,6 +515,9 @@ func (d *directoryBuild) appendHierarchyChildren(parentID id.RoomID, parent *pub
 		d.rules.remember(chunk.RoomID, hierarchyJoinRuleState(chunk))
 	}
 	for _, chunk := range rooms {
+		if err := d.ctx.Err(); err != nil {
+			return err
+		}
 		if known[chunk.RoomID] || seen[chunk.RoomID] {
 			continue
 		}
@@ -516,8 +594,17 @@ func uniqueRoomIDs(ids []id.RoomID) []id.RoomID {
 }
 
 func (d *directoryBuild) entryFromInfo(info framework.RoomInfo) *publicsite.Entry {
+	name := plaintext.Normalize(info.DisplayName(), 200)
+	topic := plaintext.Normalize(info.Topic, 2000)
+	aliases := make([]id.RoomAlias, 0, min(len(info.Aliases), 20))
+	for _, alias := range info.Aliases {
+		if len(aliases) >= 20 {
+			break
+		}
+		aliases = append(aliases, id.RoomAlias(plaintext.Normalize(string(alias), 255)))
+	}
 	entry := &publicsite.Entry{
-		RoomID: info.RoomID, Aliases: append([]id.RoomAlias(nil), info.Aliases...), Name: info.DisplayName(), Topic: info.Topic,
+		RoomID: info.RoomID, Aliases: aliases, Name: name, Topic: topic,
 		Kind: info.Kind(), MemberCount: info.MemberCount,
 	}
 	type activeParticipant struct {
@@ -551,10 +638,13 @@ func (d *directoryBuild) entryFromInfo(info framework.RoomInfo) *publicsite.Entr
 		}
 		return participants[i].userID < participants[j].userID
 	})
+	if len(participants) > 50 {
+		participants = participants[:50]
+	}
 	entry.Participants = make([]publicsite.Participant, 0, len(participants))
 	for _, participant := range participants {
 		entry.Participants = append(entry.Participants, publicsite.Participant{
-			Name: participant.name, JoinedAt: participant.joinedAt,
+			Name: plaintext.Normalize(participant.name, 100), JoinedAt: participant.joinedAt,
 		})
 	}
 	d.users[entry] = userIDs

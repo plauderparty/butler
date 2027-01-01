@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package mautrixcompat adapts stable Matrix JSON fields that the pinned
-// mautrix release does not model yet. It is deliberately limited to wire-shape
-// translation; Butler's Matrix code consumes only the stable protocol fields.
-package mautrixcompat
+// Package matrixwire adapts Matrix JSON fields that the pinned protocol client
+// does not model yet. It is deliberately limited to wire-shape translation;
+// Butler's Matrix code consumes only the stable protocol fields.
+package matrixwire
 
 import (
 	"bytes"
@@ -16,14 +16,14 @@ import (
 )
 
 const (
-	stableStickyField  = "sticky"
-	stableStickyTTL    = "sticky_duration_remaining_ms"
-	mautrixStickyField = "msc4354_sticky"
-	mautrixStickyTTL   = "msc4354_sticky_duration_ttl_ms"
+	stableStickyField = "sticky"
+	stableStickyTTL   = "sticky_duration_remaining_ms"
+	legacyStickyField = "msc4354_sticky"
+	legacyStickyTTL   = "msc4354_sticky_duration_ttl_ms"
 )
 
 // NormalizeStickyJSON maps Matrix v1.19 sticky event and sync fields to the
-// field names understood by mautrix v0.34. MSC4354 was standardised after that
+// field names understood by the pinned protocol client. MSC4354 was standardised after that
 // release, so this adapter is required for both /sync responses and appservice
 // transactions. Neither input contents nor unrelated JSON values are changed.
 func NormalizeStickyJSON(body []byte) ([]byte, bool, error) {
@@ -85,7 +85,7 @@ func normalizeObject(node map[string]any) bool {
 	changed := false
 	if unsigned, ok := node["unsigned"].(map[string]any); ok {
 		if ttl, ok := unsigned[stableStickyTTL]; ok {
-			unsigned[mautrixStickyTTL] = ttl
+			unsigned[legacyStickyTTL] = ttl
 			delete(unsigned, stableStickyTTL)
 			changed = true
 		}
@@ -96,7 +96,7 @@ func normalizeObject(node map[string]any) bool {
 	}
 	if isEvent(node) {
 		if _, hasDuration := sticky["duration_ms"]; hasDuration {
-			node[mautrixStickyField] = sticky
+			node[legacyStickyField] = sticky
 			delete(node, stableStickyField)
 			changed = true
 		}
@@ -104,7 +104,7 @@ func normalizeObject(node map[string]any) bool {
 	}
 	if events, hasEvents := sticky["events"]; hasEvents {
 		if _, ok := events.([]any); ok {
-			node[mautrixStickyField] = sticky
+			node[legacyStickyField] = sticky
 			delete(node, stableStickyField)
 			changed = true
 		}
@@ -123,8 +123,8 @@ func isEvent(node map[string]any) bool {
 	return ok
 }
 
-// StickyTransport normalizes Matrix JSON responses before mautrix decodes
-// them. Requests and non-JSON responses pass through untouched.
+// StickyTransport normalizes Matrix JSON responses before the protocol client
+// decodes them. Requests and non-JSON responses pass through untouched.
 type StickyTransport struct {
 	Base http.RoundTripper
 }

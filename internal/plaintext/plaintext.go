@@ -16,7 +16,7 @@ func Collapse(text string) string {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
-		case unicode.IsControl(r):
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
 			return -1
 		default:
 			return r
@@ -39,5 +39,5 @@ func Truncate(text string, limit int) string {
 
 // Normalize collapses whitespace/control characters and truncates to limit.
 func Normalize(text string, limit int) string {
-	return Truncate(Collapse(text), limit)
+	return strings.TrimSpace(Truncate(Collapse(text), limit))
 }

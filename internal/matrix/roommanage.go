@@ -255,6 +255,7 @@ func (b *Bot) applyLocalMembership(ctx context.Context, roomID id.RoomID, userID
 		Timestamp: time.Now().UnixMilli(), Content: content,
 	}
 	b.applyStateGuarded(evt)
+	b.updateStateStore(ctx, evt)
 	b.publishStateEvent(ctx, evt)
 }
 
@@ -272,14 +273,16 @@ func (b *Bot) AddOrderedSpaceChild(ctx context.Context, parentID, childID id.Roo
 	if parentID == "" || childID == "" {
 		return errors.New("parent and child room IDs are required")
 	}
-	server := matrixid.ServerName(string(childID))
+	via := matrixid.UniqueServerNames([]string{
+		matrixid.ServerName(string(childID)),
+		matrixid.ServerName(string(parentID)),
+	})
 	if b.cfg != nil && b.cfg.Matrix.ServerName != "" {
-		server = b.cfg.Matrix.ServerName
+		via = matrixid.UniqueServerNames(append(via, b.cfg.Matrix.ServerName))
 	}
-	if server == "" {
+	if len(via) == 0 {
 		return errors.New("cannot determine homeserver for Space link via")
 	}
-	via := []string{server}
 	parentContent := map[string]any{"via": via, "canonical": false}
 	if err := b.sendAndApplyState(ctx, childID, event.StateSpaceParent, string(parentID), parentContent); err != nil {
 		return err
@@ -309,6 +312,15 @@ func (b *Bot) RemoveSpaceLink(ctx context.Context, parentID, childID id.RoomID) 
 		errs = append(errs, fmt.Errorf("remove m.space.parent: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// SetRoomStateContent sends a state event and immediately folds it into the
+// disposable projection. It is used for feature-owned room-state markers.
+func (b *Bot) SetRoomStateContent(ctx context.Context, roomID id.RoomID, eventType, stateKey string, content map[string]any) error {
+	if strings.TrimSpace(eventType) == "" {
+		return errors.New("state event type is required")
+	}
+	return b.sendAndApplyState(ctx, roomID, event.Type{Type: eventType, Class: event.StateEventType}, stateKey, content)
 }
 
 // StateEventContent fetches one single state event content for a room.
@@ -358,6 +370,18 @@ func (b *Bot) sendAndApplyState(ctx context.Context, roomID id.RoomID, eventType
 		Type: eventType, Timestamp: time.Now().UnixMilli(), Content: eventContent(eventType, content),
 	}
 	b.applyStateGuarded(evt)
+	b.updateStateStore(ctx, evt)
 	b.publishStateEvent(ctx, evt)
 	return nil
+}
+
+func (b *Bot) updateStateStore(ctx context.Context, evt *event.Event) {
+	if b.service == nil || evt == nil || evt.StateKey == nil {
+		return
+	}
+	as := b.service.AppService()
+	if as == nil || as.StateStore == nil {
+		return
+	}
+	mautrix.UpdateStateStore(ctx, as.StateStore, evt)
 }

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/plauderparty/butler/internal/framework"
@@ -112,7 +113,7 @@ func (f *Feature) createReady(ctx context.Context, cfg LadderConfig, target id.R
 		Type: markerType, Content: roomMarker{Version: markerVersion, Ladder: cfg.RootID, Number: number}.content(),
 	}}
 	initial = append(initial, framework.RTCOpenCallSlotStateEvents()...)
-	owner := id.UserID(cfg.OwnerID)
+	owner := f.currentSpaceOwner(ctx, id.RoomID(cfg.RootID))
 	roomID, err := f.host.Actions().CreateRoom(ctx, framework.RoomCreateRequest{
 		Name: name, RoomType: framework.CallRoomType,
 		JoinRule: framework.JoinRuleRestricted, AllowedRoomIDs: []id.RoomID{id.RoomID(cfg.RootID)},
@@ -128,6 +129,43 @@ func (f *Feature) createReady(ctx context.Context, cfg LadderConfig, target id.R
 		return fmt.Errorf("link voice channel into Space: %w", err)
 	}
 	return nil
+}
+
+// currentSpaceOwner resolves a live Space owner at creation time instead of
+// granting owner power to a historical actor ID forever.
+func (f *Feature) currentSpaceOwner(ctx context.Context, root id.RoomID) id.UserID {
+	if err := f.ensureFresh(ctx, root); err != nil {
+		return ""
+	}
+	info, ok := f.host.Rooms().Info(root)
+	if !ok || !info.IsSpace() {
+		return ""
+	}
+	candidates := make(map[id.UserID]struct{})
+	if info.Creator != "" {
+		candidates[info.Creator] = struct{}{}
+	}
+	if info.PowerLevels != nil {
+		for userID, level := range info.PowerLevels.Users {
+			if level >= 100 {
+				candidates[userID] = struct{}{}
+			}
+		}
+	}
+	ids := make([]id.UserID, 0, len(candidates))
+	for userID := range candidates {
+		if !f.host.IsProtectedUser(userID) && userID != f.host.UserID() {
+			ids = append(ids, userID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, userID := range ids {
+		state, known, err := f.host.Rooms().RefreshMember(ctx, root, userID)
+		if err == nil && known && state.Membership == event.MembershipJoin {
+			return userID
+		}
+	}
+	return ""
 }
 
 func (f *Feature) resolveManagedRoom(ctx context.Context, cfg LadderConfig, ref string) (roomFact, error) {

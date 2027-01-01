@@ -33,7 +33,7 @@ func (f *Feature) resolveCloseRecord(ctx context.Context, c *framework.CommandCo
 	}
 	var matches []RoomRecord
 	for _, rec := range records {
-		if !f.closeableManagedRoom(rec) || !f.canClose(c.Actor, rec) {
+		if !f.closeableManagedRoom(rec) || !f.canClose(ctx, c.Actor, rec) {
 			continue
 		}
 		info, ok := f.host.Rooms().Info(id.RoomID(rec.RoomID))
@@ -59,11 +59,11 @@ func (f *Feature) closeableManagedRoom(rec RoomRecord) bool {
 	return ok && info.Membership == event.MembershipJoin && !info.IsSpace()
 }
 
-func (f *Feature) canClose(actor id.UserID, rec RoomRecord) bool {
+func (f *Feature) canClose(ctx context.Context, actor id.UserID, rec RoomRecord) bool {
 	if rec.Owner == string(actor) {
 		return true
 	}
-	return f.host.Authorize(actor, framework.KindSpace, id.RoomID(rec.SpaceID), framework.Owner)
+	return f.host.Authorize(ctx, actor, framework.KindSpace, id.RoomID(rec.SpaceID), framework.Owner)
 }
 
 func (f *Feature) preflightClose(ctx context.Context, c *framework.CommandContext) error {

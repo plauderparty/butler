@@ -423,11 +423,11 @@ func TestLegacyCallMemberIsRebuiltByStateSnapshot(t *testing.T) {
 	if active := bot.ActiveCallMembers(roomID, now); len(active) != 1 {
 		t.Fatalf("legacy membership missing before snapshot: %+v", active)
 	}
-	bot.applyRoomMetadataSnapshot(roomID, nil)
+	bot.applyRoomMetadataSnapshot(context.Background(), roomID, nil)
 	if active := bot.ActiveCallMembers(roomID, now); len(active) != 0 {
 		t.Fatalf("legacy membership survived an authoritative snapshot without it: %+v", active)
 	}
-	bot.applyRoomMetadataSnapshot(roomID, []*event.Event{legacy})
+	bot.applyRoomMetadataSnapshot(context.Background(), roomID, []*event.Event{legacy})
 	if active := bot.ActiveCallMembers(roomID, now); len(active) != 1 {
 		t.Fatalf("legacy membership not rebuilt from snapshot: %+v", active)
 	}

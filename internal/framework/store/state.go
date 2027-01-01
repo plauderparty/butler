@@ -10,6 +10,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/types"
 
 	"github.com/plauderparty/butler/internal/pb"
 	"github.com/plauderparty/butler/internal/recordutil"
@@ -54,7 +55,9 @@ func (s *Store) PutDocument(ctx context.Context, feature, namespace, key string,
 			rec.Set(pb.FieldStateNamespace, namespace)
 			rec.Set(pb.FieldStateKey, key)
 		}
-		if err := recordutil.SetJSON(rec, pb.FieldStateValue, value); err != nil {
+		if value == nil {
+			rec.SetRaw(pb.FieldStateValue, types.JSONRaw("null"))
+		} else if err := recordutil.SetJSON(rec, pb.FieldStateValue, value); err != nil {
 			return err
 		}
 		return tx.Save(rec)
@@ -95,7 +98,9 @@ func (s *Store) UpdateDocument(ctx context.Context, feature, namespace, key stri
 			rec.Set(pb.FieldStateNamespace, namespace)
 			rec.Set(pb.FieldStateKey, key)
 		}
-		if err := recordutil.SetJSON(rec, pb.FieldStateValue, value); err != nil {
+		if value == nil {
+			rec.SetRaw(pb.FieldStateValue, types.JSONRaw("null"))
+		} else if err := recordutil.SetJSON(rec, pb.FieldStateValue, value); err != nil {
 			return err
 		}
 		return tx.Save(rec)
@@ -141,21 +146,23 @@ func (s *Store) DeleteDocumentIf(
 }
 
 func (s *Store) DeleteDocument(ctx context.Context, feature, namespace, key string) error {
-	rec, err := s.app.WithContext(ctx).FindFirstRecordByFilter(pb.CollectionFeatureState, documentFilter,
-		dbx.Params{"f": feature, "n": namespace, "k": key})
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+	return s.app.WithContext(ctx).RunInTransaction(func(tx core.App) error {
+		rec, err := tx.FindFirstRecordByFilter(pb.CollectionFeatureState, documentFilter,
+			dbx.Params{"f": feature, "n": namespace, "k": key})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
 		}
-		return err
-	}
-	return s.app.WithContext(ctx).Delete(rec)
+		return tx.Delete(rec)
+	})
 }
 
 func (s *Store) ListDocuments(ctx context.Context, feature, namespace string) ([]Document, error) {
-	records, err := s.app.WithContext(ctx).FindRecordsByFilter(pb.CollectionFeatureState,
+	records, err := listAllRecords(ctx, s.app, pb.CollectionFeatureState,
 		pb.And(pb.Eq(pb.FieldFeature, "f"), pb.Eq(pb.FieldStateNamespace, "n")),
-		pb.FieldStateKey, 10000, 0, dbx.Params{"f": feature, "n": namespace})
+		pb.FieldStateKey, dbx.Params{"f": feature, "n": namespace})
 	if err != nil {
 		return nil, err
 	}

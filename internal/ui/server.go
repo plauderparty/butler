@@ -49,6 +49,7 @@ type cachedPage struct {
 	body         []byte
 	etag         string
 	expires      time.Time
+	maxAge       time.Duration
 	language     string
 	responseCode int
 }
@@ -57,6 +58,8 @@ type assetMeta struct {
 	etag        string
 	contentType string
 }
+
+const snapshotEventKey = "ui.snapshot"
 
 type pageContext struct {
 	locale           locale
@@ -249,6 +252,7 @@ func (s *Server) Invalidate() {
 func (s *Server) newPageContext(re *core.RequestEvent) pageContext {
 	loc := requestLocale(re)
 	snap := s.site.Current()
+	re.Set(snapshotEventKey, snap)
 	enabled := s.bot.Settings().DirectoryEnabled
 	return pageContext{
 		locale:           loc,
@@ -451,7 +455,7 @@ func (s *Server) handleAvatar(re *core.RequestEvent) error {
 	etag := `"` + digest + `"`
 	header := re.Response.Header()
 	header.Set("Content-Type", "image/png")
-	header.Set("Cache-Control", "public, max-age=31536000, immutable")
+	header.Set("Cache-Control", "public, max-age=300, must-revalidate")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("ETag", etag)
 	if re.Request.Header.Get("If-None-Match") == etag {
@@ -531,7 +535,18 @@ func (s *Server) writeNotFound(re *core.RequestEvent, page pageContext, noticeKe
 }
 
 func (s *Server) writePage(re *core.RequestEvent, loc locale, contentName string, data templateData, responseCode int, ttl time.Duration, variant string) error {
-	key := string(loc) + "|" + re.Request.URL.Path + "|" + contentName + "|" + variant
+	generation := s.site.Generation()
+	if snap, ok := re.Get(snapshotEventKey).(*publicsite.Snapshot); ok && snap != nil && !snap.FetchedAt.IsZero() {
+		refresh := time.Duration(s.bot.Settings().DirectoryRefreshSeconds) * time.Second
+		remaining := refresh - time.Since(snap.FetchedAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		if ttl > remaining {
+			ttl = remaining
+		}
+	}
+	key := fmt.Sprintf("%d|%s|%s|%s|%s", generation, loc, re.Request.URL.Path, contentName, variant)
 	if ttl > 0 {
 		s.mu.Lock()
 		if cached, ok := s.cache[key]; ok && time.Now().Before(cached.expires) {
@@ -550,13 +565,17 @@ func (s *Server) writePage(re *core.RequestEvent, loc locale, contentName string
 		body:         body,
 		etag:         `"` + hex.EncodeToString(sum[:8]) + `"`,
 		language:     string(loc),
+		maxAge:       ttl,
 		responseCode: responseCode,
 	}
 	if ttl > 0 && responseCode == http.StatusOK {
 		entry.expires = time.Now().Add(ttl)
-		s.mu.Lock()
-		s.cache[key] = entry
-		s.mu.Unlock()
+		// Only cache if no newer snapshot was published while rendering.
+		if s.site.Generation() == generation {
+			s.mu.Lock()
+			s.cache[key] = entry
+			s.mu.Unlock()
+		}
 	}
 	return s.servePage(re, entry)
 }
@@ -571,9 +590,16 @@ func (s *Server) servePage(re *core.RequestEvent, entry cachedPage) error {
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Content-Security-Policy", contentSecurity)
 	if entry.responseCode == http.StatusOK && !entry.expires.IsZero() {
+		maxAge := entry.maxAge
+		if maxAge > pageCacheTTL {
+			maxAge = pageCacheTTL
+		}
+		if maxAge < 0 {
+			maxAge = 0
+		}
 		header.Set("Cache-Control", fmt.Sprintf(
 			"public, max-age=%d, stale-while-revalidate=%d",
-			int(pageCacheTTL/time.Second), int(pageCacheStale/time.Second),
+			int(maxAge/time.Second), int(pageCacheStale/time.Second),
 		))
 	} else {
 		header.Set("Cache-Control", "no-store")

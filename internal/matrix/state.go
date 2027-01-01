@@ -4,6 +4,7 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,9 +29,28 @@ func (b *Bot) applyStateGuarded(evt *event.Event) {
 	b.mutateRoom(evt.RoomID, func(info *RoomInfo) {
 		tombstoneTarget = b.foldStateEvent(info, evt, stateKey)
 	})
+	b.bumpRoomGeneration(evt.RoomID)
 	if tombstoneTarget != "" {
 		b.migrateRoomReferences(evt.RoomID, tombstoneTarget)
 	}
+}
+
+func (b *Bot) bumpRoomGeneration(roomID id.RoomID) {
+	if roomID == "" {
+		return
+	}
+	b.roomsMu.Lock()
+	if b.roomGen == nil {
+		b.roomGen = make(map[id.RoomID]uint64)
+	}
+	b.roomGen[roomID]++
+	b.roomsMu.Unlock()
+}
+
+func (b *Bot) roomGeneration(roomID id.RoomID) uint64 {
+	b.roomsMu.RLock()
+	defer b.roomsMu.RUnlock()
+	return b.roomGen[roomID]
 }
 
 // foldStateEvent applies one state event to an already locked room snapshot.
@@ -145,9 +165,6 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 			case event.MembershipBan:
 				info.BlockedReason = BlockedReasonBanned
 			}
-		} else if content.IsDirect && (info.Type == "" || info.Type == pb.RoomTypeRoom) {
-			info.IsDirect = true
-			info.Type = pb.RoomTypeDM
 		}
 	}
 	return tombstoneTarget
@@ -157,7 +174,7 @@ func (b *Bot) foldStateEvent(info *RoomInfo, evt *event.Event, stateKey string) 
 // snapshot. Entries omitted from the snapshot are removed, while local
 // bookkeeping such as membership, join source, ownership flags and direct-chat
 // markers is preserved.
-func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event) {
+func (b *Bot) applyRoomMetadataSnapshot(ctx context.Context, roomID id.RoomID, events []*event.Event) {
 	var tombstoneTarget id.RoomID
 	b.mutateRoom(roomID, func(info *RoomInfo) {
 		// Start from a zero metadata snapshot while carrying over only local
@@ -172,7 +189,8 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			BlockedReason: info.BlockedReason,
 			CallMembers:   retainStickyCallMembers(info.CallMembers, time.Now()),
 		}
-		if next.IsDirect || info.Kind() == pb.RoomTypeDM {
+		if next.IsDirect || info.Kind() == pb.RoomTypeDM || b.IsDirectRoom(roomID) {
+			next.IsDirect = true
 			next.Type = pb.RoomTypeDM
 		}
 		if strings.HasPrefix(next.BlockedReason, unsupportedEncryptionPrefix) {
@@ -182,6 +200,7 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 			if evt == nil || evt.StateKey == nil {
 				continue
 			}
+			b.updateStateStore(ctx, evt)
 			if evt.Type == event.StateMember && *evt.StateKey != string(b.UserID()) {
 				continue
 			}
@@ -195,6 +214,7 @@ func (b *Bot) applyRoomMetadataSnapshot(roomID id.RoomID, events []*event.Event)
 		}
 		*info = next
 	})
+	b.bumpRoomGeneration(roomID)
 	if tombstoneTarget != "" {
 		b.migrateRoomReferences(roomID, tombstoneTarget)
 	}
@@ -252,6 +272,10 @@ func (b *Bot) mutateRoom(roomID id.RoomID, fn func(*RoomInfo)) RoomInfo {
 	info := b.rooms[roomID]
 	if info == nil {
 		info = &RoomInfo{RoomID: roomID, Type: pb.RoomTypeRoom}
+		if b.IsDirectRoom(roomID) {
+			info.IsDirect = true
+			info.Type = pb.RoomTypeDM
+		}
 		b.rooms[roomID] = info
 	}
 	fn(info)
@@ -287,15 +311,15 @@ func cloneRoomInfo(info *RoomInfo) RoomInfo {
 	return out
 }
 
-func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
+func (b *Bot) reconcileJoinedRooms(ctx context.Context) error {
 	cli := b.Client()
 	if cli == nil {
-		return
+		return errors.New("matrix client is not connected")
 	}
 	resp, err := cli.JoinedRooms(ctx)
 	if err != nil {
 		b.log.Warn().Err(err).Msg("failed to reconcile joined rooms")
-		return
+		return err
 	}
 	joinedIDs := append([]id.RoomID(nil), resp.JoinedRooms...)
 	sort.Slice(joinedIDs, func(i, j int) bool { return joinedIDs[i] < joinedIDs[j] })
@@ -325,23 +349,31 @@ func (b *Bot) reconcileJoinedRooms(ctx context.Context) {
 	}
 	b.roomsMu.RUnlock()
 	for _, roomID := range stale {
-		b.mutateRoom(roomID, func(info *RoomInfo) {
-			info.Membership = event.MembershipLeave
-			info.BlockedReason = BlockedReasonNotJoinedStartup
-		})
+		b.dropRoom(roomID)
 	}
 	// The homeserver's joined room list is authoritative. Hydrate metadata
 	// for every joined room so a fresh process rebuilds Spaces, channels,
 	// join rules and hierarchy links without persisted copies.
 	for _, roomID := range joinedIDs {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		b.markRoomMetadataStale(roomID)
 		if err := b.RefreshRoomMetadata(ctx, roomID); err != nil {
 			b.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to load room metadata from homeserver")
 		}
 	}
+	return nil
+}
+
+func (b *Bot) dropRoom(roomID id.RoomID) {
+	b.roomsMu.Lock()
+	delete(b.rooms, roomID)
+	delete(b.members, roomID)
+	delete(b.membersComplete, roomID)
+	delete(b.metadataFresh, roomID)
+	delete(b.roomGen, roomID)
+	b.roomsMu.Unlock()
 }
 
 func countJoinedMembers(members map[id.UserID]MemberState) int {

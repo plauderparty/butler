@@ -104,7 +104,12 @@ func (f *Feature) run(ctx context.Context) {
 		Interval: time.Minute,
 		Initial:  time.Second,
 		Debounce: 300 * time.Millisecond,
-	}, f.reconcile)
+	}, func(cycleCtx context.Context) {
+		if !f.host.Ready() {
+			return
+		}
+		f.reconcile(cycleCtx)
+	})
 }
 
 func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
@@ -296,6 +301,7 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 		forcedAvailable: forcedAvailable,
 		records:         records,
 		seen:            make(map[id.RoomID]bool),
+		deferred:        make(map[id.RoomID]bool),
 		complete:        true,
 	}
 	walk.run()
@@ -311,9 +317,9 @@ func (f *Feature) reconcileSpace(ctx context.Context, spaceID id.RoomID, forcedA
 			}
 			continue
 		}
-		if !walk.complete {
-			// An incomplete tree walk (for example a temporarily unjoined
-			// sub-Space) must never be interpreted as deletion.
+		if walk.reachesDeferred(roomID, 0) {
+			// The record may live below an untraversed or temporarily
+			// unavailable sub-Space; never interpret that as deletion.
 			continue
 		}
 		if rec.claimed {
@@ -338,6 +344,7 @@ type spaceWalker struct {
 	forcedAvailable bool
 	records         map[id.RoomID]followRecord
 	seen            map[id.RoomID]bool
+	deferred        map[id.RoomID]bool
 	complete        bool
 }
 
@@ -364,6 +371,8 @@ func (w *spaceWalker) followChild(parentID id.RoomID, child framework.Child) boo
 		return false
 	}
 	if !child.Known {
+		w.deferred[child.RoomID] = true
+		w.complete = false
 		return w.followUnknown(parentID, child)
 	}
 	if w.f.retries.ClearBlocked(key) {
@@ -498,8 +507,37 @@ func (w *spaceWalker) followNotJoined(parentID id.RoomID, child framework.Child,
 // removed from the followed Space.
 func (w *spaceWalker) markDeferredSpace(child framework.Child) {
 	if child.Known && child.Info.IsSpace() {
+		w.deferred[child.RoomID] = true
+		w.complete = false
+		return
+	}
+	if !child.Known {
+		w.deferred[child.RoomID] = true
 		w.complete = false
 	}
+}
+
+// reachesDeferred reports whether a managed room sits below an untraversed
+// child using current structural parent links only. It does not persist or
+// invent hierarchy.
+func (w *spaceWalker) reachesDeferred(roomID id.RoomID, depth int) bool {
+	return w.reachesDeferredSeen(roomID, depth, make(map[id.RoomID]bool))
+}
+
+func (w *spaceWalker) reachesDeferredSeen(roomID id.RoomID, depth int, seen map[id.RoomID]bool) bool {
+	if depth > w.f.host.Spaces().MaxDepth() || seen[roomID] {
+		return false
+	}
+	seen[roomID] = true
+	for _, parent := range w.f.host.Spaces().Parents(roomID) {
+		if w.deferred[parent.RoomID] {
+			return true
+		}
+		if w.reachesDeferredSeen(parent.RoomID, depth+1, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *spaceWalker) retryHydration(parentID id.RoomID, child framework.Child, key retryKey) bool {
@@ -732,8 +770,16 @@ func (f *Feature) record(spaceID, roomID id.RoomID) (followRecord, bool) {
 func (f *Feature) upsertRecord(spaceID, roomID id.RoomID, claimed bool) {
 	ctx, cancel := f.docContext()
 	defer cancel()
+	if !claimed {
+		// Unclaimed children are disposable Matrix observations. Only the
+		// ownership claim itself is durable.
+		if err := f.followDocs().Delete(ctx, followDocKey(spaceID, roomID)); err != nil {
+			f.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to clear unclaimed bot-follow record")
+		}
+		return
+	}
 	err := f.followDocs().Put(ctx, followDocKey(spaceID, roomID), followDoc{
-		SpaceID: string(spaceID), RoomID: string(roomID), Claimed: claimed,
+		SpaceID: string(spaceID), RoomID: string(roomID), Claimed: true,
 	})
 	if err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to save bot-follow record")

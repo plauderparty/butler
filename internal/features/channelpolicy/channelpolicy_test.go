@@ -105,21 +105,21 @@ func TestChannelPolicyFeatureManagesNarrowingPolicies(t *testing.T) {
 	}
 
 	// Setting chat policy on an allowlist-only feature must not implicitly
-	// enable the feature. Only an explicit allow may turn it on.
+	// create a disabled feature policy. The feature must be allowed first.
 	ctx.Arguments = framework.Arguments{"feature": "allowlisted", "mode": "deny"}
-	if _, err := host.cmdChat(context.Background(), ctx); err != nil {
-		t.Fatal(err)
-	}
-	policy, ok, err = host.host.GetChannelPolicy(context.Background(), "allowlisted", room)
-	if err != nil || !ok || policy.Allowed || policy.Chat != "deny" {
-		t.Fatalf("allowlist chat policy = %+v ok=%v err=%v", policy, ok, err)
+	if _, err := host.cmdChat(context.Background(), ctx); err == nil {
+		t.Fatal("chat policy was created for a feature not allowed in this channel")
 	}
 	ctx.Arguments = framework.Arguments{"feature": "allowlisted"}
 	if _, err := host.cmdAllow(context.Background(), ctx); err != nil {
 		t.Fatal(err)
 	}
-	policy, _, _ = host.host.GetChannelPolicy(context.Background(), "allowlisted", room)
-	if !policy.Allowed || policy.Chat != "deny" {
-		t.Fatalf("explicit allow lost fields: %+v", policy)
+	ctx.Arguments = framework.Arguments{"feature": "allowlisted", "mode": "deny"}
+	if _, err := host.cmdChat(context.Background(), ctx); err != nil {
+		t.Fatal(err)
+	}
+	policy, ok, err = host.host.GetChannelPolicy(context.Background(), "allowlisted", room)
+	if err != nil || !ok || !policy.Allowed || policy.Chat != "deny" {
+		t.Fatalf("allowlist chat policy = %+v ok=%v err=%v", policy, ok, err)
 	}
 }

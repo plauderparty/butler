@@ -26,7 +26,6 @@ import (
 	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/matrix"
-	"github.com/plauderparty/butler/internal/pbutil"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -60,15 +59,11 @@ func NewBot(t *testing.T) *Fixture {
 	cfg.Matrix.ProfileSyncMode = config.ProfileSyncOff
 	cfg.Matrix.E2EE = false
 	cfg.Matrix.RequireE2EE = false
-	mdb, err := pbutil.Open(app.DataDir())
-	if err != nil {
-		t.Fatalf("db: %v", err)
-	}
-	t.Cleanup(func() { _ = mdb.Close() })
-	bot, err := matrix.New(cfg, app, mdb, zerolog.Nop())
+	bot, err := matrix.New(cfg, app, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new bot: %v", err)
 	}
+	bot.SetReadyForTest(true)
 	return &Fixture{Bot: bot, App: app, Cfg: cfg}
 }
 
@@ -101,6 +96,7 @@ func StateFrom(t *testing.T, bot *matrix.Bot, roomID id.RoomID, typ event.Type, 
 	evt.Content.VeryRaw = raw
 	_ = evt.Content.ParseRaw(typ)
 	bot.RecordEvent(t.Context(), evt)
+	bot.SeedTestEvent(roomID, typ, stateKey, sender, content)
 }
 
 func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind string, joinRule event.JoinRule, creator id.UserID, users map[id.UserID]int) {
@@ -127,6 +123,7 @@ func Room(t *testing.T, bot *matrix.Bot, roomID id.RoomID, name string, kind str
 	for u := range users {
 		State(t, bot, roomID, event.StateMember, string(u), map[string]any{"membership": "join"})
 	}
+	bot.MarkRoomStateCompleteForTest(roomID)
 }
 
 // JoinRule replaces a room's m.room.join_rules state, including optional
@@ -147,6 +144,7 @@ func JoinRule(t *testing.T, bot *matrix.Bot, roomID id.RoomID, rule event.JoinRu
 func Member(t *testing.T, bot *matrix.Bot, roomID id.RoomID, userID id.UserID, membership string) {
 	t.Helper()
 	State(t, bot, roomID, event.StateMember, string(userID), map[string]any{"membership": membership})
+	bot.MarkRoomStateCompleteForTest(roomID)
 }
 
 func Child(t *testing.T, bot *matrix.Bot, parent, child id.RoomID, reciprocal bool) {
@@ -165,6 +163,62 @@ func AttachFakeClient(t *testing.T, bot *matrix.Bot, homeserverURL string) {
 		t.Fatal(err)
 	}
 	bot.AttachClientForTest(cli)
+	if hs := lookupFakeHomeserver(homeserverURL); hs != nil {
+		bot.SetTestEventSeeder(func(roomID id.RoomID, typ event.Type, stateKey string, sender id.UserID, content map[string]any) {
+			hs.seedStateEvent(roomID, typ, stateKey, sender, content)
+		})
+		seedFakeFromBot(bot, hs)
+	}
+}
+
+func seedFakeFromBot(bot *matrix.Bot, hs *FakeHomeserver) {
+	for _, roomID := range bot.RoomIDs() {
+		info, ok := bot.RoomInfo(roomID)
+		if !ok {
+			continue
+		}
+		creator := info.Creator
+		if creator == "" {
+			creator = "@seed:test"
+		}
+		createContent := map[string]any{"creator": string(creator), "room_version": "10"}
+		if info.IsSpace() {
+			createContent["type"] = event.RoomTypeSpace
+		}
+		hs.seedStateEvent(roomID, event.StateCreate, "", creator, createContent)
+		if info.Name != "" {
+			hs.seedStateEvent(roomID, event.StateRoomName, "", creator, map[string]any{"name": info.Name})
+		}
+		if info.Topic != "" {
+			hs.seedStateEvent(roomID, event.StateTopic, "", creator, map[string]any{"topic": info.Topic})
+		}
+		hs.seedStateEvent(roomID, event.StateJoinRules, "", creator, map[string]any{"join_rule": string(info.JoinRules.Rule)})
+		users := make(map[string]any)
+		if info.PowerLevels != nil {
+			for userID, level := range info.PowerLevels.Users {
+				users[string(userID)] = level
+			}
+			hs.seedStateEvent(roomID, event.StatePowerLevels, "", creator, map[string]any{
+				"users": users, "users_default": info.PowerLevels.UsersDefault,
+				"events_default": info.PowerLevels.EventsDefault, "state_default": 50,
+				"ban": 50, "kick": 50, "invite": 50, "redact": 50,
+			})
+		}
+		if info.Encrypted {
+			hs.seedStateEvent(roomID, event.StateEncryption, "", creator, map[string]any{"algorithm": "m.megolm.v1.aes-sha2"})
+		}
+		for childID, ref := range info.SpaceChildren {
+			hs.seedStateEvent(roomID, event.StateSpaceChild, string(childID), bot.UserID(), map[string]any{"via": ref.Via, "order": ref.Order})
+		}
+		for parentID, ref := range info.SpaceParents {
+			hs.seedStateEvent(roomID, event.StateSpaceParent, string(parentID), bot.UserID(), map[string]any{"via": ref.Via, "canonical": ref.Canonical})
+		}
+		for userID, state := range bot.Members(roomID) {
+			hs.seedStateEvent(roomID, event.StateMember, string(userID), userID, map[string]any{
+				"membership": string(state.Membership), "displayname": state.DisplayName,
+			})
+		}
+	}
 }
 
 // FakeStateEvent describes one state event served by GET /rooms/{id}/state.
@@ -244,6 +298,17 @@ type FakeTimelineEvent struct {
 	Timestamp time.Time
 	Content   map[string]any
 	Redacted  bool
+}
+
+var (
+	fakeHomeserversMu sync.RWMutex
+	fakeHomeservers   = map[string]*FakeHomeserver{}
+)
+
+func lookupFakeHomeserver(url string) *FakeHomeserver {
+	fakeHomeserversMu.RLock()
+	defer fakeHomeserversMu.RUnlock()
+	return fakeHomeservers[url]
 }
 
 type FakeHomeserver struct {
@@ -801,8 +866,51 @@ func NewFakeHomeserver(t *testing.T) *FakeHomeserver {
 			_, _ = w.Write([]byte(`{}`))
 		}
 	}))
-	t.Cleanup(f.Server.Close)
+	fakeHomeserversMu.Lock()
+	fakeHomeservers[f.Server.URL] = f
+	fakeHomeserversMu.Unlock()
+	t.Cleanup(func() {
+		fakeHomeserversMu.Lock()
+		delete(fakeHomeservers, f.Server.URL)
+		fakeHomeserversMu.Unlock()
+		f.Server.Close()
+	})
 	return f
+}
+
+func (f *FakeHomeserver) seedStateEvent(roomID id.RoomID, typ event.Type, stateKey string, sender id.UserID, content map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state == nil {
+		f.state = make(map[id.RoomID][]FakeStateEvent)
+	}
+	if f.members == nil {
+		f.members = make(map[id.RoomID]map[id.UserID]event.Membership)
+	}
+	events := f.state[roomID]
+	updated := false
+	for i := range events {
+		if events[i].Type == typ.Type && events[i].StateKey == stateKey {
+			events[i].Content = content
+			if events[i].Sender == "" {
+				events[i].Sender = sender
+			}
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		events = append(events, FakeStateEvent{Type: typ.Type, StateKey: stateKey, Sender: sender, Content: content})
+		f.state[roomID] = events
+	}
+	if typ.Type == event.StateMember.Type && stateKey != "" {
+		if f.members[roomID] == nil {
+			f.members[roomID] = make(map[id.UserID]event.Membership)
+		}
+		if value, ok := content["membership"].(string); ok && value != "" {
+			f.members[roomID][id.UserID(stateKey)] = event.Membership(value)
+		}
+	}
 }
 
 func (f *FakeHomeserver) Joins(room id.RoomID) int {

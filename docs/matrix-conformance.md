@@ -11,7 +11,7 @@ implementation and the deliberately supported subset.
 | Appservice device management | MSC4190 | `io.element.msc4190` registration flag, device create/delete | `internal/appservice/registration.go`, `internal/matrix/crypto_identity.go` |
 | Appservice device masquerading | MSC4326 | `device_id` assertion on appservice client requests | `internal/matrix/crypto_identity.go`, `internal/matrix/crypto.go` |
 | MatrixRTC membership and slots | MSC4143 (Matrix v1.19) | `m.rtc.slot`, `m.rtc.member`; pre-standard `org.matrix.msc4143.rtc.slot`, `org.matrix.msc4143.rtc.member` | `internal/matrix/callpresence.go`, `internal/matrix/callpresence_bootstrap.go` |
-| Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events`; pre-standard `msc4354_sticky`, `msc4354_sticky_duration_ttl_ms`, `msc4354_sticky_key` | `internal/mautrixcompat/`, `internal/matrix/callpresence.go` |
+| Sticky events | MSC4354 (Matrix v1.19) | `sticky.duration_ms`, `unsigned.sticky_duration_remaining_ms`, sync `sticky.events`; pre-standard `msc4354_sticky`, `msc4354_sticky_duration_ttl_ms`, `msc4354_sticky_key` | `internal/matrixwire/`, `internal/matrix/callpresence.go` |
 | Legacy call membership | MSC3401 (unstable fallback) | `m.call.member`, `org.matrix.msc3401.call.member` state events | `internal/matrix/callpresence_legacy.go` |
 | Call room type | MSC3417 (unstable) | `org.matrix.msc3417.call` | `internal/matrix/state.go`, temporary voice-room creation in `internal/matrix/roommanage.go` |
 
@@ -51,9 +51,17 @@ same room call slot. An active membership keeps its original join timestamp
 across renewals, and aggregated devices of one user use the earliest join time
 and latest expiry.
 
-## mautrix compatibility
+## Protocol JSON compatibility
 
-The pinned mautrix release predates the stable MSC4354 field names. The
-`internal/mautrixcompat` adapter translates only the stable JSON field names
-into the names that the dependency's event structs decode. Butler's domain
-code consumes the stable semantics; event content is never rewritten.
+The pinned protocol client predates the stable MSC4354 field names. The
+`internal/matrixwire` adapter translates only the stable JSON field names into
+the wire names the client decodes. Butler's domain code consumes the stable
+semantics; event content is never rewritten.
+
+## Storage
+
+Room, member, power-level, encryption and account-data projections are held in
+memory and rebuilt from the homeserver after every restart. PocketBase's
+`data.db` exclusively holds application intent, obligations, sync cursors and
+protocol cryptographic keys; no separate SQLite file or room-state mirror is
+used.

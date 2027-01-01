@@ -39,7 +39,7 @@ func (f *Feature) textChannelChoices(ctx context.Context, spaceID id.RoomID) []s
 }
 
 func (f *Feature) resolveSetupTargets(ctx context.Context, c *framework.CommandContext) (framework.Node, framework.Node, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return framework.Node{}, framework.Node{}, err
 	}
 	destArg := strings.TrimSpace(c.Arguments.String("subspace"))
@@ -191,7 +191,7 @@ func (f *Feature) preflightEnable(ctx context.Context, c *framework.CommandConte
 // resolveEnableConfig is the single validation path for enabling voice rooms,
 // shared by preflight and the handler.
 func (f *Feature) resolveEnableConfig(ctx context.Context, c *framework.CommandContext) (SpaceConfig, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return SpaceConfig{}, err
 	}
 	setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
@@ -228,7 +228,7 @@ func (f *Feature) cmdDisable(ctx context.Context, c *framework.CommandContext) (
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return framework.Response{}, err
 	}
 	f.configMu.Lock()
@@ -244,7 +244,7 @@ func (f *Feature) cmdDisable(ctx context.Context, c *framework.CommandContext) (
 }
 
 func (f *Feature) destinationAddTarget(ctx context.Context, c *framework.CommandContext) (framework.Node, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return framework.Node{}, err
 	}
 	node, err := f.resolveSpaceNode(ctx, c.Target.ID, c.Arguments.String("subspace"), true)
@@ -287,7 +287,7 @@ func (f *Feature) cmdDestinationAdd(ctx context.Context, c *framework.CommandCon
 }
 
 func (f *Feature) destinationRemoveTarget(ctx context.Context, c *framework.CommandContext) (id.RoomID, spaceSetting, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return "", spaceSetting{}, err
 	}
 	setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
@@ -325,7 +325,7 @@ func (f *Feature) cmdDestinationRemove(ctx context.Context, c *framework.Command
 }
 
 func (f *Feature) requestChannelSetTarget(ctx context.Context, c *framework.CommandContext) (framework.Node, spaceSetting, string, string, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return framework.Node{}, spaceSetting{}, "", "", err
 	}
 	channelNode, err := f.resolveSpaceNode(ctx, c.Target.ID, c.Arguments.String("room"), false)
@@ -385,7 +385,7 @@ func (f *Feature) cmdRequestChannelSet(ctx context.Context, c *framework.Command
 }
 
 func (f *Feature) requestChannelRemoveTarget(ctx context.Context, c *framework.CommandContext) (id.RoomID, spaceSetting, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return "", spaceSetting{}, err
 	}
 	setting, exists, err := f.loadSpaceConfig(ctx, c.Target.ID)
@@ -422,8 +422,8 @@ func (f *Feature) cmdRequestChannelRemove(ctx context.Context, c *framework.Comm
 	return framework.Response{Text: fmt.Sprintf("Removed request channel %s from %s.", f.roomLabel(roomID), f.host.TargetLabel(c.Target))}, nil
 }
 
-func (f *Feature) prefixTarget(c *framework.CommandContext) (string, error) {
-	if err := f.requireSpaceAdmin(c.Actor, c.Target.ID); err != nil {
+func (f *Feature) prefixTarget(ctx context.Context, c *framework.CommandContext) (string, error) {
+	if err := f.requireSpaceAdmin(ctx, c.Actor, c.Target.ID); err != nil {
 		return "", err
 	}
 	prefix := strings.TrimSpace(c.Arguments.String("prefix"))
@@ -433,8 +433,8 @@ func (f *Feature) prefixTarget(c *framework.CommandContext) (string, error) {
 	return prefix, nil
 }
 
-func (f *Feature) preflightPrefixSet(_ context.Context, c *framework.CommandContext) error {
-	_, err := f.prefixTarget(c)
+func (f *Feature) preflightPrefixSet(ctx context.Context, c *framework.CommandContext) error {
+	_, err := f.prefixTarget(ctx, c)
 	return err
 }
 
@@ -442,7 +442,7 @@ func (f *Feature) cmdPrefixSet(ctx context.Context, c *framework.CommandContext)
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
-	prefix, err := f.prefixTarget(c)
+	prefix, err := f.prefixTarget(ctx, c)
 	if err != nil {
 		return framework.Response{}, err
 	}

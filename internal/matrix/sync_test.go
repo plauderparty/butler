@@ -22,7 +22,6 @@ import (
 
 	"github.com/plauderparty/butler/internal/appservice"
 	"github.com/plauderparty/butler/internal/config"
-	"github.com/plauderparty/butler/internal/pbutil"
 
 	_ "github.com/plauderparty/butler/migrations"
 )
@@ -187,12 +186,7 @@ func newMatrixAppserviceBot(t *testing.T, cfg *config.Config) (*Bot, *tests.Test
 		t.Fatalf("test app: %v", err)
 	}
 	t.Cleanup(app.Cleanup)
-	mdb, err := pbutil.Open(app.DataDir())
-	if err != nil {
-		t.Fatalf("mautrix db: %v", err)
-	}
-	t.Cleanup(func() { _ = mdb.Close() })
-	bot, err := New(cfg, app, mdb, zerolog.Nop())
+	bot, err := New(cfg, app, zerolog.Nop())
 	if err != nil {
 		t.Fatalf("new bot: %v", err)
 	}

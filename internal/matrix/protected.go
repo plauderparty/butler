@@ -22,7 +22,7 @@ func sealsRoom(membership event.Membership) bool {
 	return membership == event.MembershipJoin || membership == event.MembershipInvite
 }
 
-func (b *Bot) protectedRoomUsers() []id.UserID {
+func (b *Bot) buildProtectedUsers() []id.UserID {
 	seen := make(map[id.UserID]bool)
 	out := make([]id.UserID, 0, len(b.cfg.Matrix.ProtectedUsers)+1)
 	add := func(raw string) {
@@ -53,7 +53,7 @@ func (b *Bot) IsProtectedUser(userID id.UserID) bool {
 	if userID == "" {
 		return false
 	}
-	for _, protected := range b.protectedRoomUsers() {
+	for _, protected := range b.protectedUsers {
 		if protected == userID {
 			return true
 		}
@@ -74,11 +74,10 @@ func (b *Bot) HasProtectedMember(ctx context.Context, roomID id.RoomID) (bool, e
 		return true, nil
 	}
 	b.roomsMu.RLock()
-	info := b.rooms[roomID]
-	cached := info != nil && info.Membership == event.MembershipJoin && len(b.members[roomID]) > 0
+	complete := b.membersComplete[roomID]
 	b.roomsMu.RUnlock()
-	if cached {
-		return false, nil
+	if complete {
+		return b.IsProtectedRoom(roomID), nil
 	}
 	cli := b.Client()
 	if cli == nil {
@@ -93,7 +92,7 @@ func (b *Bot) HasProtectedMember(ctx context.Context, roomID id.RoomID) (bool, e
 	if resp == nil {
 		return false, errors.New("homeserver returned an empty member list")
 	}
-	protectedUsers := b.protectedRoomUsers()
+	protectedUsers := b.protectedUsers
 	protected := make(map[id.UserID]struct{}, len(protectedUsers))
 	for _, userID := range protectedUsers {
 		protected[userID] = struct{}{}
@@ -121,21 +120,24 @@ func (b *Bot) IsProtectedRoom(roomID id.RoomID) bool {
 	if roomID == "" {
 		return false
 	}
-	protected := b.protectedRoomUsers()
 	b.roomsMu.RLock()
 	defer b.roomsMu.RUnlock()
 	members := b.members[roomID]
-	if len(members) == 0 {
-		// Newly created rooms can be acted on before their membership state is
-		// hydrated. There is no cached evidence of a protected account yet;
-		// membership events will seal the room as soon as they arrive.
-		return false
-	}
-	for _, userID := range protected {
+	for _, userID := range b.protectedUsers {
 		state, known := members[userID]
 		if known && sealsRoom(state.Membership) {
 			return true
 		}
+	}
+	if members == nil || len(members) == 0 {
+		// An unknown room has no cached evidence yet; callers that operate on
+		// unjoined/discovered rooms must verify membership live.
+		return false
+	}
+	info := b.rooms[roomID]
+	if info != nil && info.Membership == event.MembershipJoin && !b.membersComplete[roomID] {
+		// A partial cache cannot prove the room is free of protected accounts.
+		return true
 	}
 	return false
 }

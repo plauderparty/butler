@@ -202,21 +202,36 @@ func (f *Feature) requestContext(ctx context.Context, c *framework.CommandContex
 	return requestContext{SpaceID: entry.SpaceID, Config: entry.Config, Channel: channel}, nil
 }
 
-func createArgs(c *framework.CommandContext) (subspaceArg, usersRaw string) {
+func createArgs(c *framework.CommandContext) (subspaceArg, usersRaw, visibility string) {
 	destination := strings.TrimSpace(c.Arguments.String("destination"))
 	users := strings.TrimSpace(c.Arguments.String("users"))
-	// A single user mentioned without an explicit destination is parsed into
-	// the optional word slot. Distinguish it from a configured destination
-	// without asking the caller to choose an unrelated room target.
-	if destination != "" && users == "" && strings.HasPrefix(destination, "@") {
-		users, destination = destination, ""
+	visibility = strings.ToLower(strings.TrimSpace(c.Arguments.String("visibility")))
+	if visibility != "" && visibility != framework.TemporaryRoomVisibilityPublic && visibility != framework.TemporaryRoomVisibilityPrivate {
+		// CLI shorthand omitted visibility and the first positional token was
+		// parsed into the visibility slot. Recover it as a destination or user.
+		if destination == "" {
+			destination = visibility
+		} else {
+			users = strings.TrimSpace(visibility + " " + users)
+		}
+		visibility = ""
 	}
-	return destination, users
+	// A single user mentioned without an explicit destination is parsed into
+	// the optional word slot. Concatenate additional trailing users as well.
+	if strings.HasPrefix(destination, "@") {
+		if users == "" {
+			users = destination
+		} else {
+			users = destination + " " + users
+		}
+		destination = ""
+	}
+	return destination, users, visibility
 }
 
 func (f *Feature) cmdCreate(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	destination, users := createArgs(c)
-	return f.handleCreate(ctx, c, destination, users)
+	destination, users, visibility := createArgs(c)
+	return f.handleCreate(ctx, c, destination, users, visibility)
 }
 
 type createPlan struct {
@@ -230,7 +245,7 @@ type createPlan struct {
 
 // planCreate performs the read-only checks shared by preflight and the create
 // handler. It never reserves per-user creation state or consumes rate limits.
-func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw string) (createPlan, error) {
+func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw, visibilityArg string) (createPlan, error) {
 	reqCtx, err := f.requestContext(ctx, c)
 	if err != nil {
 		return createPlan{}, err
@@ -264,7 +279,7 @@ func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, s
 	if err != nil {
 		return createPlan{}, err
 	}
-	visibility := strings.ToLower(strings.TrimSpace(c.Arguments.String("visibility")))
+	visibility := strings.ToLower(strings.TrimSpace(visibilityArg))
 	if visibility != "" && visibility != framework.TemporaryRoomVisibilityPublic && visibility != framework.TemporaryRoomVisibilityPrivate {
 		return createPlan{}, errors.New("visibility must be public or private")
 	}
@@ -322,16 +337,16 @@ func (f *Feature) planCreate(ctx context.Context, c *framework.CommandContext, s
 }
 
 func (f *Feature) preflightCreate(ctx context.Context, c *framework.CommandContext) error {
-	subspaceArg, usersRaw := createArgs(c)
-	_, err := f.planCreate(ctx, c, subspaceArg, usersRaw)
+	subspaceArg, usersRaw, visibility := createArgs(c)
+	_, err := f.planCreate(ctx, c, subspaceArg, usersRaw, visibility)
 	return err
 }
 
-func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw string) (framework.Response, error) {
+func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext, subspaceArg, usersRaw, visibilityArg string) (framework.Response, error) {
 	if !f.allowReply(c.Actor) {
 		return framework.Response{}, nil
 	}
-	plan, err := f.planCreate(ctx, c, subspaceArg, usersRaw)
+	plan, err := f.planCreate(ctx, c, subspaceArg, usersRaw, visibilityArg)
 	if err != nil {
 		return framework.Response{}, err
 	}
@@ -381,35 +396,37 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 	}
 	access, err := f.grantCreatorAccess(ctx, roomID, c.Actor)
 	if err != nil {
-		f.abortCreatedRoom(roomID, "", "failed to grant voice room owner access")
+		f.abortCreatedRoom(ctx, roomID, c.Actor, reqCtx.SpaceID, "", plan.public, "failed to grant voice room owner access")
 		return framework.Response{}, fmt.Errorf("grant temporary voice room access: %w", err)
 	}
 	if err := f.host.Actions().AddSpaceChild(ctx, plan.destination, roomID); err != nil {
-		f.abortCreatedRoom(roomID, plan.destination, "failed to add voice room to Space")
+		f.abortCreatedRoom(ctx, roomID, c.Actor, reqCtx.SpaceID, plan.destination, plan.public, "failed to add voice room to Space")
 		return framework.Response{}, fmt.Errorf("link temporary voice room into Space: %w", err)
 	}
 	now := f.now().UTC()
-	managed := make([]string, 0, len(plan.users))
-	for _, userID := range plan.users {
-		managed = append(managed, string(userID))
-	}
 	rec := RoomRecord{
-		RoomID:         string(roomID),
-		Owner:          string(c.Actor),
-		SpaceID:        string(reqCtx.SpaceID),
-		DestinationID:  string(plan.destination),
-		Public:         plan.public,
-		EmptySince:     &now,
-		ManagedInvites: managed,
+		RoomID:        string(roomID),
+		Owner:         string(c.Actor),
+		SpaceID:       string(reqCtx.SpaceID),
+		DestinationID: string(plan.destination),
+		Public:        plan.public,
+		EmptySince:    &now,
 	}
 	if err := f.putRecord(ctx, rec); err != nil {
-		f.abortCreatedRoom(roomID, plan.destination, "failed to track voice room")
+		f.abortCreatedRoom(ctx, roomID, c.Actor, reqCtx.SpaceID, plan.destination, plan.public, "failed to track voice room")
 		return framework.Response{}, fmt.Errorf("save temporary voice room: %w", err)
 	}
 	f.mu.Lock()
 	f.refreshed[roomID] = true
 	f.mu.Unlock()
-	queued, queueErr := f.enqueueInvites(ctx, rec, plan.users)
+	queued, created, queueErr := f.enqueueInvites(ctx, rec, plan.users)
+	if len(created) > 0 {
+		rec.ManagedInvites = make([]string, 0, len(created))
+		for _, userID := range created {
+			rec.ManagedInvites = append(rec.ManagedInvites, string(userID))
+		}
+		_ = f.putRecord(ctx, rec)
+	}
 	f.Wake()
 	f.log.Info().Str("room_id", string(roomID)).Str("owner", string(c.Actor)).Str("access", string(access)).Msg("temporary voice room created")
 	text := fmt.Sprintf("Created the %s temporary voice room %q in %s.", plan.visibility, roomName, plan.destinationName)
@@ -435,19 +452,27 @@ func (f *Feature) alreadyOwnsError(rec RoomRecord) error {
 // same eviction path as normal expiry is used. If cleanup is deferred or
 // fails, Butler stays so startup orphan recovery can retry instead of
 // abandoning an accessible, unmanaged room.
-func (f *Feature) abortCreatedRoom(roomID id.RoomID, destination id.RoomID, reason string) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (f *Feature) abortCreatedRoom(ctx context.Context, roomID id.RoomID, owner id.UserID, spaceID id.RoomID, destination id.RoomID, public bool, reason string) {
+	cleanupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	f.unlinkSpace(cleanupCtx, roomID, string(destination))
+	_ = f.unlinkSpace(cleanupCtx, roomID, string(destination))
 	if err := f.host.Actions().SetRoomJoinRule(cleanupCtx, roomID, framework.JoinRuleInvite); err != nil {
 		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to restrict aborted voice room")
 	}
 	done, err := f.evictAndLeaveRoom(cleanupCtx, roomID, reason)
-	switch {
-	case err != nil:
-		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to clean up aborted voice room; keeping Butler for startup orphan recovery")
-	case !done:
-		f.log.Warn().Str("room_id", string(roomID)).Msg("deferred aborted voice room cleanup; keeping Butler for startup orphan recovery")
+	if err == nil && done {
+		return
+	}
+	now := f.now().UTC()
+	_ = f.putRecord(cleanupCtx, RoomRecord{
+		RoomID: string(roomID), Owner: string(owner), SpaceID: string(spaceID),
+		DestinationID: string(destination), Public: public, Closing: true,
+		CloseReason: "aborted voice room cleanup", EmptySince: &now,
+	})
+	if err != nil {
+		f.log.Warn().Err(err).Str("room_id", string(roomID)).Msg("failed to clean up aborted voice room; queued for retry")
+	} else {
+		f.log.Warn().Str("room_id", string(roomID)).Msg("deferred aborted voice room cleanup; queued for retry")
 	}
 }
 
@@ -547,13 +572,41 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 	if len(added) == 0 {
 		return framework.Response{Text: fmt.Sprintf("No new invitations queued for %s: all named users are already managed by Butler or are yourself.", f.recordLabel(updated))}, nil
 	}
-	queued, queueErr := f.enqueueInvites(ctx, updated, added)
+	queued, created, queueErr := f.enqueueInvites(ctx, updated, added)
+	if len(created) != len(added) {
+		createdSet := make(map[string]bool, len(created))
+		for _, userID := range created {
+			createdSet[string(userID)] = true
+		}
+		_, _ = f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
+			if current.RoomID != updated.RoomID {
+				return false, nil
+			}
+			kept := current.ManagedInvites[:0]
+			for _, value := range current.ManagedInvites {
+				if !containsUser(added, id.UserID(value)) || createdSet[value] {
+					kept = append(kept, value)
+				}
+			}
+			current.ManagedInvites = kept
+			return true, nil
+		})
+	}
 	f.Wake()
 	text := fmt.Sprintf("Queued %d invitation(s) for %s. Bot-managed invitations for this room: %d/%d.", queued, f.recordLabel(updated), len(updated.ManagedInvites), f.maxInvites)
 	if queueErr != nil {
 		text += "\nSome invitations could not be queued: " + queueErr.Error()
 	}
 	return framework.Response{Text: text}, nil
+}
+
+func containsUser(users []id.UserID, want id.UserID) bool {
+	for _, userID := range users {
+		if userID == want {
+			return true
+		}
+	}
+	return false
 }
 
 func pendingManagedInvites(rec *RoomRecord, users []id.UserID) []id.UserID {
@@ -603,6 +656,15 @@ func (f *Feature) cmdMove(ctx context.Context, c *framework.CommandContext) (fra
 		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
 		return framework.Response{}, fmt.Errorf("remove room from %s: %w", f.spaceLabel(oldDest), err)
 	}
+	marker := framework.TemporaryRoomMarker{
+		Version: framework.TemporaryRoomMarkerVersion, Owner: rec.Owner, SpaceID: rec.SpaceID,
+		DestinationID: string(destID), Visibility: rec.visibility(),
+	}
+	if err := f.host.Actions().SetRoomState(ctx, roomID, framework.TemporaryRoomMarkerType, "", marker.Content()); err != nil {
+		_ = f.host.Actions().AddSpaceChild(ctx, oldDest, roomID)
+		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
+		return framework.Response{}, fmt.Errorf("update voice room marker: %w", err)
+	}
 	moved, err := f.updateRecord(ctx, c.Actor, func(current *RoomRecord) (bool, error) {
 		if current.RoomID != rec.RoomID || current.DestinationID != rec.DestinationID {
 			return false, errors.New("your temporary voice room changed while moving; please try again")
@@ -614,6 +676,11 @@ func (f *Feature) cmdMove(ctx context.Context, c *framework.CommandContext) (fra
 		return true, nil
 	})
 	if err != nil {
+		oldMarker := framework.TemporaryRoomMarker{
+			Version: framework.TemporaryRoomMarkerVersion, Owner: rec.Owner, SpaceID: rec.SpaceID,
+			DestinationID: rec.DestinationID, Visibility: rec.visibility(),
+		}
+		_ = f.host.Actions().SetRoomState(ctx, roomID, framework.TemporaryRoomMarkerType, "", oldMarker.Content())
 		_ = f.host.Actions().AddSpaceChild(ctx, oldDest, roomID)
 		_ = f.host.Actions().RemoveSpaceLink(ctx, destID, roomID)
 		return framework.Response{}, err

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/plauderparty/butler/internal/appservice"
+	"github.com/plauderparty/butler/internal/matrixid"
 )
 
 const (
@@ -49,7 +50,7 @@ type Runtime struct {
 }
 
 type Retention struct {
-	InboxDays int
+	Hours int
 }
 
 type Matrix struct {
@@ -139,7 +140,7 @@ func Defaults() *Config {
 			DataDir:  defaultDataDir,
 			HTTPAddr: "127.0.0.1:8090",
 		},
-		Retention: Retention{InboxDays: 14},
+		Retention: Retention{Hours: 24},
 		Matrix: Matrix{
 			BotLocalpart:         "butler",
 			AppserviceID:         "butler",
@@ -186,7 +187,7 @@ func Load() (*Config, error) {
 	cfg.Runtime.DataDir = envString("PB_DATA_DIR", cfg.Runtime.DataDir)
 	cfg.Runtime.HTTPAddr = envString("PB_HTTP_ADDR", cfg.Runtime.HTTPAddr)
 	cfg.Runtime.SettingsKey = os.Getenv("PB_SETTINGS_ENCRYPTION_ENV")
-	if cfg.Retention.InboxDays, err = envInt("RETENTION_INBOX_DAYS", cfg.Retention.InboxDays); err != nil {
+	if cfg.Retention.Hours, err = envInt("RETENTION_HOURS", cfg.Retention.Hours); err != nil {
 		return nil, err
 	}
 
@@ -205,7 +206,7 @@ func Load() (*Config, error) {
 		cfg.Matrix.AppserviceSocketMode = os.FileMode(mode)
 	}
 	cfg.Matrix.DeviceName = envString("MATRIX_DEVICE_NAME", cfg.Matrix.DeviceName)
-	cfg.Matrix.ProtectedUsers = envList("MATRIX_PROTECTED_USERS")
+	cfg.Matrix.ProtectedUsers = normalizeMXIDs(envList("MATRIX_PROTECTED_USERS"))
 	cfg.Matrix.DisplayName = envString("MATRIX_DISPLAY_NAME", cfg.Matrix.DisplayName)
 	if cfg.Matrix.AvatarSyncInterval, err = envDuration("MATRIX_AVATAR_SYNC_INTERVAL", cfg.Matrix.AvatarSyncInterval); err != nil {
 		return nil, err
@@ -229,7 +230,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	cfg.Bot.OwnerMXIDs = envList("OWNER_MXIDS")
+	cfg.Bot.OwnerMXIDs = normalizeMXIDs(envList("OWNER_MXIDS"))
 	if cfg.VoiceRooms.MaxInvites, err = envInt("VOICE_ROOMS_MAX_INVITES", cfg.VoiceRooms.MaxInvites); err != nil {
 		return nil, err
 	}
@@ -336,7 +337,7 @@ func (m *Matrix) validateIdentity() error {
 			return fmt.Errorf("MATRIX_HOMESERVER_URL unix URL must use unix:///absolute/path.sock, got %q", m.HomeserverURL)
 		}
 	case "http", "https":
-		if u.Host == "" || u.User != nil {
+		if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 			return fmt.Errorf("MATRIX_HOMESERVER_URL is not a valid URL: %q", m.HomeserverURL)
 		}
 	default:
@@ -370,8 +371,8 @@ func (r *Runtime) validate() error {
 }
 
 func (r *Retention) validate() error {
-	if !ValidRetentionInboxDays(r.InboxDays) {
-		return errors.New("RETENTION_INBOX_DAYS must be >= 0")
+	if !ValidRetentionHours(r.Hours) {
+		return errors.New("RETENTION_HOURS must be between 1 and 8760")
 	}
 	return nil
 }
@@ -463,25 +464,35 @@ func (m *Matrix) validateShape() error {
 	if m.AvatarSyncInterval < time.Second {
 		return fmt.Errorf("MATRIX_AVATAR_SYNC_INTERVAL must be at least 1s, got %s", m.AvatarSyncInterval)
 	}
+	if m.SyncTimeout < time.Second || m.SyncTimeout > 10*time.Minute {
+		return fmt.Errorf("MATRIX_SYNC_TIMEOUT must be between 1s and 10m, got %s", m.SyncTimeout)
+	}
 	return nil
 }
 
 func (m *Matrix) UsesTransactions() bool { return m.AppserviceEventMode == EventModeTransactions }
 
 func validateMXID(mxid string) error {
-	_, _, err := splitMXID(mxid)
-	return err
+	parsed, ok := matrixid.Parse(mxid)
+	if !ok || parsed.Kind != matrixid.KindUserID {
+		return fmt.Errorf("must be a valid user ID like @localpart:server: %q", mxid)
+	}
+	return nil
 }
 
-func splitMXID(mxid string) (localpart, server string, err error) {
-	if !strings.HasPrefix(mxid, "@") {
-		return "", "", fmt.Errorf("must start with '@': %q", mxid)
+func normalizeMXIDs(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		parsed, ok := matrixid.Parse(item)
+		if !ok || parsed.Kind != matrixid.KindUserID {
+			// Invalid values are kept so validation reports them clearly.
+			out = append(out, item)
+			continue
+		}
+		local, server, _ := strings.Cut(strings.TrimPrefix(parsed.Raw, "@"), ":")
+		out = append(out, "@"+local+":"+strings.ToLower(server))
 	}
-	idx := strings.LastIndex(mxid, ":")
-	if idx < 2 || idx == len(mxid)-1 {
-		return "", "", fmt.Errorf("must look like @localpart:server: %q", mxid)
-	}
-	return mxid[1:idx], mxid[idx+1:], nil
+	return out
 }
 
 func decodeKey(raw string) ([]byte, error) {

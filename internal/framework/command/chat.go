@@ -85,7 +85,7 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 				continue
 			}
 			if resolved.Applicable != nil && plan.hasTarget {
-				role := r.roleFor(o.Actor, plan.target.Kind, plan.target.ID, resolved)
+				role := r.roleFor(ctx, o.Actor, plan.target.Kind, plan.target.ID, resolved)
 				cctx := r.commandContext(ctx, o, manifest, resolved, plan.target, nil, role)
 				if !resolved.Applicable(ctx, cctx) {
 					continue
@@ -496,7 +496,7 @@ func (r *Router) AskChatQuestion(ctx context.Context, msg ChatMessage, question,
 	}
 	_, sent := r.send(ctx, msg.Event, question, surfaceAssistant.origin())
 	if !sent {
-		r.clearPending(key)
+		r.clearClarification(key, clarification)
 	}
 	return sent
 }
@@ -590,6 +590,9 @@ func (r *Router) RestoreChatClarification(msg ChatMessage) bool {
 
 // HandleChatFollowUp consumes a pending target selection or confirmation.
 func (r *Router) HandleChatFollowUp(ctx context.Context, msg ChatMessage) bool {
+	if _, ok := r.originForMessage(msg); !ok {
+		return false
+	}
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	flow, ok := r.takePending(key)
 	if !ok {

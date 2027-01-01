@@ -38,7 +38,7 @@ func Register(deps Deps) func(http.ResponseWriter, *http.Request) {
 		}
 		if deps.Bot != nil {
 			resp.AppserviceConnected = deps.Bot.Connected()
-			if !deps.Bot.AppserviceStatus().ListenerReady {
+			if !deps.Bot.AppserviceStatus().ListenerReady || !resp.AppserviceConnected {
 				resp.Status = "degraded"
 			}
 		}
@@ -46,6 +46,7 @@ func Register(deps Deps) func(http.ResponseWriter, *http.Request) {
 			resp.PublicDirectoryAvailable = deps.Site.Current().Available
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		if resp.Status != "ok" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}

@@ -7,6 +7,7 @@ package spaces
 
 import (
 	"context"
+	"errors"
 	"sort"
 
 	"github.com/rs/zerolog"
@@ -226,6 +227,95 @@ func (s *Service) localRoomRole(roomID id.RoomID, info matrix.RoomInfo, actor id
 	return access.RoomRole(info, actor)
 }
 
+var ErrProtectedRoom = errors.New("room is protected")
+
+// LiveRole refreshes the target, verified parents and actor membership from
+// the homeserver before resolving authority. The warm projection may nominate
+// targets, but it never authorizes a mutation while the connection is ready.
+func (s *Service) LiveRole(ctx context.Context, target Target, actor id.UserID) (access.Role, error) {
+	if target.ID == "" || actor == "" {
+		return access.Member, nil
+	}
+	if !s.bot.Ready() || s.bot.Client() == nil {
+		return s.Role(target, actor), nil
+	}
+	if protected, err := s.bot.HasProtectedMember(ctx, target.ID); err != nil {
+		return access.Member, err
+	} else if protected {
+		return access.Member, ErrProtectedRoom
+	}
+	visited := make(map[id.RoomID]bool)
+	var refresh func(roomID id.RoomID, depth int) error
+	refresh = func(roomID id.RoomID, depth int) error {
+		if roomID == "" || visited[roomID] || depth > s.MaxDepth() {
+			return nil
+		}
+		visited[roomID] = true
+		if protected, err := s.bot.HasProtectedMember(ctx, roomID); err != nil {
+			return err
+		} else if protected {
+			return ErrProtectedRoom
+		}
+		if err := s.bot.RefreshRoomMetadata(ctx, roomID); err != nil {
+			if !errors.Is(err, matrix.ErrEmptyRoomState) || !s.bot.RoomMetadataFresh(roomID) {
+				return err
+			}
+		}
+		if _, _, err := s.bot.RefreshMember(ctx, roomID, actor); err != nil {
+			return err
+		}
+		info, ok := s.bot.RoomInfo(roomID)
+		if !ok {
+			return nil
+		}
+		if info.IsSpace() || len(s.VerifiedParents(roomID)) > 0 {
+			for _, parent := range s.VerifiedParents(roomID) {
+				if err := refresh(parent, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := refresh(target.ID, 0); err != nil {
+		return access.Member, err
+	}
+	role := s.Role(target, actor)
+	if role == access.Member && target.Kind == KindRoom && len(s.Parents(target.ID)) > 0 {
+		// A channel governed by a verified parent Space derives authority from
+		// that parent. Parent metadata was refreshed above recursively.
+		if len(s.VerifiedParents(target.ID)) == 0 {
+			return access.Member, nil
+		}
+	}
+	return role, nil
+}
+
+// LiveRoleLocal refreshes one room's own metadata and actor membership without
+// consulting parent Spaces, for room-local authority commands.
+func (s *Service) LiveRoleLocal(ctx context.Context, roomID id.RoomID, actor id.UserID) (access.Role, error) {
+	if roomID == "" || actor == "" {
+		return access.Member, nil
+	}
+	if !s.bot.Ready() || s.bot.Client() == nil {
+		return s.LocalRole(roomID, actor), nil
+	}
+	if protected, err := s.bot.HasProtectedMember(ctx, roomID); err != nil {
+		return access.Member, err
+	} else if protected {
+		return access.Member, ErrProtectedRoom
+	}
+	if err := s.bot.RefreshRoomMetadata(ctx, roomID); err != nil {
+		if !errors.Is(err, matrix.ErrEmptyRoomState) || !s.bot.RoomMetadataFresh(roomID) {
+			return access.Member, err
+		}
+	}
+	if _, _, err := s.bot.RefreshMember(ctx, roomID, actor); err != nil {
+		return access.Member, err
+	}
+	return s.LocalRole(roomID, actor), nil
+}
+
 // Role resolves the fixed contextual role of actor for a target. A channel
 // with declared Space parents never grants owner authority from its own power
 // levels; only a verified parent Space owner qualifies.
@@ -241,7 +331,7 @@ func (s *Service) Role(target Target, actor id.UserID) access.Role {
 }
 
 func (s *Service) roleFor(roomID id.RoomID, info matrix.RoomInfo, actor id.UserID, depth int) access.Role {
-	if depth > 32 {
+	if depth > s.MaxDepth() {
 		return access.Member
 	}
 	if !info.IsSpace() && len(s.Parents(roomID)) > 0 {

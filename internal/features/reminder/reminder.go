@@ -95,6 +95,7 @@ func (f *Feature) ownReminder(ctx context.Context, actor id.UserID) (framework.S
 func (f *Feature) cooldownRemaining(actor id.UserID, now time.Time) time.Duration {
 	f.setMu.Lock()
 	defer f.setMu.Unlock()
+	f.pruneCooldownsLocked(now)
 	until, ok := f.cooldowns[actor]
 	if !ok || !now.Before(until) {
 		return 0
@@ -106,6 +107,14 @@ func (f *Feature) pruneCooldownsLocked(now time.Time) {
 	for actor, until := range f.cooldowns {
 		if !now.Before(until) {
 			delete(f.cooldowns, actor)
+		}
+	}
+	if len(f.cooldowns) >= 4096 {
+		for actor := range f.cooldowns {
+			delete(f.cooldowns, actor)
+			if len(f.cooldowns) < 4096 {
+				break
+			}
 		}
 	}
 }

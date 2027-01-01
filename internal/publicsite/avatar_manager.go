@@ -335,18 +335,27 @@ func avatarJobKey(job avatarJob) string {
 
 func (m *avatarManager) enqueue(job avatarJob) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.started {
+		m.mu.Unlock()
 		return
 	}
 	key := avatarJobKey(job)
 	if _, exists := m.inflight[key]; exists {
+		m.mu.Unlock()
 		return
 	}
 	select {
 	case m.jobs <- job:
 		m.inflight[key] = struct{}{}
+		m.mu.Unlock()
 	default:
+		// Queue is saturated; retry through a normal snapshot refresh shortly
+		// instead of silently dropping the avatar forever.
+		ctx := m.ctx
+		m.mu.Unlock()
+		if ctx == nil || ctx.Err() == nil {
+			time.AfterFunc(time.Second, m.triggerRefresh)
+		}
 	}
 }
 
@@ -453,8 +462,13 @@ func (m *avatarManager) retryLater(job avatarJob, cause error) {
 	if existing := m.retryTimers[job.Token]; existing != nil {
 		existing.Stop()
 	}
-	m.retryTimers[job.Token] = time.AfterFunc(delay, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		m.mu.Lock()
+		if m.retryTimers[job.Token] != timer {
+			m.mu.Unlock()
+			return
+		}
 		delete(m.retryTimers, job.Token)
 		retry, ok := m.retry[job.Token]
 		ctx := m.ctx
@@ -463,6 +477,7 @@ func (m *avatarManager) retryLater(job avatarJob, cause error) {
 			m.triggerRefresh()
 		}
 	})
+	m.retryTimers[job.Token] = timer
 	m.mu.Unlock()
 	m.log.Debug().Err(cause).Str("avatar", job.Token).Int("attempt", retry.Attempts).Msg("public avatar update deferred")
 }

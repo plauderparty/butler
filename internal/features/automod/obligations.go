@@ -31,7 +31,6 @@ type banObligation struct {
 	CommunityKind framework.Kind `json:"community_kind"`
 	CommunityID   id.RoomID      `json:"community_id"`
 	UserID        id.UserID      `json:"user_id"`
-	Rooms         []id.RoomID    `json:"rooms,omitempty"`
 	AppliedRooms  []id.RoomID    `json:"applied_rooms,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	ExpiresAt     time.Time      `json:"expires_at"`
@@ -95,10 +94,10 @@ func (f *Feature) deleteObligation(ctx context.Context, obligationID string) err
 	return f.obligations().Delete(ctx, obligationID)
 }
 
-func (f *Feature) createObligation(ctx context.Context, community communityKey, userID id.UserID, rooms []id.RoomID, now time.Time, reason string) (banObligation, error) {
+func (f *Feature) createObligation(ctx context.Context, community communityKey, userID id.UserID, _ []id.RoomID, now time.Time, reason string) (banObligation, error) {
 	obligation := banObligation{
 		ID: newID(), CommunityKind: community.Kind, CommunityID: community.ID, UserID: userID,
-		Rooms: append([]id.RoomID(nil), rooms...), CreatedAt: now, ExpiresAt: now.Add(banDuration),
+		CreatedAt: now, ExpiresAt: now.Add(banDuration),
 		PurgeStart: now.Add(-purgeWindow), PurgeEnd: now,
 		Reason: strings.TrimSpace(reason),
 	}
@@ -118,25 +117,25 @@ func (f *Feature) enqueueObligationJobs(ctx context.Context, obligation banOblig
 	payload := obligationJob{ID: obligation.ID}
 	var errs []error
 	if !obligation.BanSettled {
-		if err := f.host.Jobs(queueBan).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
+		if _, err := f.host.Jobs(queueBan).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if !obligation.PurgeSettled && (len(obligation.AppliedRooms) > 0 || len(obligation.Rooms) > 0) {
-		if err := f.host.Jobs(queuePurge).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
+	if !obligation.PurgeSettled {
+		if _, err := f.host.Jobs(queuePurge).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if !obligation.LiftSettled && (len(obligation.AppliedRooms) > 0 || len(obligation.Rooms) > 0) {
+	if !obligation.LiftSettled {
 		delay := obligation.ExpiresAt.Sub(f.now())
 		if delay < 0 {
 			delay = 0
 		}
-		if err := f.host.Jobs(queueLift).Enqueue(ctx, obligation.ID, payload, delay); err != nil {
+		if _, err := f.host.Jobs(queueLift).Enqueue(ctx, obligation.ID, payload, delay); err != nil {
 			errs = append(errs, err)
 		}
 		if obligation.LiftNow {
-			if err := f.host.Jobs(queueLiftNow).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
+			if _, err := f.host.Jobs(queueLiftNow).Enqueue(ctx, obligation.ID, payload, 0); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -177,7 +176,7 @@ func (f *Feature) processJobs(ctx context.Context) {
 }
 
 func (f *Feature) processDueJobs(ctx context.Context, now time.Time, queue string, run func(context.Context, framework.Job)) {
-	jobs, err := f.host.Jobs(queue).Due(ctx, now, 20)
+	jobs, err := f.host.Jobs(queue).ClaimDue(ctx, now, 20, 5*time.Minute)
 	if err != nil {
 		f.log.Warn().Err(err).Str("queue", queue).Msg("failed to load automod jobs")
 		return
@@ -234,9 +233,14 @@ func (f *Feature) processBanJob(ctx context.Context, job framework.Job) {
 	for _, roomID := range obligation.AppliedRooms {
 		appliedSet[roomID] = true
 	}
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, obligation.CommunityKind, obligation.CommunityID)
+	if err != nil {
+		f.retryJob(ctx, queueBan, job, err, retryDelay(job.Attempts+1))
+		return
+	}
 	failures := 0
 	var lastErr error
-	for _, roomID := range obligation.Rooms {
+	for _, roomID := range rooms {
 		if ctx.Err() != nil {
 			failures++
 			lastErr = ctx.Err()
@@ -303,7 +307,6 @@ func (f *Feature) processBanJob(ctx context.Context, job framework.Job) {
 	_ = f.updateObligation(ctx, obligation.ID, func(o *banObligation) {
 		o.AppliedRooms = append([]id.RoomID(nil), applied...)
 		if failures == 0 {
-			o.Rooms = append([]id.RoomID(nil), applied...)
 			o.BanSettled = true
 			if len(applied) == 0 {
 				o.PurgeSettled = true
@@ -346,7 +349,9 @@ func (f *Feature) processPurgeJob(ctx context.Context, job framework.Job) {
 		return
 	}
 	if len(obligation.AppliedRooms) == 0 {
-		_ = f.updateObligation(ctx, obligation.ID, func(o *banObligation) { o.PurgeSettled = true })
+		if err := f.updateObligation(ctx, obligation.ID, func(o *banObligation) { o.PurgeSettled = true }); err != nil {
+			f.log.Warn().Err(err).Str("obligation", obligation.ID).Msg("failed to settle automod purge")
+		}
 		_ = f.host.Jobs(queuePurge).Delete(ctx, job.ID)
 		f.finishIfSettled(ctx, obligation.ID)
 		return
@@ -356,7 +361,9 @@ func (f *Feature) processPurgeJob(ctx context.Context, job framework.Job) {
 		progress = purgeProgress{}
 	}
 	if progress.RoomIndex >= len(obligation.AppliedRooms) {
-		_ = f.updateObligation(ctx, obligation.ID, func(o *banObligation) { o.PurgeSettled = true })
+		if err := f.updateObligation(ctx, obligation.ID, func(o *banObligation) { o.PurgeSettled = true }); err != nil {
+			f.log.Warn().Err(err).Str("obligation", obligation.ID).Msg("failed to settle automod purge")
+		}
 		_ = f.host.Jobs(queuePurge).Delete(ctx, job.ID)
 		f.finishIfSettled(ctx, obligation.ID)
 		return

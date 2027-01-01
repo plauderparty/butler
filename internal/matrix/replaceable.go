@@ -230,13 +230,16 @@ func (o *Outbox) updateMessage(ctx context.Context, messageID string, content ev
 		}
 		children, err := tx.FindRecordsByFilter(
 			pb.CollectionOutbox,
-			pb.FieldMessageParent+" = {:parent} && "+pb.FieldMessageOperation+" = {:edit}",
-			pb.FieldCreated,
-			20,
+			pb.FieldMessageParent+" = {:parent} && "+pb.FieldMessageOperation+" = {:edit} && ("+
+				pb.Eq(pb.FieldStatus, "pending")+" || "+pb.Eq(pb.FieldStatus, "failed")+")",
+			"-"+pb.FieldCreated,
+			1,
 			0,
 			map[string]any{
-				"parent": messageID,
-				"edit":   pb.MessageEdit,
+				"parent":  messageID,
+				"edit":    pb.MessageEdit,
+				"pending": pb.OutboxPending,
+				"failed":  pb.OutboxFailed,
 			},
 		)
 		if err != nil {

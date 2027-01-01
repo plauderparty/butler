@@ -23,7 +23,7 @@ import (
 type Settings struct {
 	JoinRate                float64 `json:"join_rate_per_second"`
 	SpaceMaxDepth           int     `json:"space_max_depth"`
-	RetentionInboxDays      int     `json:"retention_inbox_days"`
+	RetentionHours          int     `json:"retention_hours"`
 	DirectoryEnabled        bool    `json:"directory_enabled"`
 	DirectoryRefreshSeconds int     `json:"directory_refresh_seconds"`
 	DirectoryStaleSeconds   int     `json:"directory_stale_seconds"`
@@ -37,7 +37,7 @@ func DefaultSettings(cfg *config.Config) Settings {
 	return Settings{
 		JoinRate:                cfg.Matrix.JoinRatePerSecond,
 		SpaceMaxDepth:           cfg.Matrix.SpaceMaxDepth,
-		RetentionInboxDays:      cfg.Retention.InboxDays,
+		RetentionHours:          cfg.Retention.Hours,
 		DirectoryEnabled:        cfg.Directory.Enabled,
 		DirectoryRefreshSeconds: cfg.Directory.RefreshSeconds,
 		DirectoryStaleSeconds:   cfg.Directory.StaleSeconds,
@@ -46,19 +46,23 @@ func DefaultSettings(cfg *config.Config) Settings {
 }
 
 func EnsureSettings(app core.App, cfg *config.Config) (*core.Record, error) {
-	rec, created, err := recordutil.FindOrNew(app, CollectionSettings, Eq(FieldID, "id"), dbx.Params{"id": SettingsRecordID})
-	if err != nil {
-		return nil, fmt.Errorf("load settings record: %w", err)
-	}
-	if !created {
-		return rec, nil
-	}
-	rec.Id = SettingsRecordID
-	applySettings(rec, DefaultSettings(cfg))
-	if err := app.Save(rec); err != nil {
-		return nil, fmt.Errorf("create default settings: %w", err)
-	}
-	return rec, nil
+	var result *core.Record
+	err := app.RunInTransaction(func(tx core.App) error {
+		rec, created, err := recordutil.FindOrNew(tx, CollectionSettings, Eq(FieldID, "id"), dbx.Params{"id": SettingsRecordID})
+		if err != nil {
+			return fmt.Errorf("load settings record: %w", err)
+		}
+		if created {
+			rec.Id = SettingsRecordID
+			applySettings(rec, DefaultSettings(cfg))
+			if err := tx.Save(rec); err != nil {
+				return fmt.Errorf("create default settings: %w", err)
+			}
+		}
+		result = rec
+		return nil
+	})
+	return result, err
 }
 
 func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
@@ -76,7 +80,7 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	s := defaults
 	s.JoinRate = rec.GetFloat(FieldJoinRate)
 	s.SpaceMaxDepth = rec.GetInt(FieldSpaceMaxDepth)
-	s.RetentionInboxDays = rec.GetInt(FieldRetentionInboxDays)
+	s.RetentionHours = rec.GetInt(FieldRetentionHours)
 	s.DirectoryEnabled = rec.GetBool(FieldDirectoryEnabled)
 	s.DirectoryRefreshSeconds = rec.GetInt(FieldDirectoryRefresh)
 	s.DirectoryStaleSeconds = rec.GetInt(FieldDirectoryStale)
@@ -87,8 +91,8 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 	if !config.ValidSpaceMaxDepth(s.SpaceMaxDepth) {
 		s.SpaceMaxDepth = defaults.SpaceMaxDepth
 	}
-	if !config.ValidRetentionInboxDays(s.RetentionInboxDays) {
-		s.RetentionInboxDays = defaults.RetentionInboxDays
+	if !config.ValidRetentionHours(s.RetentionHours) {
+		s.RetentionHours = defaults.RetentionHours
 	}
 	if !config.ValidDirectoryRefreshSeconds(s.DirectoryRefreshSeconds) {
 		s.DirectoryRefreshSeconds = defaults.DirectoryRefreshSeconds
@@ -105,7 +109,7 @@ func LoadSettings(app core.App, cfg *config.Config) (Settings, error) {
 func applySettings(rec *core.Record, s Settings) {
 	rec.Set(FieldJoinRate, s.JoinRate)
 	rec.Set(FieldSpaceMaxDepth, s.SpaceMaxDepth)
-	rec.Set(FieldRetentionInboxDays, s.RetentionInboxDays)
+	rec.Set(FieldRetentionHours, s.RetentionHours)
 	rec.Set(FieldDirectoryEnabled, s.DirectoryEnabled)
 	rec.Set(FieldDirectoryRefresh, s.DirectoryRefreshSeconds)
 	rec.Set(FieldDirectoryStale, s.DirectoryStaleSeconds)
@@ -116,12 +120,20 @@ func SaveSettings(app core.App, cfg *config.Config, s Settings) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	rec, err := EnsureSettings(app, cfg)
-	if err != nil {
-		return err
-	}
-	applySettings(rec, s)
-	return app.Save(rec)
+	return app.RunInTransaction(func(tx core.App) error {
+		rec, created, err := recordutil.FindOrNew(tx, CollectionSettings, Eq(FieldID, "id"), dbx.Params{"id": SettingsRecordID})
+		if err != nil {
+			return fmt.Errorf("load settings record: %w", err)
+		}
+		if created {
+			rec.Id = SettingsRecordID
+		}
+		applySettings(rec, s)
+		if err := tx.Save(rec); err != nil {
+			return fmt.Errorf("save settings: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s Settings) Validate() error {
@@ -131,8 +143,8 @@ func (s Settings) Validate() error {
 	if !config.ValidSpaceMaxDepth(s.SpaceMaxDepth) {
 		return fmt.Errorf("space_max_depth must be between %d and %d", config.MinSpaceMaxDepth, config.MaxSpaceMaxDepth)
 	}
-	if !config.ValidRetentionInboxDays(s.RetentionInboxDays) {
-		return fmt.Errorf("retention_inbox_days must be >= 0")
+	if !config.ValidRetentionHours(s.RetentionHours) {
+		return fmt.Errorf("retention_hours must be between %d and %d", config.MinRetentionHours, config.MaxRetentionHours)
 	}
 	if !config.ValidDirectoryRefreshSeconds(s.DirectoryRefreshSeconds) {
 		return fmt.Errorf("directory_refresh_seconds must be between %d and %d", config.MinDirectoryRefreshSeconds, config.MaxDirectoryRefreshSeconds)
@@ -167,22 +179,24 @@ func GetState(app core.App, key string, out any) (bool, error) {
 }
 
 func SetState(app core.App, key string, value any) error {
-	rec, created, err := recordutil.FindOrNew(app, CollectionState, "key = {:key}", dbx.Params{"key": key})
-	if err != nil {
-		return fmt.Errorf("load state collection: %w", err)
-	}
-	if created {
-		rec.Set(FieldStateKey, key)
-	}
-	if value == nil {
-		rec.SetRaw(FieldStateValue, types.JSONRaw("null"))
-	} else if err := recordutil.SetJSON(rec, FieldStateValue, value); err != nil {
-		return fmt.Errorf("encode state %q: %w", key, err)
-	}
-	if err := app.Save(rec); err != nil {
-		return fmt.Errorf("save state %q: %w", key, err)
-	}
-	return nil
+	return app.RunInTransaction(func(tx core.App) error {
+		rec, created, err := recordutil.FindOrNew(tx, CollectionState, "key = {:key}", dbx.Params{"key": key})
+		if err != nil {
+			return fmt.Errorf("load state collection: %w", err)
+		}
+		if created {
+			rec.Set(FieldStateKey, key)
+		}
+		if value == nil {
+			rec.SetRaw(FieldStateValue, types.JSONRaw("null"))
+		} else if err := recordutil.SetJSON(rec, FieldStateValue, value); err != nil {
+			return fmt.Errorf("encode state %q: %w", key, err)
+		}
+		if err := tx.Save(rec); err != nil {
+			return fmt.Errorf("save state %q: %w", key, err)
+		}
+		return nil
+	})
 }
 
 func DeleteState(app core.App, key string) error {

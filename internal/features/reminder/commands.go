@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"maunium.net/go/mautrix/id"
@@ -59,6 +60,7 @@ func (f *Feature) commands() []framework.CommandSpec {
 		},
 		{
 			Group: []string{"reminder"}, Order: 50, Name: "remove", Summary: "Remove active reminders for one or more users in a room or Space",
+			Confirm:    "remove active reminders for the named users in {target}",
 			DirectOnly: true, Effect: framework.EffectDestructive, Access: admin,
 			Applicable: f.scopeApplicable, Preflight: f.preflightRemove,
 			Model: &framework.ModelHint{
@@ -132,7 +134,7 @@ func (f *Feature) preflightSet(ctx context.Context, c *framework.CommandContext)
 
 func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
 	now := f.now().UTC()
-	duration, due, err := f.configure(ctx, c.Actor, c.Arguments.String("duration"), now)
+	_, due, err := f.configure(ctx, c.Actor, c.Arguments.String("duration"), now)
 	if err != nil {
 		return framework.Response{}, err
 	}
@@ -166,7 +168,7 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 	f.cooldowns[c.Actor] = now.Add(cooldown)
 	return framework.Response{Text: fmt.Sprintf(
 		"Reminder set for %s (in %s). I will notify you in %s when it finishes.",
-		formatDue(due), formatDuration(duration), f.roomLabel(c.SourceRoom),
+		formatDue(due), formatDuration(remainingCeil(due.Sub(now))), f.roomLabel(c.SourceRoom),
 	)}, nil
 }
 
@@ -203,12 +205,19 @@ func (f *Feature) preflightCancel(ctx context.Context, c *framework.CommandConte
 }
 
 func (f *Feature) cmdCancel(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	deleted, err := f.scheduled().Delete(ctx, string(c.Actor))
+	current, exists, err := f.ownReminder(ctx, c.Actor)
+	if err != nil {
+		return framework.Response{}, err
+	}
+	if !exists {
+		return framework.Response{}, errors.New("you have no active reminder to cancel")
+	}
+	deleted, err := f.scheduled().DeleteExact(ctx, current)
 	if err != nil {
 		return framework.Response{}, fmt.Errorf("cancel reminder: %w", err)
 	}
 	if !deleted {
-		return framework.Response{}, errors.New("you have no active reminder to cancel")
+		return framework.Response{}, errors.New("your reminder changed before it could be cancelled; nothing was cancelled")
 	}
 	return framework.Response{Text: "Reminder cancelled."}, nil
 }
@@ -225,57 +234,78 @@ func (f *Feature) cmdList(ctx context.Context, c *framework.CommandContext) (fra
 	return framework.Response{Text: f.renderReminderList(items, c.Target)}, nil
 }
 
-func (f *Feature) removeMatches(ctx context.Context, c *framework.CommandContext) ([]framework.ScheduledMessage, error) {
+func (f *Feature) removeMatches(ctx context.Context, c *framework.CommandContext) ([]framework.ScheduledMessage, []id.UserID, error) {
 	users, err := f.resolveUsers(c.Arguments.String("users"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	items, _, err := f.scopeReminders(ctx, c.Target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byUser := make(map[string]framework.ScheduledMessage, len(items))
 	for _, item := range items {
 		byUser[item.Key] = item
 	}
 	matches := make([]framework.ScheduledMessage, 0, len(users))
+	missing := make([]id.UserID, 0)
 	for _, user := range users {
 		reminder, ok := byUser[string(user)]
 		if !ok {
-			return nil, fmt.Errorf("%s has no active reminder in %s", f.userLabel(user), f.host.TargetLabel(c.Target))
+			missing = append(missing, user)
+			continue
 		}
 		matches = append(matches, reminder)
 	}
-	return matches, nil
+	return matches, missing, nil
 }
 
 func (f *Feature) preflightRemove(ctx context.Context, c *framework.CommandContext) error {
-	_, err := f.removeMatches(ctx, c)
-	return err
+	matches, missing, err := f.removeMatches(ctx, c)
+	if err != nil {
+		return err
+	}
+	if len(matches) == 0 {
+		if len(missing) > 0 {
+			return fmt.Errorf("%s has no active reminder in %s", f.userLabel(missing[0]), f.host.TargetLabel(c.Target))
+		}
+		return errors.New("no active reminders matched")
+	}
+	return nil
 }
 
 func (f *Feature) cmdRemove(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
-	matches, err := f.removeMatches(ctx, c)
+	matches, missing, err := f.removeMatches(ctx, c)
 	if err != nil {
 		return framework.Response{}, err
 	}
 	removed := 0
+	var failures []error
 	for _, reminder := range matches {
 		ok, err := f.scheduled().DeleteExact(ctx, reminder)
 		if err != nil {
-			return framework.Response{}, fmt.Errorf("remove reminder: %w", err)
+			failures = append(failures, err)
+			continue
 		}
 		if ok {
 			removed++
 		}
 	}
+	text := fmt.Sprintf("Removed %d reminder(s).", removed)
 	if removed == 0 {
-		return framework.Response{}, errors.New("none of those reminders are active any more")
+		text = "None of those reminders were active any more."
 	}
-	if removed == 1 {
-		return framework.Response{Text: "Removed 1 reminder."}, nil
+	if len(missing) > 0 {
+		labels := make([]string, 0, len(missing))
+		for _, user := range missing {
+			labels = append(labels, f.userLabel(user))
+		}
+		text += " No active reminder found for: " + strings.Join(labels, ", ") + "."
 	}
-	return framework.Response{Text: fmt.Sprintf("Removed %d reminders.", removed)}, nil
+	if len(failures) > 0 {
+		text += fmt.Sprintf(" %d removal(s) failed and remain active.", len(failures))
+	}
+	return framework.Response{Text: text}, nil
 }
 
 func (f *Feature) preflightClear(ctx context.Context, c *framework.CommandContext) error {
@@ -297,21 +327,25 @@ func (f *Feature) cmdClear(ctx context.Context, c *framework.CommandContext) (fr
 	if len(items) == 0 {
 		return framework.Response{}, fmt.Errorf("there are no active reminders in %s", f.host.TargetLabel(c.Target))
 	}
-	removed := 0
+	removed, failed := 0, 0
 	for _, reminder := range items {
 		ok, err := f.scheduled().DeleteExact(ctx, reminder)
 		if err != nil {
-			return framework.Response{}, fmt.Errorf("remove reminder: %w", err)
+			failed++
+			continue
 		}
 		if ok {
 			removed++
+		} else {
+			failed++
 		}
 	}
-	if removed == 0 {
-		return framework.Response{}, errors.New("the reminders changed before they could be removed")
+	text := fmt.Sprintf("Removed %d active reminder(s).", removed)
+	if failed > 0 {
+		text += fmt.Sprintf(" %d reminder(s) could not be removed and remain active.", failed)
 	}
-	if removed == 1 {
-		return framework.Response{Text: "Removed 1 active reminder."}, nil
+	if removed == 0 && failed == 0 {
+		text = "The reminders changed before they could be removed."
 	}
-	return framework.Response{Text: fmt.Sprintf("Removed %d active reminders.", removed)}, nil
+	return framework.Response{Text: text}, nil
 }

@@ -91,10 +91,13 @@ func (s *configStore) list(ctx context.Context) ([]LadderConfig, error) {
 	for _, item := range items {
 		var cfg LadderConfig
 		if err := json.Unmarshal(item.Value, &cfg); err != nil {
-			return nil, fmt.Errorf("decode voice ladder: %w", err)
+			continue
+		}
+		if item.Key != "" && cfg.RootID == "" {
+			cfg.RootID = item.Key
 		}
 		if err := cfg.normalize(); err != nil {
-			return nil, err
+			continue
 		}
 		out = append(out, cfg)
 	}

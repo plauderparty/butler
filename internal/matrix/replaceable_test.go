@@ -89,6 +89,8 @@ func TestReplaceableFinalBeforeDeliverySendsOnlyTheAnswer(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	if err := msg.Replace(context.Background(), "the answer"); err != nil {
@@ -122,6 +124,8 @@ func TestReplaceableSentMessageIsEditedOnce(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -152,6 +156,8 @@ func TestReplaceableNoResponseIsRemoved(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -174,6 +180,8 @@ func TestReplaceableRemovedBeforeDeliveryLeavesNoRow(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	if err := msg.Remove(context.Background()); err != nil {
@@ -193,6 +201,8 @@ func TestReplaceableFirstDecisionWins(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -222,6 +232,8 @@ func TestReplaceableFailedEditFallsBackToNormalMessage(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -264,6 +276,8 @@ func TestReplaceableDeadPlaceholderStillDeliversLateAnswer(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -288,6 +302,8 @@ func TestReplaceableAbandonedWaitingMessageIsRemovedOnRecovery(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -305,6 +321,8 @@ func TestReplaceableEditNeverSendsPlaintextToEncryptedRoom(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -329,6 +347,8 @@ func TestReplaceableProgressIsCoalescedAndFinalWins(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -377,6 +397,8 @@ func TestReplaceableQueuedProgressCoalescesIntoFirstVisibleMessage(t *testing.T)
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	if err := msg.Update(context.Background(), "2 ahead"); err != nil {
@@ -400,6 +422,8 @@ func TestReplaceableStaleProgressCannotOverwriteFinalAnswer(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)
@@ -426,6 +450,8 @@ func TestReplaceableFailedProgressDoesNotSettleOrRedact(t *testing.T) {
 	b, _ := newMatrixTestBot(t, hs.server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	msg := beginTestMessage(t, b, roomID, "waiting")
 	dispatchAll(t, b)

@@ -84,26 +84,32 @@ func (f *Feature) inviteJobs() *framework.JobQueue {
 	return f.host.Jobs(invitesQueue)
 }
 
-func (f *Feature) enqueueInvites(ctx context.Context, rec RoomRecord, users []id.UserID) (int, error) {
+func (f *Feature) enqueueInvites(ctx context.Context, rec RoomRecord, users []id.UserID) (int, []id.UserID, error) {
 	if len(users) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	queued := 0
+	created := make([]id.UserID, 0, len(users))
 	var firstErr error
 	for _, userID := range users {
 		key := rec.RoomID + "|" + string(userID)
 		payload := inviteJob{
 			RoomID: rec.RoomID, Owner: rec.Owner, SpaceID: rec.SpaceID, UserID: string(userID),
 		}
-		if err := f.inviteJobs().Enqueue(ctx, key, payload, 0); err != nil {
+		wasCreated, err := f.inviteJobs().Enqueue(ctx, key, payload, 0)
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
+		if !wasCreated {
+			continue
+		}
+		created = append(created, userID)
 		queued++
 	}
-	return queued, firstErr
+	return queued, created, firstErr
 }
 
 func decodeInviteJob(job framework.Job) (inviteJob, bool) {
@@ -115,7 +121,10 @@ func decodeInviteJob(job framework.Job) (inviteJob, bool) {
 }
 
 func (f *Feature) processInvites(ctx context.Context) {
-	jobs, err := f.inviteJobs().Due(ctx, f.now().UTC(), 50)
+	if !f.host.Ready() {
+		return
+	}
+	jobs, err := f.inviteJobs().ClaimDue(ctx, f.now().UTC(), 50, 5*time.Minute)
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load voice-room invitation jobs")
 		return
@@ -203,6 +212,10 @@ func (f *Feature) processInvite(ctx context.Context, job framework.Job, forced *
 	roomID := id.RoomID(payload.RoomID)
 	spaceID := id.RoomID(payload.SpaceID)
 	userID := id.UserID(payload.UserID)
+	if f.host.IsProtectedUser(userID) {
+		f.deleteInviteJob(ctx, job, "user is a protected account")
+		return
+	}
 	rec, exists, err := f.getRecord(ctx, owner)
 	if err != nil {
 		f.retryInvite(ctx, job, payload, err)
@@ -268,8 +281,8 @@ func (f *Feature) finishInvite(ctx context.Context, job framework.Job, payload i
 			job.Result = raw
 		}
 	}
-	if err := f.inviteJobs().Save(ctx, job); err != nil {
-		f.log.Warn().Err(err).Str("job_id", job.ID).Msg("failed to save voice-room invite result")
+	if err := f.inviteJobs().Settle(ctx, job.ID); err != nil {
+		f.log.Warn().Err(err).Str("job_id", job.ID).Msg("failed to settle voice-room invite job")
 	}
 	log := f.log.With().Str("room_id", payload.RoomID).Str("user_id", payload.UserID).Str("job_id", job.ID).Logger()
 	switch status {
@@ -285,9 +298,8 @@ func (f *Feature) retryInvite(ctx context.Context, job framework.Job, payload in
 	job.Attempts = attempts
 	job.LastError = err.Error()
 	if attempts >= maxJobAttempts {
-		job.Status = framework.JobSkipped
-		if saveErr := f.inviteJobs().Save(ctx, job); saveErr != nil {
-			f.log.Warn().Err(saveErr).Str("job_id", job.ID).Msg("failed to save terminal voice-room invite job")
+		if delErr := f.inviteJobs().Delete(ctx, job.ID); delErr != nil {
+			f.log.Warn().Err(delErr).Str("job_id", job.ID).Msg("failed to settle terminal voice-room invite job")
 		}
 		f.log.Warn().Err(err).Str("room_id", payload.RoomID).Str("user_id", payload.UserID).Int("attempts", attempts).Msg("voice-room invitation failed permanently")
 		return

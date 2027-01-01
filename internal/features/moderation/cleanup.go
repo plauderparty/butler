@@ -15,34 +15,40 @@ import (
 )
 
 type cleanupPayload struct {
-	Rooms   []id.RoomID `json:"rooms"`
-	UserID  id.UserID   `json:"user_id"`
-	Actor   id.UserID   `json:"actor"`
-	StartAt time.Time   `json:"start_at,omitempty"`
-	EndAt   time.Time   `json:"end_at"`
-	Reason  string      `json:"reason,omitempty"`
-	Source  id.RoomID   `json:"source"`
+	ScopeKind framework.Kind `json:"scope_kind"`
+	ScopeID   id.RoomID      `json:"scope_id"`
+	UserID    id.UserID      `json:"user_id"`
+	Actor     id.UserID      `json:"actor"`
+	StartAt   time.Time      `json:"start_at,omitempty"`
+	EndAt     time.Time      `json:"end_at"`
+	Reason    string         `json:"reason,omitempty"`
+	Source    id.RoomID      `json:"source"`
 }
 
 type cleanupProgress struct {
 	RoomIndex int    `json:"room_index"`
+	RoomCount int    `json:"room_count,omitempty"`
 	Token     string `json:"token,omitempty"`
 	Removed   int    `json:"removed"`
 	Failed    int    `json:"failed"`
 }
 
-func (f *Feature) startCleanup(ctx context.Context, rooms []id.RoomID, userID, actor id.UserID, start, end time.Time, reason string, source id.RoomID) error {
+func (f *Feature) startCleanup(ctx context.Context, kind framework.Kind, scopeID id.RoomID, userID, actor id.UserID, start, end time.Time, reason string, source id.RoomID) error {
 	now := f.now()
-	jobID := fmt.Sprintf("%d-%d", now.UnixNano(), len(rooms))
+	jobID := fmt.Sprintf("%d-%d", now.UnixNano(), len(userID))
 	payload := cleanupPayload{
-		Rooms: append([]id.RoomID(nil), rooms...), UserID: userID, Actor: actor,
+		ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: actor,
 		StartAt: start, EndAt: end, Reason: reason, Source: source,
 	}
-	return f.host.Jobs(queueCleanup).Enqueue(ctx, jobID, payload, 0)
+	_, err := f.host.Jobs(queueCleanup).Enqueue(ctx, jobID, payload, 0)
+	return err
 }
 
 func (f *Feature) processCleanup(ctx context.Context) {
-	jobs, err := f.host.Jobs(queueCleanup).Due(ctx, f.now().UTC(), 100)
+	if !f.host.Ready() {
+		return
+	}
+	jobs, err := f.host.Jobs(queueCleanup).ClaimDue(ctx, f.now().UTC(), 100, 5*time.Minute)
 	if err != nil {
 		f.log.Warn().Err(err).Msg("failed to load moderation cleanup jobs")
 		return
@@ -57,19 +63,37 @@ func (f *Feature) processCleanup(ctx context.Context) {
 
 func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 	var payload cleanupPayload
-	if err := job.DecodePayload(&payload); err != nil || payload.UserID == "" || len(payload.Rooms) == 0 || payload.EndAt.IsZero() {
+	if err := job.DecodePayload(&payload); err != nil || payload.UserID == "" || payload.ScopeID == "" || payload.EndAt.IsZero() {
 		_ = f.host.Jobs(queueCleanup).Delete(ctx, job.ID)
 		return
 	}
+	if !f.host.Authorize(ctx, payload.Actor, payload.ScopeKind, payload.ScopeID, framework.Moderator) {
+		_ = f.host.Jobs(queueCleanup).Delete(ctx, job.ID)
+		f.log.Info().Str("job_id", job.ID).Msg("moderation cleanup obligation cancelled: actor no longer authorised")
+		return
+	}
+	rooms, err := f.host.Moderation().CoveredRooms(ctx, payload.ScopeKind, payload.ScopeID)
+	if err != nil {
+		f.retryCleanup(ctx, job, cleanupProgress{}, err)
+		return
+	}
+	live := make([]id.RoomID, 0, len(rooms))
+	for _, roomID := range rooms {
+		if !f.host.Rooms().Protected(roomID) {
+			live = append(live, roomID)
+		}
+	}
+	rooms = live
 	var progress cleanupProgress
 	if err := job.DecodeResult(&progress); err != nil {
 		progress = cleanupProgress{}
 	}
-	if progress.RoomIndex >= len(payload.Rooms) {
+	progress.RoomCount = len(rooms)
+	if progress.RoomIndex >= len(rooms) {
 		f.finishCleanup(ctx, job, payload, progress)
 		return
 	}
-	roomID := payload.Rooms[progress.RoomIndex]
+	roomID := rooms[progress.RoomIndex]
 	if f.host.Rooms().Protected(roomID) {
 		progress.RoomIndex++
 		progress.Token = ""
@@ -77,7 +101,19 @@ func (f *Feature) processCleanupJob(ctx context.Context, job framework.Job) {
 		return
 	}
 	ok, err := f.host.Moderation().BotAllows(ctx, roomID, payload.UserID, framework.ModerationRedact)
-	if err != nil || !ok {
+	if err != nil {
+		// Transient lookup errors must not permanently skip a room.
+		if job.Attempts+1 >= 12 {
+			progress.Failed++
+			progress.RoomIndex++
+			progress.Token = ""
+			f.saveCleanupProgress(ctx, job, progress, 0)
+			return
+		}
+		f.retryCleanup(ctx, job, progress, err)
+		return
+	}
+	if !ok {
 		progress.RoomIndex++
 		progress.Token = ""
 		progress.Failed++
@@ -125,13 +161,6 @@ func (f *Feature) saveCleanupProgress(ctx context.Context, job framework.Job, pr
 	job.Result = result
 	job.Attempts = 0
 	job.LastError = ""
-	if progress.RoomIndex >= 0 {
-		var payload cleanupPayload
-		if job.DecodePayload(&payload) == nil && progress.RoomIndex >= len(payload.Rooms) {
-			f.finishCleanup(ctx, job, payload, progress)
-			return
-		}
-	}
 	job.Status = framework.JobPending
 	job.NextAttemptAt = f.now().UTC().Add(delay)
 	if err := f.host.Jobs(queueCleanup).Save(ctx, job); err != nil {
@@ -156,7 +185,11 @@ func (f *Feature) retryCleanup(ctx context.Context, job framework.Job, progress 
 }
 
 func (f *Feature) finishCleanup(ctx context.Context, job framework.Job, payload cleanupPayload, progress cleanupProgress) {
-	text := fmt.Sprintf("Message cleanup finished for %s: removed %d, failed %d, across %d room(s).", payload.UserID, progress.Removed, progress.Failed, len(payload.Rooms))
+	count := progress.RoomCount
+	if count == 0 {
+		count = progress.RoomIndex
+	}
+	text := fmt.Sprintf("Message cleanup finished for %s: removed %d, failed %d, across %d room(s).", payload.UserID, progress.Removed, progress.Failed, count)
 	if progress.Failed > 0 {
 		text += "\nSome messages could not be removed; history or redaction permission may be incomplete."
 	}

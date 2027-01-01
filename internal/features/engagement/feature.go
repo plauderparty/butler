@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -23,9 +24,20 @@ const Key = "engagement"
 type Feature struct {
 	host *framework.Host
 	log  zerolog.Logger
+
+	cacheMu sync.Mutex
+	caches  map[string]*scopeCache
 }
 
-func New() *Feature { return &Feature{} }
+type scopeCache struct {
+	mu       sync.Mutex
+	loadedAt time.Time
+	facts    timelineFacts
+}
+
+const scopeCacheTTL = 5 * time.Minute
+
+func New() *Feature { return &Feature{caches: make(map[string]*scopeCache)} }
 
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
@@ -256,7 +268,7 @@ func (f *Feature) observe(ctx context.Context, evt framework.Event) error {
 		if !ok {
 			return nil
 		}
-		author, ok := f.targetAuthor(ctx, roomID, reaction.target)
+		author, ok := f.cachedTargetAuthor(ctx, roomID, reaction.target, scopes)
 		if !ok || author == reaction.user {
 			return nil
 		}
@@ -268,9 +280,24 @@ func (f *Feature) observe(ctx context.Context, evt framework.Event) error {
 	for _, change := range deltas {
 		awards := make(map[string]string)
 		for _, scope := range scopes {
-			after, complete := f.scanScope(ctx, scope)
-			if !complete {
-				continue
+			cache := f.scopeCache(scope)
+			cache.mu.Lock()
+			if cache.loadedAt.IsZero() || time.Now().Sub(cache.loadedAt) >= scopeCacheTTL {
+				facts, _ := f.scanScopeFacts(ctx, scope)
+				cache.facts = facts
+				cache.loadedAt = time.Now()
+			}
+			facts := cache.facts
+			if facts.seen == nil {
+				facts.seen = make(map[id.EventID]bool)
+			}
+			if facts.authors == nil {
+				facts.authors = make(map[id.EventID]id.UserID)
+			}
+			eventKey := id.EventID(evt.ID)
+			alreadySeen := facts.seen[eventKey]
+			if evt.Type.Type == event.EventMessage.Type {
+				facts.authors[eventKey] = change.user
 			}
 			label := f.host.Label(scope.kind, scope.id)
 			for metricID, inc := range change.values {
@@ -278,7 +305,10 @@ func (f *Feature) observe(ctx context.Context, evt framework.Event) error {
 				if !ok || inc <= 0 {
 					continue
 				}
-				value := after.value(change.user, metricID)
+				if !alreadySeen {
+					facts.scores.add(change.user, metricID, inc)
+				}
+				value := facts.scores.value(change.user, metricID)
 				before := value - inc
 				if before < 0 {
 					before = 0
@@ -288,6 +318,9 @@ func (f *Feature) observe(ctx context.Context, evt framework.Event) error {
 					awards[metricID+"\x00"+label] = fmt.Sprintf("%d %s in %s", highest, strings.ToLower(def.Label), label)
 				}
 			}
+			facts.seen[eventKey] = true
+			cache.facts = facts
+			cache.mu.Unlock()
 		}
 		if len(awards) == 0 {
 			continue
@@ -328,6 +361,88 @@ func funLine(user id.UserID, subject string, extra int) string {
 		_, _ = h.Write([]byte{byte(extra)})
 	}
 	return milestoneLines[int(h.Sum32())%len(milestoneLines)]
+}
+
+func (f *Feature) scopeCache(scope scoreScope) *scopeCache {
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
+	if f.caches == nil {
+		f.caches = make(map[string]*scopeCache)
+	}
+	key := scope.key()
+	cache := f.caches[key]
+	if cache == nil {
+		if len(f.caches) >= 256 {
+			// Bounded process-local cache; drop entries one at a time rather
+			// than growing with Space churn.
+			for existing := range f.caches {
+				if existing != key {
+					delete(f.caches, existing)
+					break
+				}
+			}
+		}
+		cache = &scopeCache{}
+		f.caches[key] = cache
+	}
+	return cache
+}
+
+func (f *Feature) scanScopeFacts(ctx context.Context, scope scoreScope) (timelineFacts, bool) {
+	merged := timelineFacts{
+		scores: make(scoreTable), authors: make(map[id.EventID]id.UserID),
+		redacted: make(map[id.EventID]bool), seen: make(map[id.EventID]bool),
+	}
+	complete := true
+	since := f.scopeSince(scope)
+	for _, roomID := range f.scopeRooms(ctx, scope) {
+		result, err := f.host.Timeline().Room(ctx, roomID, 10000)
+		if err != nil {
+			complete = false
+			continue
+		}
+		if !result.Complete {
+			complete = false
+		}
+		facts := f.analyzeTimeline(result.Events, since)
+		merged.scores.addTable(facts.scores)
+		for key, value := range facts.authors {
+			merged.authors[key] = value
+		}
+		for key, value := range facts.redacted {
+			if value {
+				merged.redacted[key] = true
+			}
+		}
+		for key, value := range facts.seen {
+			if value {
+				merged.seen[key] = true
+			}
+		}
+	}
+	return merged, complete
+}
+
+func (f *Feature) cachedTargetAuthor(ctx context.Context, roomID id.RoomID, target id.EventID, scopes []scoreScope) (id.UserID, bool) {
+	for _, scope := range scopes {
+		cache := f.scopeCache(scope)
+		cache.mu.Lock()
+		if cache.loadedAt.IsZero() || time.Now().Sub(cache.loadedAt) >= scopeCacheTTL {
+			facts, _ := f.scanScopeFacts(ctx, scope)
+			cache.facts = facts
+			cache.loadedAt = time.Now()
+		}
+		author, ok := cache.facts.authors[target]
+		redacted := cache.facts.redacted[target]
+		cache.mu.Unlock()
+		if redacted {
+			return "", false
+		}
+		if ok {
+			return author, true
+		}
+	}
+	return f.targetAuthor(ctx, roomID, target)
 }
 
 func (f *Feature) targetAuthor(ctx context.Context, roomID id.RoomID, target id.EventID) (id.UserID, bool) {

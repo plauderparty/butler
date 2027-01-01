@@ -49,8 +49,12 @@ func NewRateLimiter(capacity, ratePerSecond float64, maxKeys int) *RateLimiter {
 // Allow consumes one token for key. It fails closed when the map is full of
 // active buckets and key is new.
 func (l *RateLimiter) Allow(key string) bool {
-	if l == nil || key == "" {
+	if l == nil {
 		return true
+	}
+	if key == "" {
+		// Missing keys must fail closed, never bypass a protected operation.
+		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()

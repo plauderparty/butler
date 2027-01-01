@@ -201,11 +201,11 @@ func TestDocumentsAndJobsUsePocketBaseState(t *testing.T) {
 	}
 
 	q := st.Jobs("feature", "queue")
-	if err := q.Enqueue(ctx, "key", map[string]any{"room": "!r:test"}, 0); err != nil {
+	if _, err := q.Enqueue(ctx, "key", map[string]any{"room": "!r:test"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	// Dedupe by (feature, queue, key).
-	if err := q.Enqueue(ctx, "key", map[string]any{"room": "!other:test"}, 0); err != nil {
+	if _, err := q.Enqueue(ctx, "key", map[string]any{"room": "!other:test"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := q.List(ctx)

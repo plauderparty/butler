@@ -27,9 +27,9 @@ func (b *Bot) RoomMetadataFresh(roomID id.RoomID) bool {
 	}
 	b.roomsMu.RLock()
 	_, known := b.rooms[roomID]
-	_, stale := b.staleRooms[roomID]
+	fresh := b.metadataFresh[roomID]
 	b.roomsMu.RUnlock()
-	return known && !stale
+	return known && fresh
 }
 
 func (b *Bot) markRoomMetadataStale(roomID id.RoomID) {
@@ -37,10 +37,10 @@ func (b *Bot) markRoomMetadataStale(roomID id.RoomID) {
 		return
 	}
 	b.roomsMu.Lock()
-	if b.staleRooms == nil {
-		b.staleRooms = make(map[id.RoomID]struct{})
+	if b.metadataFresh == nil {
+		b.metadataFresh = make(map[id.RoomID]bool)
 	}
-	b.staleRooms[roomID] = struct{}{}
+	b.metadataFresh[roomID] = false
 	b.roomsMu.Unlock()
 }
 
@@ -49,15 +49,20 @@ func (b *Bot) markRoomMetadataFresh(roomID id.RoomID) {
 		return
 	}
 	b.roomsMu.Lock()
-	delete(b.staleRooms, roomID)
+	if b.metadataFresh == nil {
+		b.metadataFresh = make(map[id.RoomID]bool)
+	}
+	b.metadataFresh[roomID] = true
 	b.roomsMu.Unlock()
 }
 
 func (b *Bot) staleRoomMetadataIDs() []id.RoomID {
 	b.roomsMu.RLock()
-	out := make([]id.RoomID, 0, len(b.staleRooms))
-	for roomID := range b.staleRooms {
-		out = append(out, roomID)
+	out := make([]id.RoomID, 0)
+	for roomID, info := range b.rooms {
+		if info != nil && !b.metadataFresh[roomID] {
+			out = append(out, roomID)
+		}
 	}
 	b.roomsMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
@@ -93,7 +98,7 @@ func (b *Bot) refreshStaleRoomMetadata(ctx context.Context) {
 		}
 		info, ok := b.RoomInfo(roomID)
 		if !ok || info.Membership != event.MembershipJoin {
-			b.markRoomMetadataFresh(roomID)
+			b.dropRoom(roomID)
 			continue
 		}
 		if err := b.RefreshRoomMetadata(ctx, roomID); err != nil {

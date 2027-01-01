@@ -43,7 +43,7 @@ func (s *moveStore) list(ctx context.Context) ([]pendingMove, error) {
 	for _, item := range items {
 		var m pendingMove
 		if err := json.Unmarshal(item.Value, &m); err != nil {
-			return nil, fmt.Errorf("decode pending voice-channel move: %w", err)
+			continue
 		}
 		if m.RootID == "" || m.RoomID == "" || m.DestID == "" || m.Order == "" {
 			continue

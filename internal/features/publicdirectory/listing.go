@@ -64,7 +64,9 @@ func (s *listingSettings) listed(kind framework.Kind, roomID, rootID id.RoomID, 
 		SpaceID string `json:"space_id"`
 	}
 	if err := st.DecodeConfig(&cfg); err != nil {
-		return false, err
+		// A corrupt explicit override must fail closed for that entry instead
+		// of aborting or widening the whole directory.
+		return false, nil
 	}
 	if cfg.SpaceID == "" || cfg.SpaceID == string(rootID) {
 		return true, nil

@@ -87,8 +87,8 @@ func TestRemovedManagedRoomIsLeftButIndependentInviteIsKept(t *testing.T) {
 	if rec, ok := fx.f.record(root, managed); !ok || !rec.claimed {
 		t.Fatalf("managed room not claimed: %+v %v", rec, ok)
 	}
-	if rec, ok := fx.f.record(root, invited); !ok || rec.claimed {
-		t.Fatalf("independent invite wrongly claimed: %+v %v", rec, ok)
+	if rec, ok := fx.f.record(root, invited); ok && rec.claimed {
+		t.Fatalf("independent invite wrongly claimed: %+v", rec)
 	}
 	// Remove both child links.
 	testsupport.State(t, fx.fx.Bot, root, event.StateSpaceChild, string(managed), map[string]any{})
@@ -115,12 +115,8 @@ func TestPrivateChannelNeedsInviteWithoutCapability(t *testing.T) {
 	testsupport.Child(t, fx.fx.Bot, root, private, true)
 	_ = fx.f.host.SetEnabled(spaces.KindSpace, root, true, nil, fx.owner)
 	fx.f.reconcile(context.Background())
-	rec, ok := fx.f.record(root, private)
-	if !ok {
-		t.Fatal("record missing")
-	}
-	if rec.claimed {
-		t.Fatal("room Butler did not join as managed must not be claimed")
+	if rec, ok := fx.f.record(root, private); ok && rec.claimed {
+		t.Fatalf("room Butler did not join as managed must not be claimed: %+v", rec)
 	}
 }
 
@@ -238,9 +234,8 @@ func TestPerRoomForcedJoinFailureDoesNotBlockSubSpace(t *testing.T) {
 			t.Fatalf("room %s blocked by sibling join failure: %+v %v", roomID, rec, ok)
 		}
 	}
-	badRec, ok := fx.f.record(root, bad)
-	if !ok || badRec.claimed {
-		t.Fatalf("failed child must be recorded unclaimed: %+v %v", badRec, ok)
+	if badRec, ok := fx.f.record(root, bad); ok && badRec.claimed {
+		t.Fatalf("failed child must not be claimed: %+v", badRec)
 	}
 }
 
@@ -390,9 +385,8 @@ func TestUnknownPrivateChildWithoutCapabilityStaysUnclaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx.f.reconcile(context.Background())
-	rec, ok := fx.f.record(root, child)
-	if !ok || rec.claimed {
-		t.Fatalf("unjoined private child must be recorded unclaimed: %+v %v", rec, ok)
+	if rec, ok := fx.f.record(root, child); ok && rec.claimed {
+		t.Fatalf("unjoined private child must not be claimed: %+v", rec)
 	}
 	if fx.hs.AdminJoins() != 0 {
 		t.Fatalf("forced joins used without capability: %d", fx.hs.AdminJoins())

@@ -17,8 +17,7 @@ func visibilityParameter() framework.Parameter {
 	return framework.Parameter{
 		Name:    "visibility",
 		Summary: "public (all Space members can join) or private (invite only); defaults to public unless invitees are named",
-		Type:    framework.ParameterEnum,
-		Values:  []string{framework.TemporaryRoomVisibilityPrivate, framework.TemporaryRoomVisibilityPublic},
+		Type:    framework.ParameterWord,
 	}
 }
 
@@ -78,6 +77,8 @@ func (f *Feature) modelCreateParameters(ctx context.Context, q framework.TargetQ
 		return nil, errors.New("voice-rooms: source is not an enabled request channel")
 	}
 	visibility := visibilityParameter()
+	visibility.Type = framework.ParameterEnum
+	visibility.Values = []string{framework.TemporaryRoomVisibilityPrivate, framework.TemporaryRoomVisibilityPublic}
 	visibility.Required = true
 	params := []framework.Parameter{visibility}
 	if channel.SubspaceID == "" && len(entry.Config.Destinations) > 1 {

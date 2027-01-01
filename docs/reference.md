@@ -122,6 +122,7 @@ Optional, default off; see [`.env.example`](../.env.example) and [`docker-compos
 - Registration: `make registration`; share the generated YAML, keep its tokens private and preserve tokens on regeneration.
 - Compose examples: [`examples/compose/http`](../examples/compose/http) and [`examples/compose/unix`](../examples/compose/unix). Ansible example: [`deploy/ansible`](../deploy/ansible). Reverse-proxy example: [`deploy/Caddyfile`](../deploy/Caddyfile).
 - Public directory: set `PUBLIC_DIRECTORY_ENABLED=true`; a Space owner additionally lists or unlists Spaces and rooms with `!butler directory`.
+- Retention: `RETENTION_HOURS` (default `24`, range 1–8760) is the default stored in `bot_settings` for the hourly cleanup of terminal inbox, outbox and legacy framework job rows. Environment values seed global settings; afterwards the database is authoritative.
 - Back up `data/` and `appservice/registration.yaml` while Butler is stopped. Keep one replica per data volume; run the PocketBase dashboard loopback-only or behind TLS and authentication.
 - Health: `GET /healthz`; `butler healthcheck`. Log components: `matrix`, `guard`, `feature.*`, `publicsite`, `avatar`, `assistant`.
 - E2EE errors such as `Didn't find olm session to encrypt group session` are expected during first key sharing; verify with the affected device before treating them as failures. Never change `MATRIX_CRYPTO_PICKLE_KEY` or reuse a device ID to resolve key sharing; use the E2EE reset row flow instead.

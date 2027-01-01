@@ -51,10 +51,11 @@ func newMatrixTestBot(t *testing.T, homeserver string) (*Bot, *tests.TestApp) {
 	}
 	b.outbox = NewOutbox(b)
 	b.joins = NewJoinQueue(b)
+	b.SetReadyForTest(true)
 	return b, app
 }
 
-func TestOutboxClassifiesMautrixHTTPErrors(t *testing.T) {
+func TestOutboxClassifiesProtocolHTTPErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge} {
 		err := error(mautrix.HTTPError{Response: &http.Response{StatusCode: status}})
 		if !isPermanentSendError(err) {
@@ -96,6 +97,8 @@ func TestOutboxRefusesPlaintextInEncryptedRoom(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!secret:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Encrypted: true, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	b.crypto = nil
 
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
@@ -138,6 +141,8 @@ func TestOutboxSendsUnencrypted(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
@@ -170,6 +175,8 @@ func TestOutboxReportsSuccessfulDeliveryToInProcessCallbackOnce(t *testing.T) {
 	b, _ := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	var outcomes []DeliveryOutcome
 	if _, err := b.SendText(context.Background(), roomID, "warning", SendOptions{OnDelivery: func(outcome DeliveryOutcome) {
 		outcomes = append(outcomes, outcome)
@@ -199,6 +206,8 @@ func TestOutboxReportsPermanentDeliveryFailure(t *testing.T) {
 	b, _ := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	var outcomes []DeliveryOutcome
 	if _, err := b.SendText(context.Background(), roomID, "warning", SendOptions{OnDelivery: func(outcome DeliveryOutcome) {
 		outcomes = append(outcomes, outcome)
@@ -224,6 +233,8 @@ func TestOutboxRetriesServerErrors(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
@@ -261,6 +272,8 @@ func TestOutboxWaitsForReconnect(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	if _, err := b.outbox.Enqueue(roomID, event.EventMessage, event.MessageEventContent{
 		MsgType: event.MsgText,
 		Body:    "hello",
@@ -298,11 +311,15 @@ func TestIsEncryptedFailsClosedForUnknownRooms(t *testing.T) {
 	}
 	roomID := id.RoomID("!open:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	if b.IsEncrypted(roomID) {
 		t.Fatal("known unencrypted room was treated as encrypted")
 	}
 	blockedID := id.RoomID("!blocked:example.org")
 	b.rooms[blockedID] = &RoomInfo{RoomID: blockedID, Membership: event.MembershipJoin, BlockedReason: HydrationBlockedReason(errors.New("state unavailable"))}
+	b.markRoomMetadataFresh(blockedID)
+	b.markMembersComplete(blockedID)
 	if !b.IsEncrypted(blockedID) {
 		t.Fatal("hydration-blocked room must fail closed")
 	}
@@ -430,6 +447,8 @@ func TestConditionalNotificationRetriesGuardFailure(t *testing.T) {
 	b, app := newMatrixTestBot(t, server.URL)
 	roomID := id.RoomID("!room:example.org")
 	b.rooms[roomID] = &RoomInfo{RoomID: roomID, Type: "room", Membership: event.MembershipJoin}
+	b.markRoomMetadataFresh(roomID)
+	b.markMembersComplete(roomID)
 	if err := b.QueueMentionInTx(app, roomID, "@alice:example.org", "reminder", "Time is up", ""); err != nil {
 		t.Fatal(err)
 	}

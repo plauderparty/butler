@@ -98,19 +98,26 @@ type Feature struct {
 	now  func() time.Time
 	wake chan struct{}
 
-	mu         sync.Mutex
-	bindings   map[communityKey]binding
-	states     map[communityKey]*communityState
-	tasks      map[taskKey]*actionTask
-	lastPolicy time.Time
+	mu           sync.Mutex
+	bindings     map[communityKey]binding
+	states       map[communityKey]*communityState
+	tasks        map[taskKey]*actionTask
+	roomBindings map[id.RoomID]bindingLookup
+	lastPolicy   time.Time
+}
+
+type bindingLookup struct {
+	binding binding
+	ok      bool
 }
 
 func New() *Feature {
 	return &Feature{
-		now:      time.Now,
-		bindings: make(map[communityKey]binding),
-		states:   make(map[communityKey]*communityState),
-		tasks:    make(map[taskKey]*actionTask),
+		now:          time.Now,
+		bindings:     make(map[communityKey]binding),
+		states:       make(map[communityKey]*communityState),
+		tasks:        make(map[taskKey]*actionTask),
+		roomBindings: make(map[id.RoomID]bindingLookup),
 	}
 }
 
@@ -141,7 +148,7 @@ func (f *Feature) Register(host *framework.Host) error {
 	host.Subscribe(framework.Subscription{
 		Name:    Key + "-topology",
 		Kinds:   framework.RoomChangeKinds(),
-		Handler: func(context.Context, framework.Event) error { f.Wake(); return nil },
+		Handler: func(context.Context, framework.Event) error { f.invalidateRoomBindings(); f.Wake(); return nil },
 	})
 	host.OnStart(f.run)
 	return nil
@@ -164,7 +171,10 @@ func (f *Feature) cycle(ctx context.Context) {
 	if f.host == nil || !f.host.Ready() {
 		return
 	}
-	if f.now().Sub(f.lastPolicy) > 30*time.Second {
+	f.mu.Lock()
+	lastPolicy := f.lastPolicy
+	f.mu.Unlock()
+	if f.now().Sub(lastPolicy) > 30*time.Second {
 		if err := f.refreshPolicies(ctx); err != nil {
 			f.log.Warn().Err(err).Msg("failed to refresh automod settings")
 		}
@@ -203,6 +213,7 @@ func (f *Feature) refreshPolicies(ctx context.Context) error {
 	f.mu.Lock()
 	oldStates := f.states
 	f.bindings = next
+	f.roomBindings = make(map[id.RoomID]bindingLookup)
 	f.states = make(map[communityKey]*communityState, len(next))
 	for key, item := range next {
 		if old, ok := oldStates[key]; ok {
@@ -217,9 +228,24 @@ func (f *Feature) refreshPolicies(ctx context.Context) error {
 			delete(f.tasks, key)
 		}
 	}
-	f.mu.Unlock()
 	f.lastPolicy = f.now()
+	f.mu.Unlock()
 	return nil
+}
+
+func (f *Feature) invalidateRoomBindings() {
+	f.mu.Lock()
+	f.roomBindings = make(map[id.RoomID]bindingLookup)
+	f.mu.Unlock()
+}
+
+func (f *Feature) roomBindingLocked(roomID id.RoomID) (binding, bool) {
+	if cached, ok := f.roomBindings[roomID]; ok {
+		return cached.binding, cached.ok
+	}
+	binding, ok := f.bindingForRoomLocked(roomID)
+	f.roomBindings[roomID] = bindingLookup{binding: binding, ok: ok}
+	return binding, ok
 }
 
 func (f *Feature) prune() {
@@ -282,7 +308,7 @@ func (f *Feature) bindingForRoomLocked(roomID id.RoomID) (binding, bool) {
 	return chosen, true
 }
 
-func (f *Feature) observe(_ context.Context, message framework.ObservedMessage) {
+func (f *Feature) observe(ctx context.Context, message framework.ObservedMessage) {
 	if f.host == nil || message.RoomID == "" || message.Sender == "" || message.EventID == "" {
 		return
 	}
@@ -290,11 +316,6 @@ func (f *Feature) observe(_ context.Context, message framework.ObservedMessage) 
 		return
 	}
 	now := f.now()
-	// The cached role is only a cheap early filter. Every threshold crossing is
-	// rechecked against live room state before anything is removed or sent.
-	if f.host.Authorize(message.Sender, framework.KindRoom, message.RoomID, framework.Admin) {
-		return
-	}
 	normBody, shingles := normalizeBody(message.Body)
 	emoji, other := emojiStats(message.Body)
 	current := recentMessage{
@@ -310,7 +331,7 @@ func (f *Feature) observe(_ context.Context, message framework.ObservedMessage) 
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	scope, ok := f.bindingForRoomLocked(message.RoomID)
+	scope, ok := f.roomBindingLocked(message.RoomID)
 	if !ok {
 		return
 	}
@@ -449,8 +470,13 @@ func (f *Feature) processTasks(ctx context.Context) {
 	sort.SliceStable(tasks, func(i, j int) bool {
 		return taskPriority(tasks[i].Key.Kind) < taskPriority(tasks[j].Key.Kind)
 	})
-	for _, task := range tasks {
+	for i, task := range tasks {
 		if ctx.Err() != nil {
+			f.mu.Lock()
+			for _, remaining := range tasks[i:] {
+				f.tasks[remaining.Key] = remaining
+			}
+			f.mu.Unlock()
 			return
 		}
 		switch task.Key.Kind {

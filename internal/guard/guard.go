@@ -165,11 +165,20 @@ func (s *Service) handleDMInvite(ctx context.Context, evt events.Event) {
 }
 
 func (s *Service) handleMemberEvent(evt events.Event) {
-	if evt.StateKey == nil || *evt.StateKey != string(s.bot.UserID()) || evt.Actor == s.bot.UserID() {
+	if evt.Replayed || evt.StateKey == nil || *evt.StateKey != string(s.bot.UserID()) || evt.Actor == s.bot.UserID() {
 		return
 	}
-	membership := contentString(evt.Content, "membership")
-	if membership != string(event.MembershipLeave) && membership != string(event.MembershipBan) {
+	membership := evt.Membership
+	if membership == "" {
+		membership = event.Membership(contentString(evt.Content, "membership"))
+	}
+	previous := evt.PreviousMembership
+	if membership != event.MembershipLeave && membership != event.MembershipBan {
+		return
+	}
+	// Only a transition out of joined is a kick/ban. Unbans (ban→leave),
+	// revoked invites (invite→leave) and replays are not unauthorised kicks.
+	if previous != event.MembershipJoin && previous != event.MembershipInvite {
 		return
 	}
 	roomID := evt.RoomID
@@ -193,11 +202,14 @@ func (s *Service) handleMemberEvent(evt events.Event) {
 		s.log.Info().Str("room_id", string(roomID)).Str("actor", string(evt.Actor)).Msg("owner kick honoured; Butler will not rejoin")
 		return
 	}
-	if membership == string(event.MembershipBan) {
+	if membership == event.MembershipBan {
 		s.log.Info().Str("room_id", string(roomID)).Str("actor", string(evt.Actor)).Msg("bot banned; rejoin suppressed")
 		return
 	}
-	// Non-owner kicks are unauthorised. Rejoin if the room allows it.
+	if previous != event.MembershipJoin {
+		return
+	}
+	// Non-owner kicks from a joined room are unauthorised. Rejoin if allowed.
 	s.scheduleRejoin(roomID)
 }
 
@@ -245,11 +257,10 @@ func (s *Service) scheduleRejoin(roomID id.RoomID) {
 }
 
 func (s *Service) isDMInvite(evt events.Event) bool {
-	if evt.IsDM {
-		return true
-	}
-	v, _ := decodeContent(evt.Content)["is_direct"].(bool)
-	return v
+	// Invite content is attacker-controlled and must not switch a shared-room
+	// invite into the lower-scrutiny direct-chat path. Only the bot's own
+	// direct-chat state (or trusted event metadata) counts.
+	return evt.IsDM || s.bot.IsDirectRoom(evt.RoomID)
 }
 
 func decodeContent(raw json.RawMessage) map[string]any {
@@ -286,11 +297,17 @@ func (s *Service) setCooldown(roomID id.RoomID, inviter id.UserID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if len(s.cooldowns) > 256 {
+	if len(s.cooldowns) >= 256 {
 		for key, until := range s.cooldowns {
 			if !now.Before(until) {
 				delete(s.cooldowns, key)
 			}
+		}
+	}
+	for len(s.cooldowns) >= 4096 {
+		for key := range s.cooldowns {
+			delete(s.cooldowns, key)
+			break
 		}
 	}
 	s.cooldowns[cooldownKey{roomID, inviter}] = now.Add(time.Hour)

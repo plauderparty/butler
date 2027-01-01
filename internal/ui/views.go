@@ -277,7 +277,7 @@ func listEmptyKey(state directoryState, readyKey string) string {
 }
 
 func footerEmptyKey(state directoryState) string {
-	if state == directoryReady {
+	if state == directoryReady || state == directoryDisabled {
 		return "footer.noCommunities"
 	}
 	return "footer.communitiesUnavailable"

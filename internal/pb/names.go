@@ -48,7 +48,7 @@ const (
 const (
 	FieldJoinRate            = "join_rate_per_second"
 	FieldSpaceMaxDepth       = "space_max_depth"
-	FieldRetentionInboxDays  = "retention_inbox_days"
+	FieldRetentionHours      = "retention_hours"
 	FieldDirectoryEnabled    = "directory_enabled"
 	FieldDirectoryRefresh    = "directory_refresh_seconds"
 	FieldDirectoryStale      = "directory_stale_seconds"
@@ -196,10 +196,11 @@ const (
 )
 
 const (
-	JobPending = "pending"
-	JobDone    = "done"
-	JobSkipped = "skipped"
-	JobFailed  = "failed"
+	JobPending    = "pending"
+	JobProcessing = "processing"
+	JobDone       = "done"
+	JobSkipped    = "skipped"
+	JobFailed     = "failed"
 )
 
 // framework_scheduled fields. Rows are pending obligations only and disappear

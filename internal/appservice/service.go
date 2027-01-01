@@ -18,14 +18,12 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/util/dbutil"
 	"go.mau.fi/util/exhttp"
 	"maunium.net/go/mautrix"
 	mautrixas "maunium.net/go/mautrix/appservice"
 	"maunium.net/go/mautrix/id"
-	"maunium.net/go/mautrix/sqlstatestore"
 
-	"github.com/plauderparty/butler/internal/mautrixcompat"
+	"github.com/plauderparty/butler/internal/matrixwire"
 )
 
 const maxTransactionBytes = 64 << 20
@@ -49,13 +47,12 @@ type Status struct {
 }
 
 // Service owns the appservice registration, HSL<->AS HTTP endpoint and the
-// shared SQL state store used by appservice intents and cryptohelper.
+// disposable in-memory room state used by appservice intents and crypto.
 type Service struct {
 	cfg       Config
 	reg       *mautrixas.Registration
 	botUserID id.UserID
 	as        *mautrixas.AppService
-	state     *sqlstatestore.SQLStateStore
 	listen    ListenSpec
 	log       zerolog.Logger
 
@@ -71,16 +68,14 @@ type Service struct {
 	server        *http.Server
 	listener      net.Listener
 	wg            sync.WaitGroup
+	handlerWG     sync.WaitGroup
 
 	connectedAtomic atomic.Bool
 }
 
 // NewService loads and validates the registration and constructs the
 // appservice endpoint without opening a network listener yet.
-func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, error) {
-	if db == nil {
-		return nil, errors.New("appservice database handle is nil")
-	}
+func NewService(cfg Config, log zerolog.Logger) (*Service, error) {
 	if cfg.SocketMode == 0 {
 		cfg.SocketMode = DefaultSocketMode
 	}
@@ -99,8 +94,7 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 		}
 	}
 	logger := log.With().Str("component", "appservice").Logger()
-	state := sqlstatestore.NewSQLStateStore(db,
-		dbutil.ZeroLogger(logger.With().Str("db_section", "matrix_state").Logger()), false)
+	state := mautrix.NewMemoryStateStore().(*mautrix.MemoryStateStore)
 
 	as := mautrixas.Create()
 	as.HomeserverDomain = cfg.ServerName
@@ -135,7 +129,6 @@ func NewService(cfg Config, db *dbutil.Database, log zerolog.Logger) (*Service, 
 		reg:       reg,
 		botUserID: botUserID,
 		as:        as,
-		state:     state,
 		listen:    listen,
 		log:       logger,
 		txnCache:  mautrixas.NewTransactionIDCache(256),
@@ -182,14 +175,11 @@ func (s *Service) transactionHandler() TransactionHandler {
 	return s.handler
 }
 
-// Start upgrades the shared mautrix state store and starts the listener.
+// Start starts the appservice listener.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	s.ctx = ctx
 	s.mu.Unlock()
-	if err := s.state.Upgrade(ctx); err != nil {
-		return fmt.Errorf("upgrade appservice state store: %w", err)
-	}
 	var (
 		ln  net.Listener
 		err error
@@ -265,10 +255,13 @@ func (s *Service) Stop() {
 	s.mu.Unlock()
 	if server != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = server.Shutdown(ctx)
+		if err := server.Shutdown(ctx); err != nil {
+			_ = server.Close()
+		}
 		cancel()
 	}
 	s.wg.Wait()
+	s.handlerWG.Wait()
 	if path != "" {
 		_ = os.Remove(path)
 	}
@@ -294,7 +287,7 @@ func (s *Service) SetConnected(connected bool) {
 // Registration returns the loaded registration.
 func (s *Service) Registration() *mautrixas.Registration { return s.reg }
 
-// AppService returns the underlying mautrix appservice.
+// AppService returns the underlying appservice endpoint.
 func (s *Service) AppService() *mautrixas.AppService { return s.as }
 
 // BotUserID is the sender_localpart/bot MXID owned by this appservice.
@@ -328,7 +321,7 @@ func (s *Service) NewClient(timeout time.Duration) *mautrix.Client {
 		if timeout > 0 {
 			httpClient.Timeout = timeout
 		}
-		httpClient.Transport = &mautrixcompat.StickyTransport{Base: httpClient.Transport}
+		httpClient.Transport = &matrixwire.StickyTransport{Base: httpClient.Transport}
 		cli.Client = &httpClient
 	}
 	return cli
@@ -338,6 +331,8 @@ func (s *Service) NewClient(timeout time.Duration) *mautrix.Client {
 // processes homeserver pushes before acknowledging them. In sync mode no
 // handler is installed and events are processed exactly once through /sync.
 func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
+	s.handlerWG.Add(1)
+	defer s.handlerWG.Done()
 	if !s.as.CheckServerToken(w, r) {
 		return
 	}
@@ -365,7 +360,7 @@ func (s *Service) handleTransaction(w http.ResponseWriter, r *http.Request) {
 		mautrix.MBadJSON.WithMessage("Transaction body is too large").Write(w)
 		return
 	}
-	if normalized, changed, normErr := mautrixcompat.NormalizeStickyJSON(body); normErr == nil && changed {
+	if normalized, changed, normErr := matrixwire.NormalizeStickyJSON(body); normErr == nil && changed {
 		body = normalized
 	}
 	var txn mautrixas.Transaction

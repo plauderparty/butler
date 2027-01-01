@@ -76,7 +76,7 @@ func (c *liveChecker) isAdmin(roomID id.RoomID) (bool, error) {
 	if err := c.prepare(roomID); err != nil {
 		return false, err
 	}
-	admin := c.f.host.Authorize(c.user, framework.KindRoom, roomID, framework.Admin)
+	admin := c.f.host.Authorize(c.ctx, c.user, framework.KindRoom, roomID, framework.Admin)
 	c.admins[roomID] = admin
 	if admin {
 		c.f.rememberExemption(roomID, c.user)

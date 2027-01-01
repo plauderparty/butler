@@ -33,6 +33,15 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		b.stickyDecrypt.stash(evt)
 		return
 	}
+	// State events are still folded so the projection can learn that a room
+	// became protected. No protected-room content or actor ever reaches the
+	// inbox, event bus, observers or command sink.
+	if evt.Type != event.StateMember && b.IsProtectedUser(evt.Sender) {
+		return
+	}
+	if b.IsProtectedRoom(evt.RoomID) && evt.Type != event.StateMember {
+		return
+	}
 	quarantined := b.IsQuarantined(evt.RoomID)
 	stickyMembership := evt.StateKey == nil && isRTCMemberEventType(evt.Type.Type)
 	if evt.StateKey != nil {
@@ -47,6 +56,9 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 		b.applyStateGuarded(evt)
 		if !quarantined {
 			b.publishStateEventWithTransition(ctx, evt, previous, member)
+		}
+		if evt.Type == event.StateCreate && !b.RoomMetadataFresh(evt.RoomID) {
+			b.markRoomMetadataStale(evt.RoomID)
 		}
 	} else if stickyMembership {
 		changed := b.applyStickyCallMemberEvent(evt)
@@ -63,6 +75,9 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 	if evt.Type == event.StateMember && evt.StateKey != nil &&
 		*evt.StateKey == string(b.UserID()) && evt.Content.AsMember().Membership == event.MembershipInvite {
 		b.publishEvent(ctx, events.KindInvite, evt)
+	}
+	if b.IsProtectedRoom(evt.RoomID) || b.IsProtectedUser(evt.Sender) {
+		return
 	}
 	if evt.Sender == b.UserID() {
 		return
@@ -116,24 +131,36 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 	if evt.Type != event.AccountDataDirectChats {
 		return
 	}
-	direct := evt.Content.AsDirectChats()
-	if direct == nil {
+	if evt.Content.Raw == nil {
 		return
 	}
-	next := make(map[id.RoomID]struct{})
-	for _, rooms := range *direct {
-		for _, roomID := range rooms {
-			if roomID != "" {
-				next[roomID] = struct{}{}
+	next := make(map[id.RoomID]bool)
+	for key, value := range evt.Content.Raw {
+		rooms, ok := value.([]any)
+		if !ok {
+			// Malformed m.direct must not clear existing DM markers.
+			return
+		}
+		_ = key
+		for _, rawRoom := range rooms {
+			room, ok := rawRoom.(string)
+			if !ok {
+				return
+			}
+			if room != "" {
+				next[id.RoomID(room)] = true
 			}
 		}
 	}
+	b.directMu.Lock()
+	b.directRooms = next
+	b.directMu.Unlock()
 	// Matrix account data is current state, not a separate durable list. Apply
 	// it directly to known room projections and let later room events update
 	// rooms discovered after this account-data event.
 	b.roomsMu.Lock()
 	for roomID, info := range b.rooms {
-		if _, direct := next[roomID]; direct {
+		if next[roomID] {
 			info.IsDirect = true
 			if info.Type == "" || info.Type == pb.RoomTypeRoom {
 				info.Type = pb.RoomTypeDM
@@ -144,6 +171,14 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 		}
 	}
 	b.roomsMu.Unlock()
+}
+
+// IsDirectRoom reports whether the bot's account data currently marks roomID
+// as a direct chat.
+func (b *Bot) IsDirectRoom(roomID id.RoomID) bool {
+	b.directMu.RLock()
+	defer b.directMu.RUnlock()
+	return b.directRooms[roomID]
 }
 
 func (b *Bot) claimEvent(ctx context.Context, evt *event.Event) (rec *core.Record, fresh bool, err error) {
@@ -201,7 +236,7 @@ func (b *Bot) finishEvent(rec *core.Record, status, lastErr string) {
 		return
 	}
 	rec.Set(pb.FieldStatus, status)
-	rec.Set(pb.FieldLastError, lastErr)
+	rec.Set(pb.FieldLastError, truncateErrorMessage(lastErr))
 	rec.Set(pb.FieldProcessedAt, pb.Now())
 	if err := b.app.Save(rec); err != nil {
 		b.log.Warn().Err(err).Str("event_id", rec.GetString(pb.FieldEventID)).Msg("failed to finish inbox event")
@@ -273,6 +308,7 @@ func (b *Bot) publishEventWithMembership(ctx context.Context, kind events.Kind, 
 		RoomType:           info.Kind(),
 		IsDM:               info.IsDM(),
 		Encrypted:          info.Encrypted,
+		Replayed:           hasReplayEventContext(ctx),
 		Content:            content,
 		PreviousMembership: previous,
 		Membership:         eventMembership,

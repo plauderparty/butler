@@ -58,7 +58,7 @@ func TestLoadParsesDirectorySwitch(t *testing.T) {
 func TestLoadRejectsMalformedScalarValues(t *testing.T) {
 	for key, value := range map[string]string{
 		"PUBLIC_DIRECTORY_ENABLED":    "sometimes",
-		"RETENTION_INBOX_DAYS":        "many",
+		"RETENTION_HOURS":             "many",
 		"MATRIX_JOIN_RATE_PER_SECOND": "fast",
 		"MATRIX_AVATAR_SYNC_INTERVAL": "later",
 		"MATRIX_SPACE_MAX_DEPTH":      "deep",

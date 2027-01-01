@@ -4,23 +4,29 @@ package matrix
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/id"
 )
 
-// openCryptoStore returns a crypto store over the shared mautrix database
-// handle. The device ID is assigned after identity resolution, before an
-// OlmAccount is created. The caller owns the shared handle, so only app
-// shutdown may close it.
+// openCryptoStore returns a crypto store over PocketBase's data.db connection
+// pool. Only protocol key material and device state live here; Matrix room
+// observations stay in the disposable in-memory projection.
 func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, error) {
-	db := b.mdb.Database()
-	if db == nil {
-		return nil, errors.New("shared mautrix database handle is closed")
+	raw, err := pocketBaseSQLDB(b.app)
+	if err != nil {
+		return nil, err
+	}
+	db, err := dbutil.NewWithDB(raw, "sqlite3")
+	if err != nil {
+		return nil, fmt.Errorf("wrap protocol database: %w", err)
 	}
 	store := crypto.NewSQLCryptoStore(
 		db,
@@ -35,7 +41,26 @@ func (b *Bot) openCryptoStore(ctx context.Context) (*crypto.SQLCryptoStore, erro
 	return store, nil
 }
 
-// resetCryptoStore clears every local mautrix crypto table while preserving
+func pocketBaseSQLDB(app core.App) (*sql.DB, error) {
+	builder := app.NonconcurrentDB()
+	if builder == nil {
+		return nil, errors.New("PocketBase database is unavailable")
+	}
+	if unwrapped := builder.Unwrap(); unwrapped != nil {
+		builder = unwrapped
+	}
+	db, ok := builder.(*dbx.DB)
+	if !ok {
+		return nil, fmt.Errorf("unexpected PocketBase database builder %T", builder)
+	}
+	raw := db.DB()
+	if raw == nil {
+		return nil, errors.New("PocketBase database connection is closed")
+	}
+	return raw, nil
+}
+
+// resetCryptoStore clears every local protocol crypto table while preserving
 // the schema/version table, the account-level cross-signing seeds and all
 // PocketBase/application tables. The store handle is then prepared for a
 // brand-new Olm account under deviceID.

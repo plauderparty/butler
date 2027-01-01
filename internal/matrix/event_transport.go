@@ -18,6 +18,7 @@ import (
 )
 
 type liveEventContextKey struct{}
+type replayEventContextKey struct{}
 
 func withLiveEventContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, liveEventContextKey{}, true)
@@ -26,6 +27,15 @@ func withLiveEventContext(ctx context.Context) context.Context {
 func hasLiveEventContext(ctx context.Context) bool {
 	live, _ := ctx.Value(liveEventContextKey{}).(bool)
 	return live
+}
+
+func withReplayEventContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replayEventContextKey{}, true)
+}
+
+func hasReplayEventContext(ctx context.Context) bool {
+	replay, _ := ctx.Value(replayEventContextKey{}).(bool)
+	return replay
 }
 
 type asEventHandler = func(context.Context, *event.Event)
@@ -155,6 +165,7 @@ func prepareTransactionEvent(evt *event.Event, toDevice bool) {
 // unstable fields as the fallback.
 type appserviceTransactionExtensions struct {
 	toDevice     []*event.Event
+	ephemeral    []*event.Event
 	deviceLists  *mautrix.DeviceLists
 	otkCounts    mautrixas.OTKCountMap
 	fallbackKeys mautrixas.FallbackKeyMap
@@ -166,6 +177,7 @@ func extractAppserviceTransactionExtensions(txn *mautrixas.Transaction) appservi
 	}
 	ext := appserviceTransactionExtensions{
 		toDevice:     txn.ToDeviceEvents,
+		ephemeral:    txn.EphemeralEvents,
 		deviceLists:  txn.DeviceLists,
 		otkCounts:    txn.DeviceOTKCount,
 		fallbackKeys: txn.FallbackKeys,
@@ -174,6 +186,9 @@ func extractAppserviceTransactionExtensions(txn *mautrixas.Transaction) appservi
 		// MSC4203 kept the de.sorunome.msc2409 prefix when it was split out
 		// of MSC2409; it is still the unstable wire name for to-device events.
 		ext.toDevice = txn.MSC2409ToDeviceEvents
+	}
+	if ext.ephemeral == nil {
+		ext.ephemeral = txn.MSC2409EphemeralEvents
 	}
 	if ext.deviceLists == nil {
 		ext.deviceLists = txn.MSC3202DeviceLists
@@ -204,6 +219,19 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 		prepareTransactionEvent(evt, true)
 		b.processor.Dispatch(ctx, evt)
 	}
+	for _, evt := range ext.ephemeral {
+		if evt == nil {
+			continue
+		}
+		evt.Type.Class = event.EphemeralEventType
+		evt.Mautrix.EventSource = event.SourceEphemeral
+		evt.Mautrix.ReceivedAt = time.Now()
+		_ = evt.Content.ParseRaw(evt.Type)
+		b.processor.Dispatch(ctx, evt)
+		if evt.RoomID != "" && isRTCMemberEventType(evt.Type.Type) {
+			b.handleEvent(ctx, evt)
+		}
+	}
 	if ext.deviceLists != nil {
 		b.processor.DispatchDeviceList(ctx, ext.deviceLists, "")
 	}
@@ -217,7 +245,7 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 	}
 	if len(ext.fallbackKeys) > 0 {
 		// MSC3202 also reports unused fallback-key algorithms. Butler does not
-		// publish fallback keys, and mautrix's crypto helper exposes no handler
+		// publish fallback keys, and the protocol crypto helper exposes no handler
 		// for this signal, so there is no state to update.
 		b.log.Debug().Int("users", len(ext.fallbackKeys)).Msg("received MSC3202 fallback key usage")
 	}
@@ -232,6 +260,7 @@ func (b *Bot) processTransaction(ctx context.Context, txn *mautrixas.Transaction
 			return fmt.Errorf("process appservice event %s: %w", evt.ID, err)
 		}
 	}
+	b.retryPendingDecrypts(ctx)
 	b.lastSyncAt.Store(time.Now().UnixMilli())
 	return nil
 }
@@ -262,7 +291,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 	if err != nil {
 		return err
 	}
-	stateCtx := withLiveEventContext(ctx)
+	stateCtx := withReplayEventContext(withLiveEventContext(ctx))
 	for _, evt := range events {
 		b.processor.Dispatch(stateCtx, evt)
 	}
@@ -271,6 +300,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 			info.BlockedReason = ""
 		}
 	})
+	b.markMembersComplete(roomID)
 	b.markRoomMetadataFresh(roomID)
 	b.bootstrapRoomRTC(ctx, roomID)
 	return nil

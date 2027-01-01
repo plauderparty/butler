@@ -20,6 +20,12 @@ func RunWatcher(ctx context.Context, wake <-chan struct{}, opts WatcherOptions, 
 	if opts.Interval <= 0 {
 		opts.Interval = time.Minute
 	}
+	if opts.Initial <= 0 {
+		if ctx.Err() != nil {
+			return
+		}
+		fn(ctx)
+	}
 	ticker := time.NewTicker(opts.Interval)
 	defer ticker.Stop()
 	var initialC <-chan time.Time

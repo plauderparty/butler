@@ -26,8 +26,8 @@ func (f *Feature) requireSpace(spaceID id.RoomID) (framework.RoomInfo, error) {
 	return info, nil
 }
 
-func (f *Feature) requireSpaceAdmin(actor id.UserID, spaceID id.RoomID) error {
-	if !f.host.Authorize(actor, framework.KindSpace, spaceID, framework.Owner) {
+func (f *Feature) requireSpaceAdmin(ctx context.Context, actor id.UserID, spaceID id.RoomID) error {
+	if !f.host.Authorize(ctx, actor, framework.KindSpace, spaceID, framework.Owner) {
 		return errors.New("you are not an owner of this Space")
 	}
 	_, err := f.requireSpace(spaceID)
@@ -279,6 +279,9 @@ func (f *Feature) parseUsers(raw string, actor id.UserID) ([]id.UserID, error) {
 		if !ok {
 			return nil, fmt.Errorf("%q is not a valid user ID or localpart", part)
 		}
+		if f.host.IsProtectedUser(userID) {
+			return nil, fmt.Errorf("%s is a protected server account and cannot be invited", userID)
+		}
 		if userID == actor || (botID != "" && userID == botID) || seen[userID] {
 			continue
 		}
@@ -290,6 +293,9 @@ func (f *Feature) parseUsers(raw string, actor id.UserID) ([]id.UserID, error) {
 
 func (f *Feature) validateSpaceMemberUsers(ctx context.Context, spaceID id.RoomID, users []id.UserID) error {
 	for _, userID := range users {
+		if f.host.IsProtectedUser(userID) {
+			return fmt.Errorf("%s is a protected server account and cannot be invited", userID)
+		}
 		state, known, err := f.host.Rooms().RefreshMember(ctx, spaceID, userID)
 		if err != nil {
 			return fmt.Errorf("verify membership of %s: %w", userID, err)

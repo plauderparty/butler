@@ -28,10 +28,15 @@ type explicitTarget struct {
 	raw  string
 }
 
-func parseTargetFlags(args []string) ([]string, *explicitTarget, error) {
+func parseTargetFlags(args []string, stopAfter int) ([]string, *explicitTarget, error) {
 	rest := make([]string, 0, len(args))
 	var target *explicitTarget
+	positional := 0
 	for i := 0; i < len(args); i++ {
+		if stopAfter >= 0 && positional >= stopAfter {
+			rest = append(rest, args[i:]...)
+			break
+		}
 		arg := args[i]
 		var kind spaces.Kind
 		var value string
@@ -53,6 +58,7 @@ func parseTargetFlags(args []string) ([]string, *explicitTarget, error) {
 			kind, value = spaces.KindRoom, strings.TrimPrefix(arg, "--room=")
 		default:
 			rest = append(rest, arg)
+			positional++
 			continue
 		}
 		if value == "" {

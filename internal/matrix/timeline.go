@@ -49,9 +49,10 @@ func (b *Bot) RoomTimeline(ctx context.Context, roomID id.RoomID, maxEvents int)
 		return Timeline{}, errors.New("matrix client is not connected")
 	}
 	const pageSize = 100
+	const maxPages = 100
 	from := ""
 	out := make([]TimelineEvent, 0, min(maxEvents, 1000))
-	for len(out) < maxEvents {
+	for page := 0; page < maxPages && len(out) < maxEvents; page++ {
 		if err := ctx.Err(); err != nil {
 			return Timeline{Events: out}, err
 		}
@@ -64,9 +65,15 @@ func (b *Bot) RoomTimeline(ctx context.Context, roomID id.RoomID, maxEvents int)
 		if resp == nil {
 			break
 		}
+		if len(resp.Chunk) == 0 {
+			return Timeline{Events: out, Complete: resp.End == "" || resp.End == from}, nil
+		}
 		for _, evt := range resp.Chunk {
 			if evt == nil {
 				continue
+			}
+			if evt.RoomID == "" {
+				evt.RoomID = roomID
 			}
 			if evt.Type == event.EventEncrypted {
 				b.cryptoMu.RLock()

@@ -77,6 +77,14 @@ func (r *retryTracker) Defer(key retryKey) {
 		}
 	}
 	entry.next = r.now().Add(delay)
+	if len(r.entries) >= 4096 {
+		now := r.now()
+		for existingKey, existing := range r.entries {
+			if !now.Before(existing.next) {
+				delete(r.entries, existingKey)
+			}
+		}
+	}
 	r.entries[key] = entry
 }
 
@@ -157,6 +165,14 @@ func (r *reasonTracker) Changed(key retryKey, reason string) bool {
 	defer r.mu.Unlock()
 	if r.reasons[key] == reason {
 		return false
+	}
+	if len(r.reasons) >= 8192 {
+		for existing := range r.reasons {
+			if existing != key {
+				delete(r.reasons, existing)
+				break
+			}
+		}
 	}
 	r.reasons[key] = reason
 	return true

@@ -41,7 +41,6 @@ import (
 	"github.com/plauderparty/butler/internal/httpapi"
 	"github.com/plauderparty/butler/internal/matrix"
 	"github.com/plauderparty/butler/internal/pb"
-	"github.com/plauderparty/butler/internal/pbutil"
 	"github.com/plauderparty/butler/internal/publicsite"
 	avatarservice "github.com/plauderparty/butler/internal/services/avatar"
 	"github.com/plauderparty/butler/internal/services/forcedjoin"
@@ -57,7 +56,6 @@ type App struct {
 	version string
 	logoSrc avatarreconciler.Source
 
-	mdb        *pbutil.DB
 	bot        *matrix.Bot
 	bus        *events.Bus
 	spaces     *spaces.Service
@@ -138,18 +136,11 @@ func (a *App) start(pbApp core.App) error {
 	if a.started {
 		return nil
 	}
-	mdb, err := pbutil.Open(pbApp.DataDir())
-	if err != nil {
-		return fmt.Errorf("open butler database: %w", err)
-	}
-	a.mdb = mdb
 	if _, err := pb.EnsureSettings(pbApp, a.cfg); err != nil {
-		_ = mdb.Close()
 		return fmt.Errorf("initialize settings: %w", err)
 	}
-	bot, err := matrix.New(a.cfg, pbApp, mdb, a.log)
+	bot, err := matrix.New(a.cfg, pbApp, a.log)
 	if err != nil {
-		_ = mdb.Close()
 		return fmt.Errorf("create matrix bot: %w", err)
 	}
 	a.bot = bot
@@ -185,7 +176,6 @@ func (a *App) start(pbApp core.App) error {
 		return err
 	}
 	a.site.SetProvider(pd)
-	a.site.Subscribe(a.bus)
 
 	a.commands = command.New(bot, a.spaces, a.registry, a.log)
 	if a.cfg.Assistant.Enabled {
@@ -204,18 +194,20 @@ func (a *App) start(pbApp core.App) error {
 	a.web = web
 	a.site.SetOnChange(web.Invalidate)
 
-	if err := bot.Start(a.ctx); err != nil {
-		a.shutdown()
-		return fmt.Errorf("start matrix client: %w", err)
-	}
+	// Subscribe the guard before the connection loop starts so an invite from
+	// the first sync/transaction batch cannot be dropped.
 	a.guard.Start(a.ctx)
 	if a.chat != nil {
 		a.chat.Start(a.ctx)
 	}
+	if err := bot.Start(a.ctx); err != nil {
+		a.shutdown()
+		return fmt.Errorf("start matrix client: %w", err)
+	}
 	a.registry.StartAll(a.ctx)
 	a.site.Start(a.ctx)
 
-	if err := pbApp.Cron().Add("butler_cleanup", "17 3 * * *", func() { a.cleanup(pbApp) }); err != nil {
+	if err := pbApp.Cron().Add("butler_cleanup", "7 * * * *", func() { a.cleanup(pbApp) }); err != nil {
 		a.shutdown()
 		return err
 	}
@@ -258,11 +250,6 @@ func (a *App) shutdown() {
 			a.site.Wait()
 		}
 		a.serviceWG.Wait()
-		if a.mdb != nil {
-			if err := a.mdb.Close(); err != nil {
-				a.log.Warn().Err(err).Msg("closing database")
-			}
-		}
 	})
 }
 
@@ -286,12 +273,13 @@ func (a *App) onFeaturePolicyChange(_ *core.RecordEvent) {
 func (a *App) cleanup(pbApp core.App) {
 	settings, err := pb.LoadSettings(pbApp, a.cfg)
 	if err != nil {
+		a.log.Warn().Err(err).Msg("retention cleanup skipped: failed to load settings")
 		return
 	}
-	if settings.RetentionInboxDays <= 0 {
+	if settings.RetentionHours <= 0 {
 		return
 	}
-	cutoff := pb.FilterDate(time.Now().UTC().AddDate(0, 0, -settings.RetentionInboxDays))
+	cutoff := pb.FilterDate(time.Now().UTC().Add(-time.Duration(settings.RetentionHours) * time.Hour))
 	inboxQuery := "DELETE FROM " + pb.CollectionInbox + " WHERE " + pb.FieldCreated + " < {:cutoff}"
 	if _, err := pbApp.DB().NewQuery(inboxQuery).
 		Bind(dbx.Params{"cutoff": cutoff}).Execute(); err != nil {

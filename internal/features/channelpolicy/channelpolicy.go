@@ -7,6 +7,7 @@ package channelpolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -235,6 +236,14 @@ func (f *Feature) cmdChat(ctx context.Context, c *framework.CommandContext) (fra
 		return framework.Response{}, err
 	}
 	mode := c.Arguments.String("mode")
+	manifest, _ := f.host.FeatureManifest(feature)
+	if manifest.ChannelAccess == framework.ChannelAllowlist {
+		if _, exists, err := f.host.GetChannelPolicy(ctx, feature, c.Target.ID); err != nil {
+			return framework.Response{}, err
+		} else if !exists {
+			return framework.Response{}, errors.New("allow the feature in this channel before changing its chat policy")
+		}
+	}
 	if _, err := f.updatePolicy(ctx, c, feature, func(policy *framework.Policy) {
 		policy.Chat = mode
 	}); err != nil {
@@ -247,6 +256,11 @@ func (f *Feature) cmdReset(ctx context.Context, c *framework.CommandContext) (fr
 	feature := strings.TrimSpace(c.Arguments.String("feature"))
 	if err := f.validateFeature(feature, ""); err != nil {
 		return framework.Response{}, err
+	}
+	if _, exists, err := f.host.GetChannelPolicy(ctx, feature, c.Target.ID); err != nil {
+		return framework.Response{}, err
+	} else if !exists {
+		return framework.Response{Text: fmt.Sprintf("Channel %s: feature %s already uses its default policy.", f.host.TargetLabel(c.Target), feature)}, nil
 	}
 	if err := f.host.DeleteChannelPolicy(ctx, feature, c.Target.ID); err != nil {
 		return framework.Response{}, err
