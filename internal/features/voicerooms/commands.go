@@ -453,7 +453,7 @@ func (f *Feature) handleCreate(ctx context.Context, c *framework.CommandContext,
 		text += " An invitation has been sent to you."
 	}
 	if len(created) > 0 {
-		text += " " + f.queuedInvitationText(created, rec, len(rec.ManagedInvites))
+		text += " " + f.queuedInvitationText(created, rec)
 	}
 	text += " The room expires one minute after nobody is in the call."
 	if queueErr != nil {
@@ -592,7 +592,6 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 		return framework.Response{Text: fmt.Sprintf("No new invitations queued for %s: all named users are already managed by Butler or are yourself.", f.recordLabel(updated))}, nil
 	}
 	_, created, queueErr := f.enqueueInvites(ctx, updated, added)
-	managedCount := len(updated.ManagedInvites)
 	if len(created) != len(added) {
 		createdSet := make(map[string]bool, len(created))
 		for _, userID := range created {
@@ -612,11 +611,11 @@ func (f *Feature) cmdInvite(ctx context.Context, c *framework.CommandContext) (f
 			return true, nil
 		})
 		if trimErr == nil {
-			managedCount = len(trimmed.ManagedInvites)
+			updated = trimmed
 		}
 	}
 	f.Wake()
-	text := f.queuedInvitationText(created, updated, managedCount)
+	text := f.queuedInvitationText(created, updated)
 	if queueErr != nil {
 		text += "\nSome invitations could not be queued: " + queueErr.Error()
 	}
@@ -632,20 +631,21 @@ func (f *Feature) roomSummary(rec RoomRecord) string {
 		f.recordLabel(rec), rec.visibility(), state, f.spaceLabel(id.RoomID(rec.DestinationID)), len(rec.ManagedInvites), f.maxInvites)
 }
 
-func (f *Feature) queuedInvitationText(users []id.UserID, rec RoomRecord, managedCount int) string {
+func (f *Feature) queuedInvitationText(users []id.UserID, rec RoomRecord) string {
 	label := f.recordLabel(rec)
-	if len(users) == 0 {
-		return fmt.Sprintf("No invitations queued for %s (%d/%d).", label, managedCount, f.maxInvites)
+	status := fmt.Sprintf("No invitations queued for %s", label)
+	if len(users) > 0 {
+		names := make([]string, 0, len(users))
+		for _, userID := range users {
+			names = append(names, userLocalpart(userID))
+		}
+		noun := "invitation"
+		if len(users) != 1 {
+			noun = "invitations"
+		}
+		status = fmt.Sprintf("Queued %s for %s to %s", noun, strings.Join(names, ", "), label)
 	}
-	names := make([]string, 0, len(users))
-	for _, userID := range users {
-		names = append(names, userLocalpart(userID))
-	}
-	noun := "invitation"
-	if len(users) != 1 {
-		noun = "invitations"
-	}
-	return fmt.Sprintf("Queued %s for %s to %s (%d/%d).", noun, strings.Join(names, ", "), label, managedCount, f.maxInvites)
+	return fmt.Sprintf("%s (%d/%d).", status, len(rec.ManagedInvites), f.maxInvites)
 }
 
 func containsUser(users []id.UserID, want id.UserID) bool {

@@ -613,14 +613,6 @@ func formatPendingArguments(arguments map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
-func clarificationNote(c *command.Clarification) string {
-	parts := clarificationParts(c)
-	if len(parts) == 0 {
-		return ""
-	}
-	return clarificationNotePrefix + strings.Join(parts, " | ") + clarificationNoteSuffix
-}
-
 func endsWithQuestion(text string) bool {
 	text = strings.TrimSpace(text)
 	return strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？")
