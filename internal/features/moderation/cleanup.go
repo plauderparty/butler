@@ -35,7 +35,7 @@ type cleanupProgress struct {
 
 func (f *Feature) startCleanup(ctx context.Context, kind framework.Kind, scopeID id.RoomID, userID, actor id.UserID, start, end time.Time, reason string, source id.RoomID) error {
 	now := f.now()
-	jobID := fmt.Sprintf("%d-%d", now.UnixNano(), len(userID))
+	jobID := fmt.Sprintf("%d", now.UnixNano())
 	payload := cleanupPayload{
 		ScopeKind: kind, ScopeID: scopeID, UserID: userID, Actor: actor,
 		StartAt: start, EndAt: end, Reason: reason, Source: source,

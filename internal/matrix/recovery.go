@@ -60,7 +60,7 @@ func (b *Bot) staleRoomMetadataIDs() []id.RoomID {
 	b.roomsMu.RLock()
 	out := make([]id.RoomID, 0)
 	for roomID, info := range b.rooms {
-		if info != nil && !b.metadataFresh[roomID] {
+		if info != nil && info.Membership == event.MembershipJoin && !b.metadataFresh[roomID] {
 			out = append(out, roomID)
 		}
 	}
