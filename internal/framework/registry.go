@@ -65,6 +65,7 @@ type Registry struct {
 	byID       map[string]RegisteredCommand
 	routes     []routeEntry
 	defaults   map[string]string
+	aliases    map[string]string
 	groups     map[string]CommandGroupSpec
 	groupPaths [][]string
 }
@@ -76,6 +77,7 @@ func NewRegistry() *Registry {
 		commands:  make(map[string]map[string]CommandSpec),
 		hosts:     make(map[string]*Host),
 		byID:      make(map[string]RegisteredCommand),
+		aliases:   make(map[string]string),
 		groups:    make(map[string]CommandGroupSpec),
 	}
 }
@@ -210,6 +212,7 @@ func (r *Registry) buildCommandIndex(keys []string, declared []CommandGroupSpec)
 	commandPaths := make(map[string]string)
 	groupPaths := make(map[string][]string)
 	defaults := make(map[string]string)
+	aliases := make(map[string]string)
 	routes := make([]routeEntry, 0)
 
 	for _, key := range keys {
@@ -218,6 +221,18 @@ func (r *Registry) buildCommandIndex(keys []string, declared []CommandGroupSpec)
 				return fmt.Errorf("command %s is registered by both %s and %s", spec.ID(), existing.Manifest.Key, key)
 			}
 			byID[spec.ID()] = RegisteredCommand{Spec: spec, Manifest: r.manifests[key]}
+			for _, alias := range spec.Aliases {
+				if alias == "" || alias == "butler" || !validIdentifier(alias) {
+					return fmt.Errorf("command %s has invalid alias %q", spec.ID(), alias)
+				}
+				if spec.DirectOnly || !spec.ContextOnly {
+					return fmt.Errorf("command %s: shorthands require a ContextOnly member command", spec.ID())
+				}
+				if existing, exists := aliases[alias]; exists {
+					return fmt.Errorf("command shorthand %s is registered by both %s and %s", alias, existing, spec.ID())
+				}
+				aliases[alias] = spec.ID()
+			}
 			commandPaths[pathKey(spec.Path())] = spec.ID()
 			routes = append(routes, routeEntry{tokens: spec.Path(), id: spec.ID()})
 			for depth := 1; depth < len(spec.Path()); depth++ {
@@ -265,6 +280,7 @@ func (r *Registry) buildCommandIndex(keys []string, declared []CommandGroupSpec)
 	r.byID = byID
 	r.routes = routes
 	r.defaults = defaults
+	r.aliases = aliases
 	r.groups = groups
 	r.groupPaths = groupPathList
 	r.mu.Unlock()
@@ -308,6 +324,60 @@ func (r *Registry) MatchCommand(tokens []string) (CommandSpec, Manifest, int, bo
 	}
 	entry := r.byID[bestID]
 	return entry.Spec, entry.Manifest, bestLen, true
+}
+
+// MatchAlias resolves an exact command shorthand token (without a leading !).
+func (r *Registry) MatchAlias(token string) (string, CommandSpec, Manifest, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	id, ok := r.aliases[strings.ToLower(strings.TrimSpace(token))]
+	if !ok {
+		return "", CommandSpec{}, Manifest{}, false
+	}
+	entry := r.byID[id]
+	return entry.Manifest.Key, entry.Spec, entry.Manifest, true
+}
+
+// CanonicalCommand recognizes the canonical !butler prefix and returns the
+// command text after it. The router and features use this one parser.
+func (r *Registry) CanonicalCommand(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "!butler") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(text, "!butler")
+	if rest != "" && rest[0] != ' ' && rest[0] != '\n' && rest[0] != '\t' {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// ParseShorthand recognizes an exact registered shorthand at the start of a
+// human message and returns the command plus its remaining arguments.
+func (r *Registry) ParseShorthand(text string) (CommandSpec, Manifest, []string, bool) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "!") {
+		return CommandSpec{}, Manifest{}, nil, false
+	}
+	fields := strings.Fields(strings.TrimPrefix(text, "!"))
+	if len(fields) == 0 {
+		return CommandSpec{}, Manifest{}, nil, false
+	}
+	_, spec, manifest, ok := r.MatchAlias(fields[0])
+	if !ok {
+		return CommandSpec{}, Manifest{}, nil, false
+	}
+	return spec, manifest, fields[1:], true
+}
+
+// IsCommandText reports whether a human message starts with the canonical
+// !butler syntax or a registered shorthand. It does not authorize or execute.
+func (r *Registry) IsCommandText(text string) bool {
+	if _, ok := r.CanonicalCommand(text); ok {
+		return true
+	}
+	_, _, _, ok := r.ParseShorthand(text)
+	return ok
 }
 
 // MatchGroup returns the longest canonical group prefix of tokens.

@@ -96,13 +96,23 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 	body = strings.TrimSpace(body)
 	key := pendingKey{room: evt.RoomID, actor: evt.Sender}
 
-	if strings.HasPrefix(body, "!butler") && (len(body) == len("!butler") || body[len("!butler")] == ' ' || body[len("!butler")] == '\n' || body[len("!butler")] == '\t') {
+	if spec, manifest, args, ok := r.registry.ParseShorthand(body); ok {
 		r.clearPending(key)
 		if isDM && !r.actorInDM(evt.Sender) {
 			r.reply(ctx, evt, "Permission denied: direct commands require an operator or verified target owner.")
 			return
 		}
-		r.handleCommand(ctx, evt, isDM, strings.TrimSpace(strings.TrimPrefix(body, "!butler")))
+		r.dispatchParsed(ctx, evt, isDM, spec, manifest, args, nil)
+		return
+	}
+
+	if commandText, ok := r.registry.CanonicalCommand(body); ok {
+		r.clearPending(key)
+		if isDM && !r.actorInDM(evt.Sender) {
+			r.reply(ctx, evt, "Permission denied: direct commands require an operator or verified target owner.")
+			return
+		}
+		r.handleCommand(ctx, evt, isDM, commandText)
 		return
 	}
 	if flow, ok := r.peekPending(key); ok && flow.surface == surfaceCommand {

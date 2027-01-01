@@ -224,8 +224,12 @@ type CommandSpec struct {
 	// commands under the same Group; full command paths are globally unique.
 	Group []string
 	// Order controls sibling order in help. Equal orders sort by path.
-	Order   int
-	Name    string
+	Order int
+	Name  string
+	// Aliases are optional exact first-token shorthands typed without the
+	// !butler prefix, for example "top10" for "!top10". Aliases are globally
+	// unique and may only target ContextOnly, non-administrative leaves.
+	Aliases []string
 	Summary string
 	// Confirm is an optional trusted, user-facing confirmation phrase for
 	// state changes. {target} is replaced with the selected Space/room name.

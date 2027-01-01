@@ -173,3 +173,48 @@ func TestPhraseEnumsAndSkipConfirmationValidation(t *testing.T) {
 		t.Fatal("destructive command accepted skip-confirmation")
 	}
 }
+
+func TestCommandAliasesRequireContextOnlyUniqueMemberCommands(t *testing.T) {
+	read := func(name string, aliases ...string) CommandSpec {
+		return CommandSpec{
+			Name: name, Group: []string{"engagement"}, Aliases: aliases, ContextOnly: true,
+			Effect: EffectReadOnly, Handler: func(context.Context, *CommandContext) (Response, error) {
+				return Response{}, nil
+			},
+		}
+	}
+	registry := func(specs ...CommandSpec) *Registry {
+		byName := map[string]CommandSpec{}
+		for _, spec := range specs {
+			byName[spec.Name] = spec
+		}
+		r := &Registry{
+			commands:  map[string]map[string]CommandSpec{"engagement": byName},
+			manifests: map[string]Manifest{"engagement": {Key: "engagement", Name: "Engagement"}},
+		}
+		return r
+	}
+	r := registry(read("top10", "top10"), read("top20", "top20"))
+	if err := r.buildCommandIndex([]string{"engagement"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	owner, spec, _, ok := r.MatchAlias("TOP10")
+	if !ok || owner != "engagement" || spec.Name != "top10" {
+		t.Fatalf("alias lookup = %q %q %v", owner, spec.Name, ok)
+	}
+	if !r.IsCommandText("!top10 messages") || !r.IsCommandText("!butler engagement top10") || r.IsCommandText("!top100") {
+		t.Fatal("command text classification is not exact")
+	}
+
+	duplicate := registry(read("top10", "top"), read("top20", "top"))
+	if err := duplicate.buildCommandIndex([]string{"engagement"}, nil); err == nil {
+		t.Fatal("duplicate shorthand accepted")
+	}
+	admin := read("enable", "enable")
+	admin.ContextOnly = false
+	admin.DirectOnly = true
+	admin.Effect = EffectChange
+	if err := registry(admin).buildCommandIndex([]string{"engagement"}, nil); err == nil {
+		t.Fatal("administrative shorthand accepted")
+	}
+}

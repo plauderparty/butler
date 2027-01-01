@@ -104,7 +104,12 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 const inboxMaxAttempts = 3
 
 func isProcessable(evt *event.Event) bool {
-	return evt.Type == event.EventMessage
+	switch evt.Type {
+	case event.EventMessage, event.EventReaction:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *Bot) handleAccountData(evt *event.Event) {

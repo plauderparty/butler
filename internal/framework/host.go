@@ -162,6 +162,12 @@ func (h *Host) RegisterFollowUp(handler FollowUpHandler) {
 	}
 }
 
+// IsCommandText reports whether text is a canonical command or a registered
+// shorthand. Features use it to avoid counting commands as conversation.
+func (h *Host) IsCommandText(text string) bool {
+	return h.registry != nil && h.registry.IsCommandText(text)
+}
+
 // ChatTrigger registers an additional assistant address trigger for this
 // feature. Names are unique across compiled features.
 func (h *Host) ChatTrigger(trigger ChatTrigger) error {
