@@ -53,13 +53,22 @@ func (f *Feature) canCreateNow(ctx context.Context, sourceRoom id.RoomID, actor 
 	return inSpace < maxActiveRoomsPerSpace
 }
 
+// activeOwnRoom returns the actor's active, not-closing temporary room.
+func (f *Feature) activeOwnRoom(ctx context.Context, actor id.UserID) (RoomRecord, bool) {
+	rec, ok, err := f.getRecord(ctx, actor)
+	if err != nil || !ok || rec.Closing {
+		return RoomRecord{}, false
+	}
+	return rec, true
+}
+
 // inviteApplicable only offers inviting to an existing, active room.
 func (f *Feature) inviteApplicable(ctx context.Context, c *framework.CommandContext) bool {
 	if c == nil || c.InDM {
 		return false
 	}
-	rec, ok, err := f.getRecord(ctx, c.Actor)
-	return err == nil && ok && !rec.Closing
+	_, ok := f.activeOwnRoom(ctx, c.Actor)
+	return ok
 }
 
 // moveApplicable requires an active room and a real destination choice.
@@ -67,8 +76,7 @@ func (f *Feature) moveApplicable(ctx context.Context, c *framework.CommandContex
 	if c == nil || c.InDM {
 		return false
 	}
-	rec, ok, err := f.getRecord(ctx, c.Actor)
-	if err != nil || !ok || rec.Closing {
+	if _, ok := f.activeOwnRoom(ctx, c.Actor); !ok {
 		return false
 	}
 	_, cfg, ok, err := f.modelMoveConfig(ctx, framework.TargetQuery{

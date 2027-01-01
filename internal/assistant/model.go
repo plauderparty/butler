@@ -21,8 +21,8 @@ const (
 	healthTimeout         = 1500 * time.Millisecond
 
 	// Sampling is tuned for the bundled llama.cpp frontend. top_k and min_p are
-	// llama.cpp extensions; the JSON schema still enforces response shape, but
-	// temperature/top_p/top_k affect action selection as well as phrasing.
+	// llama.cpp extensions; tool schemas constrain arguments, while sampling
+	// still affects action selection and phrasing.
 	modelTemperature = 0.7
 	modelTopP        = 0.8
 	modelTopK        = 20
@@ -34,14 +34,16 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
-// modelToolCall is one OpenAI-compatible function call returned by the local
-// model server. Arguments stay raw because llama.cpp may encode them as a JSON
-// string or a direct object depending on the chat template.
+// modelFunctionCall holds the name and raw arguments of one tool call.
+// Arguments stay raw because llama.cpp may encode them as a JSON string or a
+// direct object depending on the chat template.
 type modelFunctionCall struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// modelToolCall is one OpenAI-compatible function call returned by the local
+// model server.
 type modelToolCall struct {
 	ID       string            `json:"id"`
 	Type     string            `json:"type"`

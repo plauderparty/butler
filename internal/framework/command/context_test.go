@@ -49,7 +49,7 @@ func TestChatViewIncludesSanitizedBoundedTrustedContext(t *testing.T) {
 	}}
 	h := newHarnessWith(t, probe)
 	h.enableChat()
-	root, channel, owner, _ := setupSpace(t, h)
+	_, channel, owner, _ := setupSpace(t, h)
 
 	view := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: channel, Actor: owner})
 	if view.Context.Location != `Room "Channel" in Space "Space"` {
@@ -81,14 +81,13 @@ func TestChatViewIncludesSanitizedBoundedTrustedContext(t *testing.T) {
 	if view.Context.Facts[0] != "Temporary voice rooms are enabled here. Use the request channel." {
 		t.Fatalf("first fact = %q", view.Context.Facts[0])
 	}
-	_ = root
 }
 
 func TestChatContextFollowsChannelPolicyAndProtection(t *testing.T) {
 	probe := &contextProbeFeature{facts: []string{"Feature context available."}}
 	h := newHarnessWith(t, probe)
 	h.enableChat()
-	root, channel, owner, _ := setupSpace(t, h)
+	_, channel, owner, _ := setupSpace(t, h)
 
 	view := h.cmd.ChatView(context.Background(), commands.ChatMessage{RoomID: channel, Actor: owner})
 	if len(view.Context.Facts) != 1 {
@@ -114,15 +113,13 @@ func TestChatContextFollowsChannelPolicyAndProtection(t *testing.T) {
 	if view.Context.Location != "" || len(view.Context.Facts) != 0 || len(view.Commands) != 0 {
 		t.Fatalf("protected room context leaked: %+v", view)
 	}
-	_ = root
 }
 
 func TestContextOnlyFeatureAdmitsMentionChatWithoutCommands(t *testing.T) {
 	probe := &contextProbeFeature{facts: []string{"Temporary voice rooms are not configured in this channel."}}
 	h := newHarnessWith(t, probe)
 	h.enableChat()
-	root, channel, owner, _ := setupSpace(t, h)
-	_ = root
+	_, channel, owner, _ := setupSpace(t, h)
 
 	if !h.cmd.ChatActorAllowed(context.Background(), channel, owner, false) {
 		t.Fatal("group actor with only context guidance was not admitted")
