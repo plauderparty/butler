@@ -106,21 +106,17 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 
 	if spec, manifest, args, ok := r.registry.ParseShorthand(body); ok {
 		r.clearPending(key)
-		if isDM && !r.actorInDM(evt.Sender) {
-			r.reply(ctx, evt, "Permission denied: direct commands require an operator or verified target owner.")
-			return
+		if r.allowDirectCommand(ctx, evt, isDM) {
+			r.dispatchParsed(ctx, evt, isDM, spec, manifest, args, nil)
 		}
-		r.dispatchParsed(ctx, evt, isDM, spec, manifest, args, nil)
 		return
 	}
 
 	if commandText, ok := r.registry.CanonicalCommand(body); ok {
 		r.clearPending(key)
-		if isDM && !r.actorInDM(evt.Sender) {
-			r.reply(ctx, evt, "Permission denied: direct commands require an operator or verified target owner.")
-			return
+		if r.allowDirectCommand(ctx, evt, isDM) {
+			r.handleCommand(ctx, evt, isDM, commandText)
 		}
-		r.handleCommand(ctx, evt, isDM, commandText)
 		return
 	}
 	if flow, ok := r.peekPending(key); ok && flow.surface == surfaceCommand {
@@ -161,6 +157,17 @@ func (r *Router) HandleMatrixEvent(ctx context.Context, evt *event.Event) {
 		return
 	}
 	chat.Offer(msg)
+}
+
+// allowDirectCommand applies the direct-chat participant check shared by
+// canonical commands and shorthands. Explicit command handling returns before
+// the assistant path, so command messages never reach the model.
+func (r *Router) allowDirectCommand(ctx context.Context, evt *event.Event, isDM bool) bool {
+	if !isDM || r.actorInDM(evt.Sender) {
+		return true
+	}
+	r.reply(ctx, evt, "Permission denied: direct commands require an operator or verified target owner.")
+	return false
 }
 
 func (r *Router) allowEvent(roomID id.RoomID, actor id.UserID) bool {

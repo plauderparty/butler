@@ -796,6 +796,33 @@ func TestChatDirectAdmissionUsesOwnerOrOperator(t *testing.T) {
 	}
 }
 
+func TestDMChatDoesNotRequireMentionAndCommandsBypassAI(t *testing.T) {
+	h := newHarness(t)
+	h.enableChat()
+	root, _, owner, _ := setupSpace(t, h)
+	dm := id.RoomID("!dm-direct:test")
+	addDM(t, h, dm, owner)
+
+	// A direct-chat owner can talk to the assistant without mentioning it.
+	h.message(t, dm, owner, "hello there")
+	if len(h.chat.offers) != 1 || h.chat.offers[0].Body != "hello there" {
+		t.Fatalf("direct chat without mention = %+v", h.chat.offers)
+	}
+	// Explicit Butler commands are handled before assistant admission and
+	// never produce an AI request.
+	h.message(t, dm, owner, "!butler probe show --space "+string(root))
+	if len(h.chat.offers) != 1 {
+		t.Fatalf("!butler command reached assistant: %+v", h.chat.offers)
+	}
+	h.message(t, dm, owner, "!butler help")
+	if len(h.chat.offers) != 1 || !contains(h.lastReply(t, dm), "Butler commands") {
+		t.Fatalf("!butler help bypass failed: offers=%+v reply=%q", h.chat.offers, h.lastReply(t, dm))
+	}
+	if len(h.probe.calls) == 0 {
+		t.Fatal("!butler command did not execute")
+	}
+}
+
 func chatMsg(t *testing.T, h *harness, room id.RoomID, sender id.UserID, body string) commands.ChatMessage {
 	t.Helper()
 	evt := &event.Event{
