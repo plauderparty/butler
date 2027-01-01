@@ -98,6 +98,7 @@ func (b *Bot) replaceRoomMembers(roomID id.RoomID, next map[id.UserID]MemberStat
 		b.membersComplete[roomID] = true
 		info.MemberCount = countJoinedMembers(next)
 	})
+	b.classifyDirectRoom(roomID)
 }
 
 func (b *Bot) markMembersComplete(roomID id.RoomID) {

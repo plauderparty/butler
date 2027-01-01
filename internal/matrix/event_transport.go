@@ -301,6 +301,7 @@ func (b *Bot) hydrateRoomState(ctx context.Context, roomID id.RoomID) error {
 		}
 	})
 	b.markMembersComplete(roomID)
+	b.classifyDirectRoom(roomID)
 	b.markRoomMetadataFresh(roomID)
 	b.bootstrapRoomRTC(ctx, roomID)
 	return nil

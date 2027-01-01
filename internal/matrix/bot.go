@@ -64,6 +64,7 @@ type Bot struct {
 	protectedUsers  []id.UserID
 	directMu        sync.RWMutex
 	directRooms     map[id.RoomID]bool
+	directPeers     map[id.RoomID]id.UserID
 	roomsMu         sync.RWMutex
 	rooms           map[id.RoomID]*RoomInfo
 	members         map[id.RoomID]map[id.UserID]MemberState
@@ -130,6 +131,7 @@ func New(cfg *config.Config, app core.App, log zerolog.Logger) (*Bot, error) {
 		log:             logger,
 		settings:        settings,
 		directRooms:     make(map[id.RoomID]bool),
+		directPeers:     make(map[id.RoomID]id.UserID),
 		rooms:           make(map[id.RoomID]*RoomInfo),
 		members:         make(map[id.RoomID]map[id.UserID]MemberState),
 		membersComplete: make(map[id.RoomID]bool),
@@ -403,6 +405,7 @@ func (b *Bot) connect(ctx context.Context) error {
 	b.service.SetConnected(true)
 	b.connErr.Store("")
 	b.runConnectedHooks(ctx)
+	b.loadDirectChats(ctx)
 	if err := b.reconcileJoinedRooms(ctx); err != nil {
 		return err
 	}

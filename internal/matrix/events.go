@@ -5,6 +5,7 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -54,6 +55,10 @@ func (b *Bot) handleEvent(ctx context.Context, evt *event.Event) {
 			}
 		}
 		b.applyStateGuarded(evt)
+		if evt.Type == event.StateMember {
+			b.rememberDirectInvite(evt)
+			b.classifyDirectRoom(evt.RoomID)
+		}
 		if !quarantined {
 			b.publishStateEventWithTransition(ctx, evt, previous, member)
 		}
@@ -128,20 +133,43 @@ func isProcessable(evt *event.Event) bool {
 }
 
 func (b *Bot) handleAccountData(evt *event.Event) {
-	if evt.Type != event.AccountDataDirectChats {
+	if evt.Type != event.AccountDataDirectChats || evt.Content.Raw == nil {
 		return
 	}
-	if evt.Content.Raw == nil {
+	b.applyDirectChatsRaw(evt.Content.Raw)
+}
+
+// loadDirectChats reads Butler's own m.direct account data before room
+// projections are rebuilt from homeserver state. Missing or malformed account
+// data is non-fatal; sync may deliver it later and structural DM detection
+// still runs after member caches are loaded.
+func (b *Bot) loadDirectChats(ctx context.Context) {
+	cli := b.Client()
+	if cli == nil {
 		return
 	}
+	var raw map[string]any
+	loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := cli.GetAccountData(loadCtx, event.AccountDataDirectChats.Type, &raw)
+	if err != nil {
+		if !errors.Is(err, mautrix.MNotFound) {
+			b.log.Debug().Err(err).Msg("failed to load m.direct account data")
+		}
+		return
+	}
+	b.applyDirectChatsRaw(raw)
+}
+
+func (b *Bot) applyDirectChatsRaw(raw map[string]any) {
 	next := make(map[id.RoomID]bool)
-	for key, value := range evt.Content.Raw {
+	peers := make(map[id.RoomID]id.UserID)
+	for key, value := range raw {
 		rooms, ok := value.([]any)
 		if !ok {
 			// Malformed m.direct must not clear existing DM markers.
 			return
 		}
-		_ = key
 		for _, rawRoom := range rooms {
 			room, ok := rawRoom.(string)
 			if !ok {
@@ -149,11 +177,15 @@ func (b *Bot) handleAccountData(evt *event.Event) {
 			}
 			if room != "" {
 				next[id.RoomID(room)] = true
+				if key != "" {
+					peers[id.RoomID(room)] = id.UserID(key)
+				}
 			}
 		}
 	}
 	b.directMu.Lock()
 	b.directRooms = next
+	b.directPeers = peers
 	b.directMu.Unlock()
 	// Matrix account data is current state, not a separate durable list. Apply
 	// it directly to known room projections and let later room events update
