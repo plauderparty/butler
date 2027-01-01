@@ -38,8 +38,8 @@ func TestSchemaSyncRepairsOlderSchemaAndPreservesRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings.Fields.RemoveByName(pb.FieldRetentionHours)
 	settings.Fields.Add(integer("retention_inbox_days"))
-	settings.Fields.GetByName(pb.FieldRetentionHours).(*core.NumberField).Name = "retention_hours_placeholder"
 	if err := app.Save(settings); err != nil {
 		t.Fatal(err)
 	}
