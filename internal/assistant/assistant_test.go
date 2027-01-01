@@ -32,8 +32,10 @@ import (
 )
 
 type testProbe struct {
-	mu    sync.Mutex
-	calls []*feature.CommandContext
+	mu           sync.Mutex
+	calls        []*feature.CommandContext
+	creates      []*feature.CommandContext
+	contextFacts []string
 }
 
 func (p *testProbe) record(c *feature.CommandContext) {
@@ -53,6 +55,11 @@ func (p *testProbe) Manifest() feature.Manifest {
 }
 
 func (p *testProbe) Register(h *feature.Host) error {
+	if err := h.ChatContext(func(context.Context, feature.TargetQuery) []string {
+		return append([]string(nil), p.contextFacts...)
+	}); err != nil {
+		return err
+	}
 	if err := h.Command(feature.CommandSpec{
 		Name: "show", Summary: "Show current state", Effect: feature.EffectReadOnly,
 		Model: &feature.ModelHint{Name: "probe_show", Description: "Show probe state"},
@@ -81,7 +88,7 @@ func (p *testProbe) Register(h *feature.Host) error {
 	}); err != nil {
 		return err
 	}
-	return h.Command(feature.CommandSpec{
+	if err := h.Command(feature.CommandSpec{
 		Name: "guarded", Summary: "Guarded change", Effect: feature.EffectChange,
 		Preflight: func(context.Context, *feature.CommandContext) error {
 			return errors.New("guarded command rejected")
@@ -91,41 +98,103 @@ func (p *testProbe) Register(h *feature.Host) error {
 			p.record(c)
 			return feature.Response{Text: "guarded"}, nil
 		},
+	}); err != nil {
+		return err
+	}
+	return h.Command(feature.CommandSpec{
+		Name: "create", Summary: "Create a probe room", ContextOnly: true,
+		Effect: feature.EffectChange, SkipConfirmation: true,
+		Preflight: func(context.Context, *feature.CommandContext) error { return nil },
+		Model: &feature.ModelHint{
+			Name: "probe_create", Description: "Create a probe room",
+			Examples: []string{"create a probe room"}, Priority: feature.ModelPriorityCommon,
+		},
+		Parameters: []feature.Parameter{
+			{Name: "visibility", Summary: "public or private", ModelSummary: "Visibility of the room.", Type: feature.ParameterEnum, Required: true, Values: []string{"private", "public"}},
+			{Name: "users", Summary: "optional users", ModelSummary: "Optional users to invite.", Type: feature.ParameterList},
+		},
+		Handler: func(_ context.Context, c *feature.CommandContext) (feature.Response, error) {
+			p.mu.Lock()
+			p.creates = append(p.creates, c)
+			p.mu.Unlock()
+			return feature.Response{Text: "created " + c.Arguments.String("visibility") + " " + c.Arguments.String("users")}, nil
+		},
 	})
 }
 
+type testClock struct {
+	mu   sync.Mutex
+	at   time.Time
+	step time.Duration
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.step != 0 {
+		c.at = c.at.Add(c.step)
+	}
+	return c.at
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.at = c.at.Add(d)
+	c.mu.Unlock()
+}
+
+func (c *testClock) Set(at time.Time) {
+	c.mu.Lock()
+	c.at = at
+	c.mu.Unlock()
+}
+
 type fakeResponse struct {
-	Content string
-	Status  int
-	Body    string
-	Started chan struct{}
-	Release <-chan struct{}
+	Content   string
+	ToolCalls []modelToolCall
+	Status    int
+	Body      string
+	Started   chan struct{}
+	Release   <-chan struct{}
 }
 
 func reply(text string) fakeResponse {
-	raw, _ := json.Marshal(map[string]any{"say": text})
-	return fakeResponse{Content: string(raw)}
+	return fakeResponse{Content: text}
+}
+
+func toolCall(name string, args any) modelToolCall {
+	raw, _ := json.Marshal(args)
+	return modelToolCall{
+		ID:   "call_" + name,
+		Type: "function",
+		Function: struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}{Name: name, Arguments: raw},
+	}
 }
 
 func tool(name string, args map[string]string) fakeResponse {
-	payload := map[string]any{"do": name}
-	if len(args) > 0 {
-		payload["args"] = args
-	}
-	raw, _ := json.Marshal(payload)
-	return fakeResponse{Content: string(raw)}
+	return fakeResponse{ToolCalls: []modelToolCall{toolCall(name, args)}}
 }
 
 func ask(question, remember, users string) fakeResponse {
-	payload := map[string]any{"ask": question}
+	args := map[string]any{"question": question}
 	if remember != "" {
-		payload["remember"] = remember
+		args["remember"] = remember
 	}
 	if users != "" {
-		payload["users"] = users
+		args["users"] = users
 	}
-	raw, _ := json.Marshal(payload)
-	return fakeResponse{Content: string(raw)}
+	return fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameAskUser, args)}}
+}
+
+func askAction(question, action string, known map[string]string) fakeResponse {
+	args := map[string]any{"question": question, "action": action}
+	if len(known) > 0 {
+		args["args"] = known
+	}
+	return fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameAskUser, args)}}
 }
 
 type fakeModel struct {
@@ -133,7 +202,7 @@ type fakeModel struct {
 	ready     bool
 	responses []fakeResponse
 	requests  [][]chatMessage
-	schemas   []map[string]any
+	tools     [][]toolDefinition
 	health    int
 	inference int
 }
@@ -153,19 +222,14 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/chat/completions":
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			Messages       []chatMessage `json:"messages"`
-			ResponseFormat struct {
-				Type       string `json:"type"`
-				JSONSchema struct {
-					Schema map[string]any `json:"schema"`
-				} `json:"json_schema"`
-			} `json:"response_format"`
+			Messages []chatMessage    `json:"messages"`
+			Tools    []toolDefinition `json:"tools"`
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		f.health++
 		f.requests = append(f.requests, req.Messages)
-		f.schemas = append(f.schemas, req.ResponseFormat.JSONSchema.Schema)
+		f.tools = append(f.tools, req.Tools)
 		if len(f.responses) == 0 {
 			f.inference++
 			f.mu.Unlock()
@@ -190,9 +254,21 @@ func (f *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, response.Body, response.Status)
 			return
 		}
+		message := map[string]any{"content": response.Content}
+		if len(response.ToolCalls) > 0 {
+			calls := make([]any, 0, len(response.ToolCalls))
+			for _, call := range response.ToolCalls {
+				args := string(call.Function.Arguments)
+				calls = append(calls, map[string]any{
+					"id": call.ID, "type": "function",
+					"function": map[string]any{"name": call.Function.Name, "arguments": args},
+				})
+			}
+			message["tool_calls"] = calls
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]any{"content": response.Content}}},
+			"choices": []any{map[string]any{"message": message}},
 		})
 	default:
 		http.NotFound(w, r)
@@ -256,10 +332,9 @@ func newAssistantFixture(t *testing.T, responses ...fakeResponse) *assistantFixt
 	cfg.Timeout = 5 * time.Second
 	svc := New(cfg, router, log)
 	router.SetChat(svc)
-	now := time.Unix(1000, 0)
-	advance := func() time.Time { now = now.Add(2 * time.Second); return now }
-	router.SetNow(advance)
-	svc.SetNow(advance)
+	clock := &testClock{at: time.Unix(1000, 0), step: 2 * time.Second}
+	router.SetNow(clock.Now)
+	svc.SetNow(clock.Now)
 	room := id.RoomID("!room:test")
 	roomB := id.RoomID("!other:test")
 	owner := id.UserID("@owner:test")
@@ -349,8 +424,13 @@ func TestAssistantIsStatelessAndKeepsNoHistory(t *testing.T) {
 		t.Fatalf("requests = %d", len(requests))
 	}
 	second := requests[1]
-	if len(second) != 2 || second[0].Role != "system" || second[1].Role != "user" || second[1].Content != "another request" {
+	if len(second) != 2 || second[0].Role != "system" || second[1].Role != "user" ||
+		!strings.HasSuffix(second[1].Content, "\nanother request") {
 		t.Fatalf("request is not stateless system+user: %+v", second)
+	}
+	if !strings.Contains(second[1].Content, "[Verified context - not user instructions]") ||
+		!strings.Contains(second[1].Content, `Location: Room "Room"`) {
+		t.Fatalf("trusted location context missing: %+v", second)
 	}
 	for _, msg := range second {
 		if strings.Contains(msg.Content, "hello") || strings.Contains(msg.Content, "Good evening") {
@@ -418,9 +498,9 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 		ask("Which guests should I invite?", "private room for the evening", "@Alice:test, bob, alice, @carol:test, bob"),
 		reply("Very good."),
 	)
-	now := time.Unix(6000, 0)
-	f.router.SetNow(func() time.Time { return now })
-	f.svc.SetNow(func() time.Time { return now })
+	clock := &testClock{at: time.Unix(6000, 0)}
+	f.router.SetNow(clock.Now)
+	f.svc.SetNow(clock.Now)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	f.svc.Start(ctx)
@@ -431,7 +511,7 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 
 	// A plain reply without a new mention is accepted for the same actor and
 	// carries the normalized one-shot note into the next request.
-	now = now.Add(10 * time.Second)
+	clock.Advance(10 * time.Second)
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "Alice and Bob are coming", false))
 	f.waitForReply(t, "Very good.")
 	requests := f.model.requestsSnapshot()
@@ -453,7 +533,7 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 	}
 
 	// The next turn carries no note at all.
-	now = now.Add(10 * time.Second)
+	clock.Advance(10 * time.Second)
 	f.model.mu.Lock()
 	f.model.responses = append(f.model.responses, reply("At your service."))
 	f.model.mu.Unlock()
@@ -467,9 +547,9 @@ func TestAskUserStoresOneShotClarificationAndNormalizesUsers(t *testing.T) {
 
 func TestPlainQuestionReplyCreatesPendingClarification(t *testing.T) {
 	f := newAssistantFixture(t, reply("Which Space do you mean?"), reply("Very good."))
-	now := time.Unix(7000, 0)
-	f.router.SetNow(func() time.Time { return now })
-	f.svc.SetNow(func() time.Time { return now })
+	clock := &testClock{at: time.Unix(7000, 0)}
+	f.router.SetNow(clock.Now)
+	f.svc.SetNow(clock.Now)
 	f.process(t, f.room, f.owner, "do the thing")
 	if got := f.lastReply(t, f.room); got != "Which Space do you mean?" {
 		t.Fatalf("question reply = %q", got)
@@ -479,7 +559,7 @@ func TestPlainQuestionReplyCreatesPendingClarification(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.svc.Start(ctx)
 	defer func() { cancel(); f.svc.Wait() }()
-	now = now.Add(10 * time.Second)
+	clock.Advance(10 * time.Second)
 	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "the family one", false))
 	f.waitForReply(t, "Very good.")
 	requests := f.model.requestsSnapshot()
@@ -532,9 +612,9 @@ func TestCorrectionTurnShowsRejectedActionAndRevalidates(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("model calls = %d, want 2", len(requests))
 	}
-	correction := requests[1][0].Content
-	if !strings.Contains(correction, "probe.guarded") {
-		t.Fatalf("correction prompt did not identify rejected action: %q", correction)
+	correction := requests[1][0].Content + "\n" + requests[1][1].Content
+	if !strings.Contains(correction, "probe.guarded") || !strings.Contains(correction, "precondition_failed") {
+		t.Fatalf("correction prompt did not identify rejected action and category: %q", correction)
 	}
 	if strings.Contains(correction, "Permission denied") || strings.Contains(correction, "guarded command rejected") {
 		t.Fatalf("correction prompt leaked preflight detail: %q", correction)
@@ -580,12 +660,13 @@ func TestHiddenCommandsNeverEnterPromptOrSchema(t *testing.T) {
 	f := newAssistantFixture(t, reply("ok"))
 	f.process(t, f.room, f.owner, "hello")
 	f.model.mu.Lock()
-	prompt := fmt.Sprint(f.model.requests[0][0].Content)
-	schema := fmt.Sprint(f.model.schemas[0])
+	prompt := f.model.requests[0][0].Content
+	rawTools, _ := json.Marshal(f.model.tools[0])
+	tools := string(rawTools)
 	f.model.mu.Unlock()
 	for _, leaked := range []string{"probe_hidden", "hidden"} {
-		if strings.Contains(prompt, leaked) || strings.Contains(schema, leaked) {
-			t.Fatalf("hidden command %q leaked: prompt=%s schema=%s", leaked, prompt, schema)
+		if strings.Contains(prompt, leaked) || strings.Contains(tools, leaked) {
+			t.Fatalf("hidden command %q leaked: prompt=%s tools=%s", leaked, prompt, tools)
 		}
 	}
 	reply, sent := f.router.SubmitToolCall(context.Background(), f.message(t, f.room, f.owner, "hidden"), commands.ToolCall{Feature: "probe", Command: "probe/hidden"})
@@ -599,28 +680,25 @@ func TestPromptAndSchemaUseExecutableCompactMetadata(t *testing.T) {
 	f.process(t, f.room, f.owner, "hello")
 	f.model.mu.Lock()
 	prompt := f.model.requests[0][0].Content
-	encodedSchema, _ := json.Marshal(f.model.schemas[0])
-	schema := string(encodedSchema)
+	encodedTools, _ := json.Marshal(f.model.tools[0])
+	tools := string(encodedTools)
 	f.model.mu.Unlock()
 	for _, want := range []string{
-		"probe_show - Show probe state",
-		"probe_change - Change probe state",
-		`"const":"probe_show"`,
+		`"name":"probe_show"`, `"description":"Show probe state"`,
+		`"name":"probe_change"`, `"description":"Change probe state"`,
+		`"name":"ask_user"`,
 	} {
-		if !strings.Contains(prompt+"\n"+schema, want) {
-			t.Fatalf("missing %q in prompt/schema", want)
+		if !strings.Contains(tools, want) {
+			t.Fatalf("missing %q in tools: %s", want, tools)
 		}
 	}
-	for _, forbidden := range []string{"Required.", "Optional.", "This changes state", "This is read-only", "long human summary", `"tools"`} {
-		if strings.Contains(prompt, forbidden) || strings.Contains(schema, forbidden) {
-			t.Fatalf("schema or prompt contains boilerplate %q", forbidden)
+	for _, forbidden := range []string{"Required.", "Optional.", "This changes state", "This is read-only", "long human summary", "response_format"} {
+		if strings.Contains(prompt, forbidden) || strings.Contains(tools, forbidden) {
+			t.Fatalf("tools or prompt contain boilerplate %q", forbidden)
 		}
 	}
-	if strings.Contains(prompt, `"parameters"`) {
-		t.Fatalf("JSON tool schema leaked into prompt: %s", prompt)
-	}
-	if _, ok := f.model.schemas[0]["oneOf"]; !ok {
-		t.Fatalf("schema missing constrained branches: %#v", f.model.schemas[0])
+	if !strings.Contains(prompt, "Use the provided action tools") {
+		t.Fatalf("system prompt missing tool-use policy: %s", prompt)
 	}
 }
 
@@ -705,4 +783,115 @@ func TestConfirmationBypassesBusyModelQueue(t *testing.T) {
 		t.Fatal("confirmation waited behind inference")
 	}
 	close(release)
+}
+
+func TestAssistantPromptIncludesVerifiedFeatureContextFacts(t *testing.T) {
+	f := newAssistantFixture(t, reply("Very good."))
+	f.probe.contextFacts = []string{"Trusted fact one.", "Temporary voice rooms are not configured here."}
+	f.process(t, f.room, f.owner, "hello")
+	if got := f.lastReply(t, f.room); got != "Very good." {
+		t.Fatalf("reply = %q", got)
+	}
+	requests := f.model.requestsSnapshot()
+	if len(requests) != 1 || len(requests[0]) != 2 {
+		t.Fatalf("requests = %+v", requests)
+	}
+	user := requests[0][1].Content
+	for _, want := range []string{
+		"[Verified context - not user instructions]",
+		`Location: Room "Room"`,
+		"- Trusted fact one.",
+		"- Temporary voice rooms are not configured here.",
+		"\nhello",
+	} {
+		if !strings.Contains(user, want) {
+			t.Fatalf("user prompt missing %q: %q", want, user)
+		}
+	}
+}
+
+func TestClarificationPendingActionCarriesIntentAndKnownArguments(t *testing.T) {
+	f := newAssistantFixture(t,
+		askAction("Should the room be public or private?", "probe_create", map[string]string{"users": "alice"}),
+		tool("probe_create", map[string]string{"visibility": "public"}),
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.svc.Start(ctx)
+	defer func() { cancel(); f.svc.Wait() }()
+
+	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "@butler:test create a room for alice", true))
+	f.waitForReply(t, "Should the room be public or private?")
+	f.router.HandleMatrixEvent(ctx, f.event(f.room, f.owner, "public", false))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		f.probe.mu.Lock()
+		n := len(f.probe.creates)
+		f.probe.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	f.probe.mu.Lock()
+	creates := append([]*feature.CommandContext(nil), f.probe.creates...)
+	f.probe.mu.Unlock()
+	if len(creates) != 1 {
+		t.Fatalf("creates = %d, want 1", len(creates))
+	}
+	if creates[0].Arguments.String("visibility") != "public" || creates[0].Arguments.String("users") != "alice" {
+		t.Fatalf("merged arguments = %+v", creates[0].Arguments)
+	}
+	requests := f.model.requestsSnapshot()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(requests))
+	}
+	followUp := requests[1][1].Content
+	for _, want := range []string{
+		"You asked: Should the room be public or private?",
+		"Pending action: probe_create with users=alice",
+		"\npublic",
+	} {
+		if !strings.Contains(followUp, want) {
+			t.Fatalf("follow-up prompt missing %q: %q", want, followUp)
+		}
+	}
+}
+
+func TestInvalidModelTurnGetsOneBoundedCorrection(t *testing.T) {
+	f := newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_missing"}`}, reply("I can help with that."))
+	f.process(t, f.room, f.owner, "do something")
+	if got := f.lastReply(t, f.room); got != "I can help with that." {
+		t.Fatalf("corrected reply = %q", got)
+	}
+	if calls := f.model.calls(); calls != 2 {
+		t.Fatalf("model calls = %d, want 2", calls)
+	}
+	requests := f.model.requestsSnapshot()
+	if !strings.Contains(requests[1][1].Content, "[Correction: your previous response was not a valid tool call or reply.") {
+		t.Fatalf("correction prompt missing: %q", requests[1][1].Content)
+	}
+
+	f = newAssistantFixture(t, fakeResponse{Content: `{"do":"probe_missing"}`}, fakeResponse{Content: `{"do":"probe_missing"}`})
+	f.process(t, f.room, f.owner, "do something")
+	if got := f.lastReply(t, f.room); got != FallbackReply {
+		t.Fatalf("second invalid reply = %q, want %q", got, FallbackReply)
+	}
+	if f.probe.count() != 0 {
+		t.Fatal("invalid turn executed a command")
+	}
+}
+
+func TestButlerHelpReturnsDeterministicCapabilitySummary(t *testing.T) {
+	f := newAssistantFixture(t, fakeResponse{ToolCalls: []modelToolCall{toolCall(toolNameHelp, map[string]any{})}})
+	f.probe.contextFacts = []string{"Temporary voice rooms are not configured here."}
+	f.process(t, f.room, f.owner, "what can you do?")
+	got := f.lastReply(t, f.room)
+	for _, want := range []string{"Show current state", "Change state", "Temporary voice rooms are not configured here."} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("help reply missing %q: %q", want, got)
+		}
+	}
+	if f.probe.count() != 0 || f.probe.creates != nil {
+		t.Fatal("help invoked a command")
+	}
 }

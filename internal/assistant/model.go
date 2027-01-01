@@ -34,6 +34,23 @@ type chatMessage struct {
 	Content string `json:"content"`
 }
 
+// modelToolCall is one OpenAI-compatible function call returned by the local
+// model server. Arguments stay raw because llama.cpp may encode them as a JSON
+// string or a direct object depending on the chat template.
+type modelToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	} `json:"function"`
+}
+
+type modelResponse struct {
+	Content   string
+	ToolCalls []modelToolCall
+}
+
 // modelClient speaks the llama.cpp OpenAI-compatible chat completions API. It
 // deliberately bypasses environment proxies and redirects so room content
 // cannot be forwarded outside the configured local endpoint.
@@ -85,7 +102,7 @@ func (c *modelClient) Ready(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, schema map[string]any) (string, error) {
+func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, tools []toolDefinition) (modelResponse, error) {
 	payload := map[string]any{
 		"model":       c.model,
 		"messages":    messages,
@@ -95,59 +112,68 @@ func (c *modelClient) Complete(ctx context.Context, messages []chatMessage, sche
 		"min_p":       modelMinP,
 		"max_tokens":  c.maxTokens,
 		"stream":      false,
-		"response_format": map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "butler_turn",
-				"strict": true,
-				"schema": schema,
-			},
-		},
+		"tools":       tools,
+		"tool_choice": "auto",
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return modelResponse{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return modelResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return modelResponse{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		detail := strings.TrimSpace(string(body))
 		if detail != "" {
-			return "", fmt.Errorf("model returned HTTP %d: %s", resp.StatusCode, detail)
+			return modelResponse{}, fmt.Errorf("model returned HTTP %d: %s", resp.StatusCode, detail)
 		}
-		return "", fmt.Errorf("model returned HTTP %d", resp.StatusCode)
+		return modelResponse{}, fmt.Errorf("model returned HTTP %d", resp.StatusCode)
 	}
 	var completion struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Function struct {
+						Name      string          `json:"name"`
+						Arguments json.RawMessage `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxModelResponseBytes))
 	if err := decoder.Decode(&completion); err != nil {
-		return "", fmt.Errorf("decode model response: %w", err)
+		return modelResponse{}, fmt.Errorf("decode model response: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return "", errors.New("model response contains trailing JSON")
+		return modelResponse{}, errors.New("model response contains trailing JSON")
 	}
 	if len(completion.Choices) != 1 {
-		return "", errors.New("model response must contain exactly one choice")
+		return modelResponse{}, errors.New("model response must contain exactly one choice")
 	}
-	content := strings.TrimSpace(completion.Choices[0].Message.Content)
-	if content == "" {
-		return "", errors.New("model returned empty content")
+	message := completion.Choices[0].Message
+	response := modelResponse{Content: strings.TrimSpace(message.Content)}
+	for _, call := range message.ToolCalls {
+		toolCall := modelToolCall{ID: call.ID, Type: call.Type}
+		toolCall.Function.Name = call.Function.Name
+		toolCall.Function.Arguments = append(json.RawMessage(nil), call.Function.Arguments...)
+		response.ToolCalls = append(response.ToolCalls, toolCall)
 	}
-	return content, nil
+	if response.Content == "" && len(response.ToolCalls) == 0 {
+		return modelResponse{}, errors.New("model returned empty content")
+	}
+	return response, nil
 }

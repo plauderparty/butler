@@ -102,6 +102,9 @@ func (f *Feature) Register(host *framework.Host) error {
 	f.host = host
 	f.log = host.Log()
 	f.wake = make(chan struct{}, 1)
+	if err := host.ChatContext(f.chatContext); err != nil {
+		return err
+	}
 	host.Subscribe(framework.Subscription{
 		Name:    Key,
 		Kinds:   framework.PresentationKinds(),

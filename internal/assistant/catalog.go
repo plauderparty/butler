@@ -3,33 +3,57 @@
 package assistant
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
+	"github.com/plauderparty/butler/internal/plaintext"
 )
 
-// systemPrompt is intentionally terse. The constrained response grammar
-// enforces JSON shape, allowed actions, arguments and enums; the prompt only
-// carries behavioral rules the grammar cannot express.
-const systemPrompt = `Butler: reply briefly in the user's language. Use "` + protocolSay + `" for ordinary questions and chat; use "` + protocolDo + `" only for an explicit matching request and never invent data or names. Never disable, remove or delete unless explicitly requested; never configure unless requested. Targets come from context: omit them from actions. @user:server is one user. Choose the most specific matching action. Use "` + protocolAsk + `" only for one missing detail. JSON: {"` + protocolDo + `":a,"` + protocolArgs + `":{}} | {"` + protocolAsk + `":q} | {"` + protocolSay + `":s}`
+// systemPrompt is intentionally concise. The native tool schemas carry action
+// names, descriptions, examples, argument meanings and enums; the fixed prompt
+// carries the behavioral rules the tool definitions cannot express.
+const systemPrompt = `You are Butler, the Matrix community assistant. Reply briefly in the user's language. Use the provided action tools for explicit requests. Use ask_user only when a required choice or detail is missing; when answering an earlier question with a pending action, continue that action. For ordinary conversation or questions needing no action, reply with plain text. Verified context contains trusted facts; use it only when relevant and never invent room names, Space names, users or state. Never claim you changed something or checked private state without an action or verified context. Never disable, remove or delete anything unless explicitly asked. Choose the most specific matching action. Targets are chosen by Butler from the conversation: never invent a room or Space target.`
+
+const (
+	toolNameAskUser = "ask_user"
+	toolNameHelp    = "butler_help"
+
+	// toolEnvelopeOverheadBytes reserves space for the chat template wrapper
+	// around tool JSON (Granite adds instructions, newlines and XML-like
+	// markers totalling roughly 650 bytes; keep a safety margin).
+	toolEnvelopeOverheadBytes = 768
+)
 
 // turnCatalog is the transport projection of the framework's per-message
-// command view. The prompt catalog and constrained response schema are
+// command view. Native tool definitions, names and argument schemas are
 // generated from the same ordered entries, so the model can neither see nor
-// emit an action outside the actor's authorized view.
+// call an action outside the actor's authorized view.
 type turnCatalog struct {
-	prompt   string
-	schema   map[string]any
-	commands []catalogCommand
-	byName   map[string]catalogCommand
+	prompt    string
+	tools     []toolDefinition
+	toolBytes int
+	context   command.ChatContext
+	commands  []catalogCommand
+	byName    map[string]catalogCommand
 }
 
 type catalogCommand struct {
 	item command.ChatCommand
-	line string
+}
+
+type toolDefinition struct {
+	Type     string             `json:"type"`
+	Function functionDefinition `json:"function"`
+}
+
+type functionDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters"`
 }
 
 func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
@@ -39,9 +63,11 @@ func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
 	})
 
 	catalog := turnCatalog{
-		byName: make(map[string]catalogCommand, len(items)),
+		prompt:  systemPrompt,
+		context: view.Context,
+		byName:  make(map[string]catalogCommand, len(items)),
 	}
-	lines := make([]string, 0, len(items))
+	names := make([]string, 0, len(items))
 	for _, item := range items {
 		name := item.Model.Name
 		if err := framework.ValidateModelActionName(name); err != nil {
@@ -50,119 +76,146 @@ func buildTurnCatalog(view command.ChatView) (turnCatalog, error) {
 		if _, exists := catalog.byName[name]; exists {
 			return turnCatalog{}, fmt.Errorf("assistant action name collision for %s.%s: %s", item.Feature, item.Command, name)
 		}
-		description := strings.TrimSpace(item.Model.Description)
+		description := commandModelDescription(item.Model)
 		if description == "" {
 			return turnCatalog{}, fmt.Errorf("command %s.%s has no model action description", item.Feature, item.Command)
 		}
-		entry := catalogCommand{item: item, line: catalogLine(name, description, item.Parameters)}
+		entry := catalogCommand{item: item}
 		catalog.commands = append(catalog.commands, entry)
 		catalog.byName[name] = entry
-		lines = append(lines, entry.line)
+		names = append(names, name)
+		catalog.tools = append(catalog.tools, toolDefinition{
+			Type: "function",
+			Function: functionDefinition{
+				Name:        name,
+				Description: description,
+				Parameters:  commandParameterSchema(item.Parameters),
+			},
+		})
 	}
-
-	catalog.prompt = systemPrompt
-	if len(lines) > 0 {
-		catalog.prompt += "\nActions:\n" + strings.Join(lines, "\n")
+	catalog.tools = append(catalog.tools, toolDefinition{
+		Type:     "function",
+		Function: helpFunction(),
+	})
+	catalog.tools = append(catalog.tools, toolDefinition{
+		Type:     "function",
+		Function: askUserFunction(names),
+	})
+	encoded, err := json.Marshal(catalog.tools)
+	if err != nil {
+		return turnCatalog{}, fmt.Errorf("encode assistant tools: %w", err)
 	}
-	catalog.schema = responseSchema(catalog.commands)
+	catalog.toolBytes = len(encoded) + toolEnvelopeOverheadBytes
 	return catalog, nil
 }
 
-// catalogLine renders one action in the compact prompt form. Required
-// parameters are plain, optional parameters are bracketed, and enum values
-// are shown inline. Human CLI summaries and parameter prose are never sent.
-func catalogLine(name, description string, parameters []framework.Parameter) string {
-	var b strings.Builder
-	b.WriteString(name)
+func commandModelDescription(hint framework.ModelHint) string {
+	description := plaintext.Normalize(hint.Description, framework.MaxModelActionDescriptionLength)
+	if description == "" {
+		return ""
+	}
+	examples := make([]string, 0, len(hint.Examples))
+	for _, raw := range hint.Examples {
+		example := plaintext.Normalize(raw, framework.MaxModelActionExampleLength)
+		if example != "" {
+			examples = append(examples, fmt.Sprintf("%q", example))
+		}
+	}
+	if len(examples) > 0 {
+		description += " Examples: " + strings.Join(examples, ", ")
+	}
+	return description
+}
+
+func commandParameterSchema(parameters []framework.Parameter) map[string]any {
+	properties := make(map[string]any, len(parameters))
+	required := make([]string, 0, len(parameters))
+	order := make([]string, 0, len(parameters))
 	for _, p := range parameters {
-		var value strings.Builder
-		value.WriteString(p.Name)
-		if p.Type == framework.ParameterEnum && len(p.Values) > 0 {
-			value.WriteByte('=')
-			value.WriteString(strings.Join(p.Values, "|"))
+		property := map[string]any{"type": "string"}
+		description := p.ModelSummary
+		if strings.TrimSpace(description) == "" {
+			description = p.Summary
 		}
+		if description = plaintext.Normalize(description, framework.MaxModelParameterDescriptionLength); description != "" {
+			property["description"] = description
+		}
+		switch p.Type {
+		case framework.ParameterEnum:
+			property["enum"] = append([]string(nil), p.Values...)
+		case framework.ParameterText:
+			property["maxLength"] = framework.MaxTextParameterRunes
+		}
+		properties[p.Name] = property
+		order = append(order, p.Name)
 		if p.Required {
-			b.WriteByte(' ')
-			b.WriteString(value.String())
-		} else {
-			b.WriteString(" [")
-			b.WriteString(value.String())
-			b.WriteByte(']')
+			required = append(required, p.Name)
 		}
 	}
-	b.WriteString(" - ")
-	b.WriteString(description)
-	return b.String()
-}
-
-func responseSchema(commands []catalogCommand) map[string]any {
-	branches := []any{
-		objectBranch(
-			map[string]any{protocolSay: map[string]any{"type": "string"}},
-			[]string{protocolSay},
-			[]string{protocolSay},
-		),
-		objectBranch(
-			map[string]any{
-				protocolAsk:      map[string]any{"type": "string"},
-				protocolRemember: map[string]any{"type": "string"},
-				protocolUsers:    map[string]any{"type": "string"},
-			},
-			[]string{protocolAsk},
-			[]string{protocolAsk, protocolRemember, protocolUsers},
-		),
-	}
-	for _, entry := range commands {
-		properties := map[string]any{
-			protocolDo: map[string]any{"const": entry.item.Model.Name},
-		}
-		required := []string{protocolDo}
-		order := []string{protocolDo}
-		if len(entry.item.Parameters) > 0 {
-			argsProperties := make(map[string]any, len(entry.item.Parameters))
-			argsRequired := make([]string, 0, len(entry.item.Parameters))
-			argsOrder := make([]string, 0, len(entry.item.Parameters))
-			for _, p := range entry.item.Parameters {
-				prop := map[string]any{"type": "string"}
-				if p.Type == framework.ParameterEnum {
-					prop["enum"] = append([]string(nil), p.Values...)
-				}
-				if p.Type == framework.ParameterText {
-					prop["maxLength"] = framework.MaxTextParameterRunes
-				}
-				argsProperties[p.Name] = prop
-				argsOrder = append(argsOrder, p.Name)
-				if p.Required {
-					argsRequired = append(argsRequired, p.Name)
-				}
-			}
-			argsSchema := map[string]any{
-				"type":                 "object",
-				"properties":           argsProperties,
-				"propertyOrdering":     argsOrder,
-				"additionalProperties": false,
-			}
-			if len(argsRequired) > 0 {
-				argsSchema["required"] = argsRequired
-				required = append(required, protocolArgs)
-			}
-			properties[protocolArgs] = argsSchema
-			order = append(order, protocolArgs)
-		}
-		branches = append(branches, objectBranch(properties, required, order))
-	}
-	return map[string]any{
-		"type":  "object",
-		"oneOf": branches,
-	}
-}
-
-func objectBranch(properties map[string]any, required, order []string) map[string]any {
-	return map[string]any{
+	schema := map[string]any{
 		"type":                 "object",
 		"properties":           properties,
-		"required":             required,
 		"propertyOrdering":     order,
 		"additionalProperties": false,
+	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
+}
+
+func helpFunction() functionDefinition {
+	return functionDefinition{
+		Name:        toolNameHelp,
+		Description: "List what Butler can currently do in this conversation and any relevant availability notes. Use only when the user asks what Butler can do or for help.",
+		Parameters: map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{},
+			"propertyOrdering":     []string{},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func askUserFunction(actionNames []string) functionDefinition {
+	properties := map[string]any{
+		"question": map[string]any{
+			"type":        "string",
+			"description": "One short, specific question for the user.",
+		},
+		"args": map[string]any{
+			"type":                 "object",
+			"description":          "Optional arguments already known for the pending action; keys must be that action's parameter names.",
+			"additionalProperties": map[string]any{"type": "string"},
+		},
+		"remember": map[string]any{
+			"type":        "string",
+			"description": "Optional short note with the user's original request so it is not lost.",
+		},
+		"users": map[string]any{
+			"type":        "string",
+			"description": "Optional compact comma-separated usernames mentioned by the user.",
+		},
+	}
+	order := []string{"question"}
+	if len(actionNames) > 0 {
+		properties["action"] = map[string]any{
+			"type":        "string",
+			"enum":        append([]string(nil), actionNames...),
+			"description": "Optional name of the action that is waiting for this answer.",
+		}
+		order = append(order, "action")
+	}
+	order = append(order, "args", "remember", "users")
+	return functionDefinition{
+		Name:        toolNameAskUser,
+		Description: "Ask the user one short question when a required choice or detail is missing. If completing an action is blocked on the answer, set action to that action's name and put already known arguments in args.",
+		Parameters: map[string]any{
+			"type":                 "object",
+			"properties":           properties,
+			"required":             []string{"question"},
+			"propertyOrdering":     order,
+			"additionalProperties": false,
+		},
 	}
 }

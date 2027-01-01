@@ -157,8 +157,11 @@ const MaxTextParameterRunes = 500
 // Summary fields so help text can stay expressive while the model receives
 // only short, handcrafted instructions.
 const (
-	MaxModelActionNameLength        = 64
-	MaxModelActionDescriptionLength = 160
+	MaxModelActionNameLength           = 64
+	MaxModelActionDescriptionLength    = 320
+	MaxModelActionExamples             = 2
+	MaxModelActionExampleLength        = 80
+	MaxModelParameterDescriptionLength = 240
 
 	// ModelPriorityCommon orders widely available actions before rarer
 	// administrative ones so permission views share a longer prompt prefix.
@@ -171,23 +174,36 @@ const (
 type ModelHint struct {
 	Name        string
 	Description string
+	// Examples are short user utterances that should select this action.
+	// They are appended to the model-facing tool description; prose is never
+	// parsed as syntax.
+	Examples []string
 	// Priority orders actions in the model catalog. Lower values come first so
 	// frequently available actions form the longest shared prompt prefix.
 	Priority int
 }
 
 type Parameter struct {
-	Name     string        `json:"name"`
-	Summary  string        `json:"summary"`
-	Type     ParameterType `json:"type"`
-	Required bool          `json:"required"`
-	Values   []string      `json:"values,omitempty"`
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
+	// ModelSummary optionally overrides Summary in the assistant tool schema.
+	// Handcrafted model wording stays separate from human CLI help.
+	ModelSummary string        `json:"model_summary,omitempty"`
+	Type         ParameterType `json:"type"`
+	Required     bool          `json:"required"`
+	Values       []string      `json:"values,omitempty"`
 	// Phrases permits ordinary spaces inside enum values. It is intended for
 	// model-facing dynamic choices such as configured room names. Control
 	// characters and line breaks remain forbidden, and values are still
 	// validated against the exact enum list.
 	Phrases bool `json:"phrases,omitempty"`
 }
+
+// ChatContextProvider returns bounded, trusted, live facts about a feature in
+// one conversation. It is called only for chat-allowed features and must be
+// read-only: no Matrix writes, no persistence and no mutation of discovery or
+// model metadata. The framework sanitizes and bounds returned lines.
+type ChatContextProvider func(context.Context, TargetQuery) []string
 
 // Effect declares whether a command may be executed directly by the assistant.
 type Effect string
@@ -551,6 +567,11 @@ func ValidateParameters(parameters []Parameter) error {
 		if !validIdentifier(p.Name) || p.Summary == "" {
 			return fmt.Errorf("parameter requires lowercase identifier name and summary")
 		}
+		if p.ModelSummary != "" {
+			if err := validateModelText("parameter "+p.Name+" model summary", p.ModelSummary, MaxModelParameterDescriptionLength, false); err != nil {
+				return err
+			}
+		}
 		if seen[p.Name] {
 			return fmt.Errorf("duplicate parameter %s", p.Name)
 		}
@@ -606,7 +627,7 @@ func ValidateModelActionName(name string) error {
 		return fmt.Errorf("name exceeds %d characters", MaxModelActionNameLength)
 	}
 	switch name {
-	case "do", "ask", "say":
+	case "do", "ask", "say", "ask_user", "butler_help":
 		return fmt.Errorf("name %q is reserved", name)
 	}
 	for _, r := range name {
@@ -625,7 +646,18 @@ func validateModelHint(hint *ModelHint) error {
 	if err := ValidateModelActionName(hint.Name); err != nil {
 		return err
 	}
-	return validateModelText("description", hint.Description, MaxModelActionDescriptionLength, false)
+	if err := validateModelText("description", hint.Description, MaxModelActionDescriptionLength, false); err != nil {
+		return err
+	}
+	if len(hint.Examples) > MaxModelActionExamples {
+		return fmt.Errorf("examples exceed %d entries", MaxModelActionExamples)
+	}
+	for _, example := range hint.Examples {
+		if err := validateModelText("example", example, MaxModelActionExampleLength, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateModelText(label, value string, max int, optional bool) error {

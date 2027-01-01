@@ -64,8 +64,11 @@ func (f *Feature) Register(host *framework.Host) error {
 		Targets:    []framework.Kind{framework.KindSpace},
 		Effect:     framework.EffectReadOnly,
 		Default:    true,
-		Model:      &framework.ModelHint{Name: "cleanup_scan", Description: "Find stale room references"},
-		Handler:    f.cmdScan,
+		Model: &framework.ModelHint{
+			Name: "cleanup_scan", Description: "Scan a Space and its sub-Spaces for stale or dead room references without changing anything.",
+			Examples: []string{"scan this Space for broken room links", "find stale rooms"},
+		},
+		Handler: f.cmdScan,
 	}); err != nil {
 		return err
 	}
@@ -84,7 +87,10 @@ func (f *Feature) Register(host *framework.Host) error {
 			_, err := f.scan(ctx, c.Target.ID, c.Actor)
 			return err
 		},
-		Model: &framework.ModelHint{Name: "cleanup_prune", Description: "Remove stale room references"},
+		Model: &framework.ModelHint{
+			Name: "cleanup_prune", Description: "Remove stale room references found in a Space; requires confirmation.",
+			Examples: []string{"remove broken room links from this Space"},
+		},
 		Parameters: []framework.Parameter{{
 			Name: "confirm", Summary: "Must be the literal confirmation token", Type: framework.ParameterEnum,
 			Required: true, Values: []string{"confirm"},

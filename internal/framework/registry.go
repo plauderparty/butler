@@ -58,6 +58,7 @@ type Registry struct {
 	store            *store.Store
 	triggers         []RegisteredTrigger
 	followUps        []RegisteredFollowUp
+	chatContexts     map[string]ChatContextProvider
 	messageObservers []registeredMessageObserver
 	order            []string
 	wg               sync.WaitGroup
@@ -72,13 +73,14 @@ type Registry struct {
 
 func NewRegistry() *Registry {
 	return &Registry{
-		features:  make(map[string]Feature),
-		manifests: make(map[string]Manifest),
-		commands:  make(map[string]map[string]CommandSpec),
-		hosts:     make(map[string]*Host),
-		byID:      make(map[string]RegisteredCommand),
-		aliases:   make(map[string]string),
-		groups:    make(map[string]CommandGroupSpec),
+		features:     make(map[string]Feature),
+		manifests:    make(map[string]Manifest),
+		commands:     make(map[string]map[string]CommandSpec),
+		hosts:        make(map[string]*Host),
+		chatContexts: make(map[string]ChatContextProvider),
+		byID:         make(map[string]RegisteredCommand),
+		aliases:      make(map[string]string),
+		groups:       make(map[string]CommandGroupSpec),
 	}
 }
 
@@ -131,12 +133,16 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 	r.mu.RUnlock()
 	registeredTriggers := make([]RegisteredTrigger, 0)
 	triggerNames := make(map[string]string)
+	chatContexts := make(map[string]ChatContextProvider)
 	groupSpecs := make([]CommandGroupSpec, 0)
 	for _, key := range keys {
 		f := features[key]
 		host := newHost(key, bot, sp, fj, bus, st, r)
 		if err := f.Register(host); err != nil {
 			return fmt.Errorf("register feature %s: %w", key, err)
+		}
+		if host.chatContext != nil {
+			chatContexts[key] = host.chatContext
 		}
 		for _, trigger := range host.triggers {
 			if owner, exists := triggerNames[trigger.Name]; exists {
@@ -161,6 +167,7 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 	}
 	r.mu.Lock()
 	r.triggers = registeredTriggers
+	r.chatContexts = chatContexts
 	r.bot = bot
 	r.store = st
 	r.mu.Unlock()
@@ -495,6 +502,15 @@ func (r *Registry) Commands(featureKey string) []CommandSpec {
 		return pathKey(out[i].Path()) < pathKey(out[j].Path())
 	})
 	return out
+}
+
+// ChatContext returns a feature's registered read-only assistant context
+// provider, if any.
+func (r *Registry) ChatContext(featureKey string) (ChatContextProvider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	provider, ok := r.chatContexts[featureKey]
+	return provider, ok && provider != nil
 }
 
 // ChatTriggers returns feature-declared address triggers in registration order.

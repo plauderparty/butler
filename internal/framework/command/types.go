@@ -35,6 +35,17 @@ func (s commandSurface) origin() string {
 	return "command"
 }
 
+// PendingAction is the bounded, model-proposed action whose required detail
+// triggered an assistant question. It is prompt context only: it never
+// executes, never grants authority and is revalidated like any other model
+// proposal.
+type PendingAction struct {
+	Name      string
+	Feature   string
+	Command   string
+	Arguments map[string]string
+}
+
 // Clarification is the one-shot note attached to a reply to an assistant
 // question. Its fields are bounded, untrusted model output and never grant
 // authority.
@@ -42,6 +53,7 @@ type Clarification struct {
 	Question string
 	Remember string
 	Users    string
+	Action   *PendingAction
 }
 
 // ChatMessage is an eligible natural-language message admitted by the router.
@@ -86,14 +98,25 @@ type ChatHandler interface {
 type ChatCommand struct {
 	Feature    string
 	Command    string
+	Summary    string
 	Parameters []framework.Parameter
 	Model      framework.ModelHint
 }
 
+// ChatContext is the trusted, per-message context supplied to the model.
+// Location and facts are generated from live framework state, are bounded and
+// never include protected rooms, other users' private resources or IDs.
+type ChatContext struct {
+	Location string
+	Facts    []string
+}
+
 // ChatView is the filtered, per-message capability view given to the model.
-// It contains only commands the actor can actually run from this origin.
+// It contains only commands the actor can actually run from this origin and
+// the live context needed to explain availability without inventing state.
 type ChatView struct {
 	Commands []ChatCommand
+	Context  ChatContext
 }
 
 type pendingKind uint8

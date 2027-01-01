@@ -44,10 +44,13 @@ Audience: coding agents adding or changing compiled features. This file is not r
 - MUST use `Applicable` for current read-only usefulness. It filters choices/discovery; execution still revalidates.
 - MUST offer state-changing alternatives only when useful: no enable action when enabled, no remove action with nothing to remove. Do not add redundant status/diagnostic commands; if needed, make them typed-only with `HiddenFromChat`.
 - A primary read operation users request may stay model-visible.
-- MUST provide a unique stable `Model.Name` and short handcrafted `Model.Description` for every chat-visible command. Do not derive model instructions from CLI summaries.
+- MUST provide a unique stable `Model.Name`, a handcrafted `Model.Description` that states what the action does and when not to use it, and optional short `Model.Examples` for every chat-visible command. Do not derive model instructions from CLI summaries.
+- MUST describe model-facing parameter meanings with `Parameter.ModelSummary` when the human `Summary` would be ambiguous. Parameter names, types, requiredness and enum values are exposed in the tool schema; prose from `Summary` is only a fallback when `ModelSummary` is absent.
+- MUST make chat discovery state-accurate with `Applicable`/`ContextAvailable`: do not offer an action that can only fail for the actor's current state (for example room management without an active room or creation when one already exists).
+- MAY register one read-only `Host.ChatContext` provider per feature to explain live availability or ownership facts to the assistant. It MUST only read live, already-authorized state, MUST NOT mutate Matrix/storage/discovery, MUST be bounded and MUST never expose protected rooms, other users' private resources, IDs or policy internals.
 - MUST expose trusted, bounded choices through `ModelParameters` or framework target choices when the model must select an object. The model MUST NOT invent free-form room/Space targets or identifiers.
 - MUST keep administrator commands out of group model catalogs through `DirectOnly`.
-- MUST NOT add confirmation bypasses. `SkipConfirmation` is only for the explicitly additive temporary voice-room creation exception.
+- MUST NOT add confirmation bypasses. `SkipConfirmation` is only for the explicitly additive temporary voice-room creation exception. For an action blocked only by a missing choice or detail, state that rule in the model description and use the assistant's `ask_user` pending-action mechanism rather than silently choosing a default or substituting a status action.
 - Confirmations MUST describe the concrete effect and target name. They MUST be shown only after successful preflight and all checks MUST rerun on confirmation.
 
 ## Handlers and output

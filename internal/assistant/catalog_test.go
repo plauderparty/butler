@@ -10,12 +10,15 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/plauderparty/butler/internal/config"
 	"github.com/plauderparty/butler/internal/events"
 	"github.com/plauderparty/butler/internal/features/botfollow"
 	"github.com/plauderparty/butler/internal/features/channelpolicy"
 	"github.com/plauderparty/butler/internal/features/memberfollow"
 	"github.com/plauderparty/butler/internal/features/publicdirectory"
+	"github.com/plauderparty/butler/internal/features/reminder"
 	"github.com/plauderparty/butler/internal/features/spacecleanup"
+	"github.com/plauderparty/butler/internal/features/spacelinks"
 	"github.com/plauderparty/butler/internal/features/voicerooms"
 	feature "github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/framework/command"
@@ -24,13 +27,13 @@ import (
 	"github.com/plauderparty/butler/internal/testsupport"
 )
 
-func TestBuildTurnCatalogUsesCompactExecutableActions(t *testing.T) {
+func TestBuildTurnCatalogUsesNativeToolsWithDescriptionsAndExamples(t *testing.T) {
 	view := command.ChatView{Commands: []command.ChatCommand{
 		{
 			Feature: "voice", Command: "invite",
-			Model: feature.ModelHint{Name: "voice_invite", Description: "Invite users", Priority: 10},
+			Model: feature.ModelHint{Name: "voice_invite", Description: "Invite users", Examples: []string{"invite alice"}, Priority: 10},
 			Parameters: []feature.Parameter{{
-				Name: "users", Summary: "long human summary", Type: feature.ParameterList,
+				Name: "users", Summary: "long human summary", ModelSummary: "Members to invite", Type: feature.ParameterList,
 				Required: true,
 			}},
 		},
@@ -40,13 +43,13 @@ func TestBuildTurnCatalogUsesCompactExecutableActions(t *testing.T) {
 		},
 		{
 			Feature: "voice", Command: "create",
-			Model: feature.ModelHint{Name: "voice_create", Description: "Create room"},
+			Model: feature.ModelHint{Name: "voice_create", Description: "Create room", Examples: []string{"create a temporary room"}},
 			Parameters: []feature.Parameter{
 				{
-					Name: "visibility", Summary: "human", Type: feature.ParameterEnum,
+					Name: "visibility", Summary: "human", ModelSummary: "Room visibility", Type: feature.ParameterEnum,
 					Required: true, Values: []string{"private", "public"},
 				},
-				{Name: "users", Summary: "optional human", Type: feature.ParameterList},
+				{Name: "users", Summary: "optional human", ModelSummary: "Optional invitees", Type: feature.ParameterList},
 			},
 		},
 	}}
@@ -60,59 +63,69 @@ func TestBuildTurnCatalogUsesCompactExecutableActions(t *testing.T) {
 	if catalog.commands[0].item.Model.Name != "voice_mine" {
 		t.Fatalf("priority ordering = %s, want voice_mine first", catalog.commands[0].item.Model.Name)
 	}
-	for _, forbidden := range []string{"long human summary", "comma-separated usernames", "optional human", "Required.", "This changes state", "This is read-only", "additionalProperties"} {
-		if strings.Contains(catalog.prompt, forbidden) {
-			t.Fatalf("prompt contains %q:\n%s", forbidden, catalog.prompt)
-		}
+	if len(catalog.tools) != 5 || catalog.tools[3].Function.Name != toolNameHelp || catalog.tools[4].Function.Name != toolNameAskUser {
+		t.Fatalf("tools = %#v, want 3 actions, help and ask_user", catalog.tools)
 	}
+	encodeTools := func(tools []toolDefinition) string {
+		t.Helper()
+		raw, err := json.Marshal(tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	encoded := encodeTools(catalog.tools)
 	for _, want := range []string{
-		"voice_invite users - Invite users",
-		"voice_mine - Show room",
-		"voice_create visibility=private|public [users] - Create room",
+		`"name":"voice_invite"`,
+		`"description":"Invite users Examples: \"invite alice\""`,
+		`"description":"Members to invite"`,
+		`"name":"voice_create"`,
+		`"description":"Create room Examples: \"create a temporary room\""`,
+		`"enum":["private","public"]`,
+		`"required":["visibility"]`,
+		`"additionalProperties":false`,
+		`"name":"butler_help"`,
+		`"name":"ask_user"`,
 	} {
-		if !strings.Contains(catalog.prompt, want) {
-			t.Fatalf("prompt missing %q:\n%s", want, catalog.prompt)
+		if !strings.Contains(encoded, want) {
+			t.Fatalf("tool catalog missing %q: %s", want, encoded)
 		}
 	}
-	schema, err := json.Marshal(catalog.schema)
-	if err != nil {
-		t.Fatal(err)
+	for _, forbidden := range []string{"long human summary", "optional human", `"target"`, `"schema"`, "response_format"} {
+		if strings.Contains(catalog.prompt, forbidden) || strings.Contains(encoded, forbidden) {
+			t.Fatalf("tool catalog contains forbidden %q", forbidden)
+		}
 	}
-	encoded := string(schema)
-	if strings.Contains(encoded, "butler_voice") || strings.Contains(encoded, "tool") {
-		t.Fatalf("legacy tool schema leaked: %s", encoded)
-	}
-	if !strings.Contains(encoded, `"const":"voice_create"`) {
-		t.Fatalf("action schema missing: %s", encoded)
+	if catalog.toolBytes <= len(encoded) {
+		t.Fatalf("toolBytes = %d does not include JSON size %d and template reserve", catalog.toolBytes, len(encoded))
 	}
 }
 
-func TestFixedSystemPromptStaysTerse(t *testing.T) {
-	if words := len(strings.Fields(systemPrompt)); words > 75 {
-		t.Fatalf("fixed system prompt has %d words, want <= 75: %s", words, systemPrompt)
+func TestFixedSystemPromptStaysConciseAndCoversPolicy(t *testing.T) {
+	if words := len(strings.Fields(systemPrompt)); words > 130 {
+		t.Fatalf("fixed system prompt has %d words, want <= 130: %s", words, systemPrompt)
 	}
 	for _, want := range []string{
-		`Use "say" for ordinary questions and chat`,
-		`use "do" only for an explicit matching request`,
-		`Never disable, remove or delete unless explicitly requested`,
-		`Choose the most specific matching action`,
-		`omit them from actions`,
+		"Use the provided action tools",
+		"Use ask_user only when",
+		"pending action",
+		"Verified context",
+		"never invent room names",
+		"Never claim you changed something",
+		"Never disable, remove or delete",
+		"Choose the most specific matching action",
+		"never invent a room or Space target",
 	} {
 		if !strings.Contains(systemPrompt, want) {
-			t.Fatalf("fixed system prompt is missing routing rule %q: %s", want, systemPrompt)
-		}
-	}
-	for _, forbidden := range []string{"discreet", "unflappable", "wealthy household", "validates", "confirms changes"} {
-		if strings.Contains(systemPrompt, forbidden) {
-			t.Fatalf("fixed system prompt contains legacy prose %q", forbidden)
+			t.Fatalf("fixed system prompt is missing rule %q: %s", want, systemPrompt)
 		}
 	}
 }
 
-func TestTurnCatalogPromptIsDeterministicForTheSameScope(t *testing.T) {
+func TestTurnCatalogIsDeterministicForTheSameScope(t *testing.T) {
 	view := command.ChatView{Commands: []command.ChatCommand{{
 		Feature: "voice", Command: "list",
-		Model: feature.ModelHint{Name: "voice_list", Description: "List rooms", Priority: 5},
+		Model: feature.ModelHint{Name: "voice_list", Description: "List rooms", Examples: []string{"show my rooms"}, Priority: 5},
 	}}}
 	first, err := buildTurnCatalog(view)
 	if err != nil {
@@ -122,26 +135,14 @@ func TestTurnCatalogPromptIsDeterministicForTheSameScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(first.prompt, systemPrompt) {
-		t.Fatalf("fixed instructions are not the prompt prefix: %s", first.prompt)
-	}
-	if first.prompt != second.prompt {
-		t.Fatalf("prompt changed between equal scopes:\n%s\n---\n%s", first.prompt, second.prompt)
-	}
-	firstSchema, err := json.Marshal(first.schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondSchema, err := json.Marshal(second.schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(firstSchema) != string(secondSchema) {
-		t.Fatalf("schema changed between equal scopes:\n%s\n---\n%s", firstSchema, secondSchema)
+	firstJSON, _ := json.Marshal(first.tools)
+	secondJSON, _ := json.Marshal(second.tools)
+	if first.prompt != second.prompt || string(firstJSON) != string(secondJSON) || first.toolBytes != second.toolBytes {
+		t.Fatalf("catalog changed between equal scopes")
 	}
 }
 
-func TestResponseSchemaEnforcesRequiredAndOptionalActionFields(t *testing.T) {
+func TestResponseToolSchemaEnforcesRequiredAndOptionalFields(t *testing.T) {
 	catalog, err := buildTurnCatalog(command.ChatView{Commands: []command.ChatCommand{{
 		Feature: "voice", Command: "create", Model: feature.ModelHint{Name: "voice_create", Description: "Create room"},
 		Parameters: []feature.Parameter{
@@ -152,31 +153,18 @@ func TestResponseSchemaEnforcesRequiredAndOptionalActionFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	branches := catalog.schema["oneOf"].([]any)
-	var action map[string]any
-	for _, branch := range branches {
-		obj := branch.(map[string]any)
-		props := obj["properties"].(map[string]any)
-		if do, ok := props["do"].(map[string]any); ok && do["const"] == "voice_create" {
-			action = obj
-		}
+	if len(catalog.tools) != 3 || catalog.tools[0].Function.Name != "voice_create" {
+		t.Fatalf("tools = %#v", catalog.tools)
 	}
-	if action == nil {
-		t.Fatal("voice_create branch missing")
+	params := catalog.tools[0].Function.Parameters
+	if params["additionalProperties"] != false {
+		t.Fatalf("parameters allow extra fields: %#v", params)
 	}
-	required := action["required"].([]string)
-	if len(required) != 2 || required[1] != "args" {
-		t.Fatalf("required = %#v, want do and args", required)
+	required := params["required"].([]string)
+	if len(required) != 1 || required[0] != "visibility" {
+		t.Fatalf("required = %#v, want visibility", required)
 	}
-	args := action["properties"].(map[string]any)["args"].(map[string]any)
-	if args["additionalProperties"] != false {
-		t.Fatalf("args allow extra fields: %#v", args)
-	}
-	argsRequired := args["required"].([]string)
-	if len(argsRequired) != 1 || argsRequired[0] != "visibility" {
-		t.Fatalf("args required = %#v", argsRequired)
-	}
-	props := args["properties"].(map[string]any)
+	props := params["properties"].(map[string]any)
 	visibility := props["visibility"].(map[string]any)
 	if len(visibility["enum"].([]string)) != 2 {
 		t.Fatalf("visibility schema = %#v", visibility)
@@ -184,8 +172,14 @@ func TestResponseSchemaEnforcesRequiredAndOptionalActionFields(t *testing.T) {
 	if _, exists := props["users"].(map[string]any)["enum"]; exists {
 		t.Fatalf("optional users unexpectedly enum: %#v", props["users"])
 	}
-	if _, ok := action["properties"].(map[string]any)["target"]; ok {
-		t.Fatal("action branch unexpectedly exposes a model-selected target")
+	if _, ok := props["target"]; ok {
+		t.Fatal("action schema unexpectedly exposes a model-selected target")
+	}
+	askParams := catalog.tools[2].Function.Parameters
+	askProps := askParams["properties"].(map[string]any)
+	action := askProps["action"].(map[string]any)
+	if len(action["enum"].([]string)) != 1 || action["enum"].([]string)[0] != "voice_create" {
+		t.Fatalf("ask_user action enum = %#v", action)
 	}
 }
 
@@ -199,7 +193,7 @@ func TestBuildTurnCatalogRejectsMissingOrCollidingNames(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("accepted colliding model action names")
 	}
-	for _, reserved := range []string{"do", "ask", "say"} {
+	for _, reserved := range []string{"do", "ask", "say", "ask_user", "butler_help"} {
 		if _, err := buildTurnCatalog(command.ChatView{Commands: []command.ChatCommand{{
 			Feature: "p", Command: "x", Model: feature.ModelHint{Name: reserved, Description: "x"},
 		}}}); err == nil {
@@ -209,10 +203,10 @@ func TestBuildTurnCatalogRejectsMissingOrCollidingNames(t *testing.T) {
 }
 
 // TestCompiledChatCatalogFitsPromptBudget builds the largest possible chat
-// catalog from every compiled feature. Bytes are a conservative regression
-// guard; the deployment plan measures actual rendered tokens with llama.cpp's
-// tokenizer. The schema is sent only as constrained-output configuration and
-// therefore does not consume prompt tokens.
+// catalog from every chat-exposed compiled feature. Tool JSON is sent inside
+// the chat template, so the same byte budget includes its conservative
+// envelope and serialized size. The deployment plan measures actual rendered
+// tokens with llama.cpp's tokenizer.
 func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	fx := testsupport.NewBot(t)
 	log := zerolog.Nop()
@@ -228,6 +222,8 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 		spacecleanup.New(),
 		voicerooms.New(12),
 		channelpolicy.New(),
+		spacelinks.New(),
+		reminder.New(),
 	} {
 		if err := reg.Add(f); err != nil {
 			t.Fatal(err)
@@ -236,7 +232,13 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), bus, feature.NewStore(fx.App)); err != nil {
 		t.Fatal(err)
 	}
-	view := command.ChatView{}
+	view := command.ChatView{Context: command.ChatContext{
+		Location: `Room "General" in Space "Community"`,
+		Facts: []string{
+			`You do not currently have a temporary voice room.`,
+			`Temporary voice rooms cannot be created here; they require a configured request channel. A Space owner can configure one from a direct chat.`,
+		},
+	}}
 	for _, manifest := range reg.Features() {
 		if !manifest.Chat {
 			continue
@@ -247,7 +249,7 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 			}
 			view.Commands = append(view.Commands, command.ChatCommand{
 				Feature:    manifest.Key,
-				Command:    spec.Name,
+				Command:    spec.ID(),
 				Parameters: append([]feature.Parameter(nil), spec.Parameters...),
 				Model:      *spec.Model,
 			})
@@ -260,40 +262,32 @@ func TestCompiledChatCatalogFitsPromptBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(catalog.prompt, `{"name"`) || strings.Contains(catalog.prompt, `"parameters"`) {
-		t.Fatalf("JSON tool schema leaked into prompt: %s", catalog.prompt)
-	}
-	normal, err := json.Marshal(map[string]any{
-		"messages": []chatMessage{
-			{Role: "system", Content: catalog.prompt},
-			{Role: "user", Content: strings.Repeat("x", 255)},
+	cfg := config.Defaults().Assistant
+	svc := New(cfg, nil, log)
+	worst := command.ChatMessage{
+		Body: strings.Repeat("x", 255),
+		Clarification: &command.Clarification{
+			Question: strings.Repeat("q", command.MaxClarificationQuestionChars),
+			Remember: strings.Repeat("r", command.MaxClarificationRememberChars),
+			Users:    strings.Repeat("u", command.MaxClarificationUsersChars),
+			Action: &command.PendingAction{
+				Name: "voice_create", Feature: "voice-rooms", Command: "voice/room/create",
+				Arguments: map[string]string{"users": "alice,bob"},
+			},
 		},
-	})
+	}
+	messages, err := svc.messages(worst, catalog, strings.Repeat("c", 200))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("compiled catalog does not fit default prompt budget: %v (commands=%d, tools=%d bytes, budget=%d)",
+			err, len(view.Commands), catalog.toolBytes, svc.promptBudgetByte)
 	}
-	t.Logf("compiled chat catalog: %d commands, %d prompt/system bytes; system prompt %d bytes, %d words",
-		len(view.Commands), len(normal), len(catalog.prompt), len(strings.Fields(catalog.prompt)))
-	const normalBudgetBytes = 2300
-	if len(normal) > normalBudgetBytes {
-		t.Fatalf("chat prompt payload = %d bytes, budget = %d", len(normal), normalBudgetBytes)
+	total := len(messages[0].Content) + catalog.toolBytes + len(messages[1].Content)
+	t.Logf("compiled chat catalog: %d commands, %d tool bytes, total worst prompt %d bytes, budget %d bytes",
+		len(view.Commands), catalog.toolBytes, total, svc.promptBudgetByte)
+	if total > svc.promptBudgetByte {
+		t.Fatalf("compiled prompt = %d bytes, budget = %d", total, svc.promptBudgetByte)
 	}
-	note := clarificationNote(&command.Clarification{
-		Question: strings.Repeat("q", command.MaxClarificationQuestionChars),
-		Remember: strings.Repeat("r", command.MaxClarificationRememberChars),
-		Users:    strings.Repeat("u", command.MaxClarificationUsersChars),
-	})
-	worst, err := json.Marshal(map[string]any{
-		"messages": []chatMessage{
-			{Role: "system", Content: catalog.prompt},
-			{Role: "user", Content: note + "\n" + strings.Repeat("x", 255)},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("worst-case clarification payload: %d bytes serialized", len(worst))
-	if len(worst) > 4400 {
-		t.Fatalf("worst-case clarification payload = %d bytes, budget = 4400", len(worst))
+	if !strings.Contains(messages[1].Content, "Pending action: voice_create with users=alice,bob") {
+		t.Fatalf("budgeted clarification lost pending action: %q", messages[1].Content)
 	}
 }

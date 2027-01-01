@@ -15,50 +15,56 @@ import (
 
 func visibilityParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:    "visibility",
-		Summary: "public (all Space members can join) or private (invite only); defaults to public unless invitees are named",
-		Type:    framework.ParameterWord,
+		Name:         "visibility",
+		Summary:      "public (all Space members can join) or private (invite only); defaults to public unless invitees are named",
+		ModelSummary: "Visibility of the room: public lets all Space members join; private is invite-only. Use the user's choice; after asking, fill in their answer.",
+		Type:         framework.ParameterWord,
 	}
 }
 
 func createDestinationParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:    "destination",
-		Summary: "Optional configured destination Space",
-		Type:    framework.ParameterWord,
+		Name:         "destination",
+		Summary:      "Optional configured destination Space",
+		ModelSummary: "Destination Space for the room. Choose one of the listed configured destination names.",
+		Type:         framework.ParameterWord,
 	}
 }
 
 func usersParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:    "users",
-		Summary: "Optional users to invite or add automatically; must already be in this Space",
-		Type:    framework.ParameterList,
+		Name:         "users",
+		Summary:      "Optional users to invite or add automatically; must already be in this Space",
+		ModelSummary: "Optional Space members to invite or add automatically, as a comma-separated list of usernames. Naming invitees implies a private room unless visibility is also given.",
+		Type:         framework.ParameterList,
 	}
 }
 
 func setupSubspaceParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:    "subspace",
-		Summary: "Optional destination Space name, #alias:server or room ID; defaults to the Space itself",
-		Type:    framework.ParameterWord,
+		Name:         "subspace",
+		Summary:      "Optional destination Space name, #alias:server or room ID; defaults to the Space itself",
+		ModelSummary: "Optional destination Space name inside the target Space; omit to use the Space itself.",
+		Type:         framework.ParameterWord,
 	}
 }
 
 func setupRoomParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:    "room",
-		Summary: "Optional request channel name, #alias:server or room ID; required in direct chats",
-		Type:    framework.ParameterWord,
+		Name:         "room",
+		Summary:      "Optional request channel name, #alias:server or room ID; required in direct chats",
+		ModelSummary: "Text channel that should accept temporary room requests; required in a direct chat.",
+		Type:         framework.ParameterWord,
 	}
 }
 
 func moveSubspaceParameter() framework.Parameter {
 	return framework.Parameter{
-		Name:     "subspace",
-		Summary:  "Configured destination Space name, #alias:server or room ID",
-		Type:     framework.ParameterWord,
-		Required: true,
+		Name:         "subspace",
+		Summary:      "Configured destination Space name, #alias:server or room ID",
+		ModelSummary: "Configured destination Space to move the room to.",
+		Type:         framework.ParameterWord,
+		Required:     true,
 	}
 }
 
@@ -75,6 +81,9 @@ func (f *Feature) modelCreateParameters(ctx context.Context, q framework.TargetQ
 	}
 	if !ok {
 		return nil, errors.New("voice-rooms: source is not an enabled request channel")
+	}
+	if len(entry.Config.Destinations) == 0 {
+		return nil, errors.New("voice-rooms: no destination Space is configured")
 	}
 	visibility := visibilityParameter()
 	visibility.Type = framework.ParameterEnum

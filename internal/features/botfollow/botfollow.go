@@ -67,7 +67,10 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name:       "enable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(false), Summary: "Enable automatic bot membership following for a Space",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "follow_enable", Description: "Enable joining new rooms"},
+		Model: &framework.ModelHint{
+			Name: "follow_enable", Description: "Enable automatic bot following for a Space: Butler joins new channels and sub-Spaces and leaves removed ones.",
+			Examples: []string{"follow new rooms in this Space", "enable bot follow"},
+		},
 		Handler: f.cmdEnable,
 	}); err != nil {
 		return err
@@ -77,7 +80,10 @@ func (f *Feature) Register(host *framework.Host) error {
 		Name:       "disable",
 		DirectOnly: true, Applicable: f.host.EnabledSpaceApplicability(true), Summary: "Stop following future changes (existing rooms stay joined)",
 		Targets: []framework.Kind{framework.KindSpace}, Effect: framework.EffectChange,
-		Model:   &framework.ModelHint{Name: "follow_disable", Description: "Stop joining new rooms"},
+		Model: &framework.ModelHint{
+			Name: "follow_disable", Description: "Disable automatic bot following for a Space; existing joined rooms stay joined.",
+			Examples: []string{"stop following new rooms"},
+		},
 		Handler: f.cmdDisable,
 	}); err != nil {
 		return err

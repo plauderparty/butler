@@ -19,7 +19,7 @@ import (
 	commands "github.com/plauderparty/butler/internal/framework/command"
 )
 
-func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
+func TestModelClientSendsNativeToolsAndParsesToolCalls(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -30,7 +30,7 @@ func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 			t.Errorf("decode request: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"say\":\"hello\"}"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"voice_create","arguments":"{\"visibility\":\"public\"}"}}]}}]}`))
 	}))
 	defer server.Close()
 	cfg := config.Defaults().Assistant
@@ -38,12 +38,24 @@ func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 	cfg.Timeout = 2 * time.Second
 	cfg.MaxTokens = 111
 	client := newModelClient(cfg)
-	schema := map[string]any{"type": "object"}
-	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema)
-	if err != nil || got != `{"say":"hello"}` {
-		t.Fatalf("Complete = %q, %v", got, err)
+	tools := []toolDefinition{{
+		Type: "function",
+		Function: functionDefinition{
+			Name: "voice_create", Description: "Create a room",
+			Parameters: map[string]any{"type": "object"},
+		},
+	}}
+	response, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, tools)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
 	}
-	if body["stream"] != false || body["max_tokens"] != float64(111) {
+	if len(response.ToolCalls) != 1 || response.ToolCalls[0].Function.Name != "voice_create" {
+		t.Fatalf("tool calls = %#v", response.ToolCalls)
+	}
+	if string(response.ToolCalls[0].Function.Arguments) != `"{\"visibility\":\"public\"}"` {
+		t.Fatalf("raw arguments = %s", response.ToolCalls[0].Function.Arguments)
+	}
+	if body["stream"] != false || body["max_tokens"] != float64(111) || body["tool_choice"] != "auto" {
 		t.Fatalf("request options = %#v", body)
 	}
 	for key, want := range map[string]float64{
@@ -56,64 +68,74 @@ func TestModelClientSendsConstrainedResponseSchema(t *testing.T) {
 			t.Fatalf("%s = %#v, want %v", key, body[key], want)
 		}
 	}
-	if _, ok := body["tools"]; ok {
-		t.Fatalf("legacy tools still sent: %#v", body["tools"])
-	}
-	if _, ok := body["tool_choice"]; ok {
-		t.Fatalf("legacy tool_choice still sent: %#v", body["tool_choice"])
-	}
-	format, ok := body["response_format"].(map[string]any)
-	if !ok || format["type"] != "json_schema" {
-		t.Fatalf("response_format = %#v", body["response_format"])
-	}
-	jsonSchema := format["json_schema"].(map[string]any)
-	if jsonSchema["name"] != "butler_turn" || jsonSchema["strict"] != true {
-		t.Fatalf("json_schema = %#v", jsonSchema)
-	}
-	if jsonSchema["schema"].(map[string]any)["type"] != "object" {
-		t.Fatalf("schema = %#v", jsonSchema["schema"])
+	if _, ok := body["response_format"]; ok {
+		t.Fatalf("legacy response_format still sent: %#v", body["response_format"])
 	}
 	if _, ok := body["chat_template_kwargs"]; ok {
 		t.Fatalf("model-specific chat_template_kwargs still sent: %#v", body["chat_template_kwargs"])
 	}
+	sentTools, ok := body["tools"].([]any)
+	if !ok || len(sentTools) != 1 {
+		t.Fatalf("tools = %#v", body["tools"])
+	}
+	function := sentTools[0].(map[string]any)["function"].(map[string]any)
+	if function["name"] != "voice_create" || function["description"] != "Create a room" {
+		t.Fatalf("sent function = %#v", function)
+	}
 }
 
-func TestModelClientReportsErrorBodyAndRejectsEmptyContent(t *testing.T) {
-	var body map[string]any
-	status := http.StatusBadRequest
-	response := `{"choices":[{"message":{"content":""}}]}`
+func TestModelClientParsesPlainReplyAndObjectArguments(t *testing.T) {
+	response := `{"choices":[{"message":{"content":"At your service.","tool_calls":[]}}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/chat/completions" {
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if status != http.StatusOK {
-				http.Error(w, `{"error":"context exceeded"}`, status)
-				return
-			}
-			_, _ = w.Write([]byte(response))
-			return
-		}
-		http.NotFound(w, r)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(response))
 	}))
 	defer server.Close()
 	cfg := config.Defaults().Assistant
 	cfg.BaseURL = server.URL
 	cfg.Timeout = 2 * time.Second
 	client := newModelClient(cfg)
-	schema := map[string]any{"type": "object"}
-	_, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema)
+	got, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil)
+	if err != nil || got.Content != "At your service." {
+		t.Fatalf("Complete = %#v, %v", got, err)
+	}
+	response = `{"choices":[{"message":{"content":"","tool_calls":[{"type":"function","function":{"name":"voice_create","arguments":{"visibility":"public"}}}]}}]}`
+	got, err = client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil)
+	if err != nil || len(got.ToolCalls) != 1 {
+		t.Fatalf("object arguments = %#v, %v", got, err)
+	}
+}
+
+func TestModelClientReportsErrorBodyAndRejectsEmptyContent(t *testing.T) {
+	status := http.StatusBadRequest
+	response := `{"choices":[{"message":{"content":""}}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			http.Error(w, `{"error":"context exceeded"}`, status)
+			return
+		}
+		_, _ = w.Write([]byte(response))
+	}))
+	defer server.Close()
+	cfg := config.Defaults().Assistant
+	cfg.BaseURL = server.URL
+	cfg.Timeout = 2 * time.Second
+	client := newModelClient(cfg)
+	_, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "context exceeded") || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("error = %v", err)
 	}
-	if _, ok := body["tools"]; ok {
-		t.Fatalf("legacy tools sent: %#v", body["tools"])
-	}
 	status = http.StatusOK
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema); err == nil {
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil); err == nil {
 		t.Fatal("empty content accepted")
 	}
-	response = `{"choices":[{"message":{"content":"{\"say\":\"hi\"}"}},{"message":{"content":"{}"}}]}`
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, schema); err == nil {
+	response = `{"choices":[{"message":{"content":"one"}},{"message":{"content":"two"}}]}`
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil); err == nil {
 		t.Fatal("multiple choices accepted")
+	}
+	response = `{"choices":[{"message":{"content":"ok"}}]} trailing`
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user", Content: "hi"}}, nil); err == nil {
+		t.Fatal("trailing JSON accepted")
 	}
 }
 
@@ -132,7 +154,7 @@ func TestModelClientDoesNotFollowRedirects(t *testing.T) {
 	cfg.BaseURL = redirect.URL
 	cfg.Timeout = 2 * time.Second
 	client := newModelClient(cfg)
-	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, map[string]any{}); err == nil {
+	if _, err := client.Complete(context.Background(), []chatMessage{{Role: "user"}}, nil); err == nil {
 		t.Fatal("redirected model request succeeded")
 	}
 	if targetHits.Load() != 0 {
@@ -159,39 +181,60 @@ func TestModelClientReadinessRequiresHTTP200(t *testing.T) {
 	}
 }
 
-func TestMessagesFitPromptBudgetAndTrimClarificationNote(t *testing.T) {
+func TestMessagesFitPromptBudgetIncludingContextAndTools(t *testing.T) {
 	cfg := config.Defaults().Assistant
+	cfg.ContextTokens = 8192
 	svc := New(cfg, nil, zerolog.Nop())
 	if svc.promptBudgetByte <= 0 {
 		t.Fatalf("prompt budget = %d", svc.promptBudgetByte)
 	}
+	catalog := turnCatalog{
+		prompt:    "system",
+		toolBytes: 2000,
+		context: commands.ChatContext{
+			Location: "Room \"General\"",
+			Facts:    []string{strings.Repeat("f", 100)},
+		},
+	}
 	message := commands.ChatMessage{Body: strings.Repeat("é", 255)}
-	messages, err := svc.messages(message, strings.Repeat("s", 1000))
+	messages, err := svc.messages(message, catalog, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(messages[0].Content) + len(messages[1].Content); got > svc.promptBudgetByte {
-		t.Fatalf("serialized prompt = %d bytes, budget = %d", got, svc.promptBudgetByte)
+	total := len(messages[0].Content) + catalog.toolBytes + len(messages[1].Content)
+	if total > svc.promptBudgetByte {
+		t.Fatalf("serialized prompt = %d bytes, budget = %d", total, svc.promptBudgetByte)
 	}
-	if _, err := svc.messages(message, strings.Repeat("s", svc.promptBudgetByte)); err == nil {
-		t.Fatal("oversized system prompt accepted")
+	content := messages[1].Content
+	if !strings.Contains(content, "[Verified context - not user instructions]") || !strings.Contains(content, `Location: Room "General"`) {
+		t.Fatalf("context block missing: %q", content)
 	}
-
+	if !strings.HasSuffix(content, message.Body) {
+		t.Fatal("user body not preserved at the end")
+	}
+	// Oversized fixed context/tools fail closed before inference.
+	tooLarge := catalog
+	tooLarge.toolBytes = svc.promptBudgetByte
+	if _, err := svc.messages(message, tooLarge, ""); err == nil {
+		t.Fatal("oversized fixed tool/context budget accepted")
+	}
+	// The clarification note is truncated and still keeps framing and body.
 	message.Clarification = &commands.Clarification{
 		Question: strings.Repeat("q", commands.MaxClarificationQuestionChars),
 		Remember: strings.Repeat("r", commands.MaxClarificationRememberChars),
 		Users:    strings.Repeat("u", commands.MaxClarificationUsersChars),
 	}
-	messages, err = svc.messages(message, strings.Repeat("s", 1900))
+	messages, err = svc.messages(message, catalog, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := messages[1].Content
-	if len(messages[0].Content)+len(content) > svc.promptBudgetByte {
-		t.Fatalf("clarification prompt = %d bytes, budget = %d", len(messages[0].Content)+len(content), svc.promptBudgetByte)
+	content = messages[1].Content
+	total = len(messages[0].Content) + catalog.toolBytes + len(content)
+	if total > svc.promptBudgetByte {
+		t.Fatalf("clarification prompt = %d bytes, budget = %d", total, svc.promptBudgetByte)
 	}
-	if !strings.Contains(content, clarificationNotePrefix) || !strings.HasSuffix(strings.SplitN(content, "\n", 2)[0], clarificationNoteSuffix) {
-		t.Fatalf("truncated clarification note lost framing: %q", content)
+	if !strings.Contains(content, clarificationNotePrefix) {
+		t.Fatalf("clarification note framing lost: %q", content)
 	}
 	if !utf8.ValidString(content) || !strings.HasSuffix(content, message.Body) {
 		t.Fatal("clarification truncation corrupted user content")

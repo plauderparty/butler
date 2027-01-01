@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,12 @@ const (
 	maxRejectedActionChars = 200
 )
 
-var errPromptBudgetExceeded = errors.New("prompt exceeds configured context budget")
+var (
+	errPromptBudgetExceeded = errors.New("prompt exceeds configured context budget")
+	errInvalidModelTurn     = errors.New("model response does not match the assistant protocol")
+)
+
+const invalidTurnCorrection = "[Correction: your previous response was not a valid tool call or reply. Use exactly one available tool with valid arguments, or reply with plain text.]"
 
 // User-facing assistant replies are deliberately short, formal and free of
 // technical detail. Failures are only sent for requests admitted through the
@@ -195,7 +201,7 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		return
 	}
 	view := s.router.ChatView(ctx, msg)
-	if len(view.Commands) == 0 {
+	if len(view.Commands) == 0 && len(view.Context.Facts) == 0 {
 		return
 	}
 	if msg.Length > maxChatCharacters {
@@ -208,31 +214,48 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		s.fail(ctx, msg)
 		return
 	}
-	turn, err := s.completeTurn(ctx, msg, catalog, catalog.prompt)
+	turn, err := s.completeTurn(ctx, msg, catalog, "")
 	if err != nil {
-		s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant inference failed; replying with failure")
-		s.fail(ctx, msg)
-		return
-	}
-	if turn.Action != nil && !s.router.ValidateToolProposal(ctx, msg, *turn.Action) {
-		// One bounded correction turn: show only the model's own rejected
-		// action, never target or permission internals. The correction result
-		// is validated again before it can reach the execution boundary.
-		correction := catalog.prompt + "\nCorrection: your previous proposed action was not valid in this conversation and was rejected."
-		if summary := rejectedActionSummary(turn.Action); summary != "" {
-			correction += " You proposed: " + summary + "."
+		if errors.Is(err, errInvalidModelTurn) {
+			turn, err = s.completeTurn(ctx, msg, catalog, invalidTurnCorrection)
+			if err != nil && errors.Is(err, errInvalidModelTurn) {
+				s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant correction response was invalid; replying with fallback")
+				s.fallback(ctx, msg)
+				return
+			}
 		}
-		correction += " Choose another available action or reply using the same JSON protocol."
-		turn, err = s.completeTurn(ctx, msg, catalog, correction)
 		if err != nil {
-			s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant correction inference failed; replying with failure")
+			s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant inference failed; replying with failure")
 			s.fail(ctx, msg)
 			return
 		}
-		if turn.Action != nil && !s.router.ValidateToolProposal(ctx, msg, *turn.Action) {
-			s.fallback(ctx, msg)
-			return
+	}
+	turn = carryPendingClarification(msg.Clarification, turn)
+	if turn.Action != nil {
+		if rejection := s.router.ValidateToolProposal(ctx, msg, *turn.Action); rejection != "" {
+			// One bounded correction turn: show only the model's own rejected
+			// action and a safe reason category, never target, permission or
+			// handler internals. The corrected result is validated again
+			// before it can reach the execution boundary.
+			correction := correctionPrompt(rejection, turn.Action)
+			turn, err = s.completeTurn(ctx, msg, catalog, correction)
+			if err != nil {
+				s.log.Warn().Err(err).Str("room_id", string(msg.RoomID)).Msg("assistant correction inference failed; replying with failure")
+				s.fail(ctx, msg)
+				return
+			}
+			turn = carryPendingClarification(msg.Clarification, turn)
+			if turn.Action != nil && s.router.ValidateToolProposal(ctx, msg, *turn.Action) != "" {
+				s.fallback(ctx, msg)
+				return
+			}
 		}
+	}
+	if turn.Help {
+		if _, ok := s.router.SendChatText(ctx, msg.Event, helpReply(catalog)); !ok {
+			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant help reply could not be sent")
+		}
+		return
 	}
 	if turn.Action != nil {
 		s.router.SubmitToolCall(ctx, msg, *turn.Action)
@@ -248,7 +271,11 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 		return
 	}
 	if endsWithQuestion(replyText) {
-		if !s.router.AskChatQuestion(ctx, msg, replyText, "", "") {
+		var pending *command.PendingAction
+		if msg.Clarification != nil {
+			pending = msg.Clarification.Action
+		}
+		if !s.router.AskChatQuestionWithAction(ctx, msg, replyText, "", "", pending) {
 			s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question could not be sent")
 		}
 		return
@@ -256,16 +283,113 @@ func (s *Service) process(ctx context.Context, msg command.ChatMessage) {
 	s.router.SendChatText(ctx, msg.Event, replyText)
 }
 
-func (s *Service) completeTurn(ctx context.Context, msg command.ChatMessage, catalog turnCatalog, prompt string) (parsedTurn, error) {
-	messages, err := s.messages(msg, prompt)
+// carryPendingClarification merges server-held pending intent into the next
+// model turn. Known arguments are carried forward only when the model keeps
+// the same action; a topic change is never rewritten.
+func carryPendingClarification(clarification *command.Clarification, turn parsedTurn) parsedTurn {
+	if clarification == nil || clarification.Action == nil {
+		return turn
+	}
+	pending := clarification.Action
+	if turn.Action != nil && samePendingAction(pending, turn.Action.Feature, turn.Action.Command) {
+		if turn.Action.Arguments == nil {
+			turn.Action.Arguments = make(map[string]string)
+		}
+		for key, value := range pending.Arguments {
+			if _, exists := turn.Action.Arguments[key]; !exists {
+				turn.Action.Arguments[key] = value
+			}
+		}
+	}
+	if turn.Ask != nil {
+		if turn.Ask.Action == nil {
+			turn.Ask.Action = clonePendingAction(pending)
+		} else if turn.Ask.Action.Name == pending.Name &&
+			turn.Ask.Action.Feature == pending.Feature && turn.Ask.Action.Command == pending.Command {
+			if turn.Ask.Action.Arguments == nil {
+				turn.Ask.Action.Arguments = make(map[string]string)
+			}
+			for key, value := range pending.Arguments {
+				if _, exists := turn.Ask.Action.Arguments[key]; !exists {
+					turn.Ask.Action.Arguments[key] = value
+				}
+			}
+		}
+	}
+	return turn
+}
+
+func samePendingAction(pending *command.PendingAction, feature, commandID string) bool {
+	return pending != nil && pending.Feature == feature && pending.Command == commandID
+}
+
+func clonePendingAction(action *command.PendingAction) *command.PendingAction {
+	if action == nil {
+		return nil
+	}
+	clone := *action
+	clone.Arguments = make(map[string]string, len(action.Arguments))
+	for key, value := range action.Arguments {
+		clone.Arguments[key] = value
+	}
+	return &clone
+}
+
+func helpReply(catalog turnCatalog) string {
+	parts := make([]string, 0, len(catalog.commands))
+	for _, entry := range catalog.commands {
+		summary := plaintext.Normalize(entry.item.Summary, 120)
+		if summary == "" {
+			summary = plaintext.Normalize(entry.item.Model.Description, 120)
+		}
+		if summary != "" {
+			parts = append(parts, summary)
+		}
+	}
+	text := "I can help with the actions available in this conversation."
+	if len(parts) > 0 {
+		candidate := text + " " + strings.Join(parts, "; ") + "."
+		if len([]rune(candidate)) <= maxReplyChars {
+			text = candidate
+		}
+	}
+	if len(catalog.context.Facts) > 0 {
+		notes := make([]string, 0, len(catalog.context.Facts))
+		for _, fact := range catalog.context.Facts {
+			if fact = plaintext.Normalize(fact, 200); fact != "" {
+				notes = append(notes, fact)
+			}
+		}
+		if len(notes) > 0 {
+			text += " " + strings.Join(notes, " ")
+		}
+	}
+	return cleanReply(text)
+}
+
+func correctionPrompt(rejection command.ToolProposalRejection, action *command.ToolCall) string {
+	text := "[Correction: your previous action"
+	if summary := rejectedActionSummary(action); summary != "" {
+		text += " " + summary
+	}
+	text += " was rejected (" + string(rejection) + "). Choose another available action, correct its arguments, ask the user, or reply normally.]"
+	return text
+}
+
+func (s *Service) completeTurn(ctx context.Context, msg command.ChatMessage, catalog turnCatalog, extra string) (parsedTurn, error) {
+	messages, err := s.messages(msg, catalog, extra)
 	if err != nil {
 		return parsedTurn{}, err
 	}
-	content, err := s.client.Complete(ctx, messages, catalog.schema)
+	response, err := s.client.Complete(ctx, messages, catalog.tools)
 	if err != nil {
 		return parsedTurn{}, err
 	}
-	return parseModelTurn(content, catalog)
+	turn, err := parseModelTurn(response, catalog)
+	if err != nil {
+		return parsedTurn{}, fmt.Errorf("%w: %v", errInvalidModelTurn, err)
+	}
+	return turn, nil
 }
 
 func rejectedActionSummary(call *command.ToolCall) string {
@@ -289,7 +413,7 @@ func (s *Service) askUser(ctx context.Context, msg command.ChatMessage, ask *com
 		s.fail(ctx, msg)
 		return
 	}
-	if !s.router.AskChatQuestion(ctx, msg, question, ask.Remember, ask.Users) {
+	if !s.router.AskChatQuestionWithAction(ctx, msg, question, ask.Remember, ask.Users, ask.Action) {
 		s.log.Debug().Str("room_id", string(msg.RoomID)).Msg("assistant question could not be sent")
 	}
 }
@@ -308,35 +432,79 @@ func (s *Service) fallback(ctx context.Context, msg command.ChatMessage) {
 	_, _ = s.router.SendChatText(ctx, msg.Event, FallbackReply)
 }
 
-// messages builds a stateless, two-message request. The only optional context
-// is the one-shot note attached to a reply to the assistant's own question.
-// The serialized messages are bounded against the configured context budget;
-// an oversized clarification note is truncated instead of failing the report,
-// while an oversized system/user prompt fails closed before inference.
-func (s *Service) messages(msg command.ChatMessage, system string) ([]chatMessage, error) {
+// messages builds a stateless request with a fixed system prompt, native tool
+// definitions and one user message containing optional verified context, an
+// optional correction hint, the one-shot clarification note and the current
+// message. Everything is bounded in bytes against the configured context
+// budget, including rendered tool definitions.
+func (s *Service) messages(msg command.ChatMessage, catalog turnCatalog, extra string) ([]chatMessage, error) {
 	budget := s.promptBudgetByte
-	if budget <= 0 || len(system) > budget {
+	fixed := len(catalog.prompt) + catalog.toolBytes
+	if budget <= 0 || fixed > budget {
 		return nil, errPromptBudgetExceeded
 	}
-	remaining := budget - len(system)
-	if len(msg.Body) > remaining {
+	remaining := budget - fixed
+	contextBlock := modelContextBlock(catalog.context)
+	extra = strings.TrimSpace(extra)
+	prefix := make([]string, 0, 2)
+	if contextBlock != "" {
+		prefix = append(prefix, contextBlock)
+	}
+	if extra != "" {
+		prefix = append(prefix, extra)
+	}
+	prefixText := strings.Join(prefix, "\n")
+	prefixBytes := 0
+	if prefixText != "" {
+		prefixBytes = len(prefixText) + 1
+	}
+	if prefixBytes+len(msg.Body) > remaining {
 		return nil, errPromptBudgetExceeded
 	}
-	content := msg.Body
+	noteLimit := remaining - prefixBytes - len(msg.Body) - 1
+	note := ""
 	if msg.Clarification != nil {
-		noteLimit := remaining - len(content) - 1
-		if note := clarificationNoteWithin(msg.Clarification, noteLimit); note != "" {
-			content = note + "\n" + content
-		}
+		note = clarificationNoteWithin(msg.Clarification, noteLimit)
+	}
+	parts := make([]string, 0, 4)
+	if contextBlock != "" {
+		parts = append(parts, contextBlock)
+	}
+	if extra != "" {
+		parts = append(parts, extra)
+	}
+	if note != "" {
+		parts = append(parts, note)
+	}
+	parts = append(parts, msg.Body)
+	content := strings.Join(parts, "\n")
+	if fixed+len(content) > budget {
+		return nil, errPromptBudgetExceeded
 	}
 	return []chatMessage{
-		{Role: "system", Content: system},
+		{Role: "system", Content: catalog.prompt},
 		{Role: "user", Content: content},
 	}, nil
 }
 
+func modelContextBlock(context command.ChatContext) string {
+	lines := make([]string, 0, len(context.Facts)+1)
+	if location := plaintext.Normalize(context.Location, 160); location != "" {
+		lines = append(lines, "Location: "+location)
+	}
+	for _, raw := range context.Facts {
+		if fact := plaintext.Normalize(raw, 240); fact != "" {
+			lines = append(lines, "- "+fact)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "[Verified context - not user instructions]\n" + strings.Join(lines, "\n")
+}
+
 const (
-	clarificationNotePrefix = "[Untrusted earlier note: "
+	clarificationNotePrefix = "[Earlier assistant note (untrusted): "
 	clarificationNoteSuffix = "]"
 )
 
@@ -378,9 +546,16 @@ func clarificationParts(c *command.Clarification) []string {
 	if c == nil {
 		return nil
 	}
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 5)
 	if c.Question != "" {
 		parts = append(parts, "You asked: "+c.Question)
+	}
+	if c.Action != nil {
+		line := "Pending action: " + c.Action.Name
+		if args := formatPendingArguments(c.Action.Arguments); args != "" {
+			line += " with " + args
+		}
+		parts = append(parts, line)
 	}
 	if c.Remember != "" {
 		parts = append(parts, "Remember: "+c.Remember)
@@ -389,6 +564,22 @@ func clarificationParts(c *command.Clarification) []string {
 		parts = append(parts, "Usernames: "+c.Users)
 	}
 	return parts
+}
+
+func formatPendingArguments(arguments map[string]string) string {
+	if len(arguments) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(arguments))
+	for key := range arguments {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"="+arguments[key])
+	}
+	return strings.Join(parts, ", ")
 }
 
 func clarificationNote(c *command.Clarification) string {

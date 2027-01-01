@@ -24,24 +24,25 @@ import (
 // Host is a feature's scoped access to framework services. It intentionally
 // exposes no Matrix client, PocketBase app or raw transport methods.
 type Host struct {
-	key        string
-	log        zerolog.Logger
-	bot        *matrix.Bot
-	spacesSvc  *spaces.Service
-	store      *store.Store
-	registry   *Registry
-	bus        *events.Bus
-	rooms      *RoomsAPI
-	spaceAPI   *SpaceAPI
-	spaceLinks *SpaceLinksAPI
-	actions    *ActionsAPI
-	members    *MembersAPI
-	moderation *ModerationAPI
-	mu         sync.Mutex
-	commands   map[string]CommandSpec
-	groups     []CommandGroupSpec
-	triggers   []ChatTrigger
-	starters   []func(context.Context)
+	key         string
+	log         zerolog.Logger
+	bot         *matrix.Bot
+	spacesSvc   *spaces.Service
+	store       *store.Store
+	registry    *Registry
+	bus         *events.Bus
+	rooms       *RoomsAPI
+	spaceAPI    *SpaceAPI
+	spaceLinks  *SpaceLinksAPI
+	actions     *ActionsAPI
+	members     *MembersAPI
+	moderation  *ModerationAPI
+	mu          sync.Mutex
+	commands    map[string]CommandSpec
+	groups      []CommandGroupSpec
+	triggers    []ChatTrigger
+	chatContext ChatContextProvider
+	starters    []func(context.Context)
 }
 
 func newHost(key string, bot *matrix.Bot, sp *spaces.Service, fj *forcedjoin.Service, bus *events.Bus, st *store.Store, registry *Registry) *Host {
@@ -171,6 +172,22 @@ func (h *Host) RegisterFollowUp(handler FollowUpHandler) {
 // shorthand. Features use it to avoid counting commands as conversation.
 func (h *Host) IsCommandText(text string) bool {
 	return h.registry != nil && h.registry.IsCommandText(text)
+}
+
+// ChatContext registers this feature's read-only assistant context provider.
+// Providers run per candidate message and must only read live, already
+// authorized state without mutating Matrix, storage or discovery metadata.
+func (h *Host) ChatContext(provider ChatContextProvider) error {
+	if provider == nil {
+		return fmt.Errorf("feature %s: chat context provider is required", h.key)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.chatContext != nil {
+		return fmt.Errorf("feature %s: chat context provider already registered", h.key)
+	}
+	h.chatContext = provider
+	return nil
 }
 
 // ChatTrigger registers an additional assistant address trigger for this

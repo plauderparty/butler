@@ -15,6 +15,7 @@ import (
 	"github.com/plauderparty/butler/internal/framework"
 	"github.com/plauderparty/butler/internal/plaintext"
 	"github.com/plauderparty/butler/internal/richtext"
+	"github.com/plauderparty/butler/internal/spaces"
 )
 
 // Clarification bounds shared by the router (storage) and the assistant
@@ -24,6 +25,12 @@ const (
 	MaxClarificationRememberChars = 512
 	MaxClarificationUserChars     = framework.MaxParameterValueRunes
 	MaxClarificationUsersChars    = 1024
+
+	maxChatContextFacts      = 8
+	maxChatContextFactRunes  = 240
+	maxChatLocationRunes     = 160
+	maxChatContextRunes      = 1200
+	maxPendingActionArgRunes = 1024
 )
 
 var matrixUserIDPattern = regexp.MustCompile(`@([A-Za-z0-9._=+\-/]+):[A-Za-z0-9.\-]+(?::[0-9]+)?`)
@@ -45,7 +52,7 @@ func (r *Router) chatActorBase(roomID id.RoomID, actor id.UserID, isDM bool) boo
 }
 
 func (r *Router) ChatActorAllowed(ctx context.Context, roomID id.RoomID, actor id.UserID, isDM bool) bool {
-	if !r.chatActorBase(roomID, actor, isDM) {
+	if !r.chatActorBase(roomID, actor, isDM) || r.bot.IsProtectedRoom(roomID) || r.bot.IsProtectedUser(actor) {
 		return false
 	}
 	if isDM {
@@ -63,8 +70,12 @@ func (r *Router) ChatActorAllowed(ctx context.Context, roomID id.RoomID, actor i
 // A command is listed only when it is enabled for chat at this location and
 // the actor has at least one concrete, authorized target for it.
 func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
+	if msg.RoomID == "" || msg.Actor == "" || r.bot.IsProtectedRoom(msg.RoomID) || r.bot.IsProtectedUser(msg.Actor) {
+		return ChatView{}
+	}
 	var view ChatView
 	o := origin{Actor: msg.Actor, RoomID: msg.RoomID, IsDM: msg.IsDM}
+	view.Context = r.chatContext(ctx, msg)
 	for _, manifest := range r.registry.Features() {
 		if msg.Feature != "" && manifest.Key != msg.Feature {
 			continue
@@ -98,12 +109,87 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 			view.Commands = append(view.Commands, ChatCommand{
 				Feature:    manifest.Key,
 				Command:    resolved.ID(),
+				Summary:    resolved.Summary,
 				Parameters: append([]framework.Parameter(nil), resolved.Parameters...),
 				Model:      model,
 			})
 		}
 	}
 	return view
+}
+
+// chatContext builds the bounded, trusted context supplied to the assistant.
+// Facts come only from features whose chat policy allows this conversation;
+// protected rooms and users were already rejected by ChatView.
+func (r *Router) chatContext(ctx context.Context, msg ChatMessage) ChatContext {
+	context := ChatContext{Location: r.chatLocation(msg.RoomID, msg.IsDM)}
+	seen := make(map[string]bool)
+	used := 0
+	for _, manifest := range r.registry.Features() {
+		if msg.Feature != "" && manifest.Key != msg.Feature {
+			continue
+		}
+		if !manifest.Chat || !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
+			continue
+		}
+		provider, ok := r.registry.ChatContext(manifest.Key)
+		if !ok {
+			continue
+		}
+		facts := provider(ctx, framework.TargetQuery{
+			Actor: msg.Actor, SourceRoom: msg.RoomID, InDM: msg.IsDM,
+		})
+		for _, raw := range facts {
+			if len(context.Facts) >= maxChatContextFacts {
+				return context
+			}
+			fact := plaintext.Normalize(raw, maxChatContextFactRunes)
+			if fact == "" || seen[fact] {
+				continue
+			}
+			if used+utf8.RuneCountInString(fact) > maxChatContextRunes {
+				return context
+			}
+			seen[fact] = true
+			used += utf8.RuneCountInString(fact)
+			context.Facts = append(context.Facts, fact)
+		}
+	}
+	return context
+}
+
+func (r *Router) chatLocation(roomID id.RoomID, isDM bool) string {
+	if isDM {
+		return "Direct chat with Butler"
+	}
+	info, ok := r.bot.RoomInfo(roomID)
+	if !ok || r.bot.IsProtectedRoom(roomID) {
+		return ""
+	}
+	kind := "Room"
+	if info.IsSpace() {
+		kind = "Space"
+	}
+	label := plaintext.Normalize(framework.RoomLabel(info), maxChatLocationRunes)
+	if label == "" {
+		label = framework.KindLabel(spaces.KindFor(info))
+	}
+	location := kind + " \"" + label + "\""
+	if info.IsSpace() {
+		return location
+	}
+	for _, parentID := range r.spaces.VerifiedParents(roomID) {
+		parent, ok := r.selectableRoom(parentID)
+		if !ok || !parent.IsSpace() {
+			continue
+		}
+		parentLabel := plaintext.Normalize(framework.RoomLabel(parent), maxChatLocationRunes)
+		if parentLabel != "" {
+			location += " in Space \"" + parentLabel + "\""
+		}
+		break
+	}
+	return location
 }
 
 // resolveModelSpec applies a command's trusted, context-specific model
@@ -140,7 +226,7 @@ func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomI
 }
 
 func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
-	if !r.chatFeatureAllowed(manifest, roomID, isDM) {
+	if !manifest.Chat || !r.chatFeatureAllowed(manifest, roomID, isDM) {
 		return false
 	}
 	o := origin{Actor: actor, RoomID: roomID, IsDM: isDM}
@@ -151,6 +237,12 @@ func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Ma
 		if _, ok := r.chatPlan(ctx, o, manifest, spec, nil); ok {
 			return true
 		}
+	}
+	// A feature can still provide useful, trusted context (for example why an
+	// action is unavailable or how an owner can enable it) even when the actor
+	// has no currently runnable command in this conversation.
+	if provider, ok := r.registry.ChatContext(manifest.Key); ok {
+		return len(provider(ctx, framework.TargetQuery{Actor: actor, SourceRoom: roomID, InDM: isDM})) > 0
 	}
 	return false
 }
@@ -226,7 +318,8 @@ func (r *Router) chatMessage(ctx context.Context, evt *event.Event, expandedBody
 		Event: evt, RoomID: evt.RoomID, Actor: evt.Sender, Body: text, Length: length,
 		IsDM: isDM, Received: r.now(), Feature: featureScope,
 	}
-	if len(r.ChatView(ctx, msg).Commands) == 0 {
+	view := r.ChatView(ctx, msg)
+	if len(view.Commands) == 0 && len(view.Context.Facts) == 0 {
 		return ChatMessage{}, false
 	}
 	return msg, true
@@ -254,9 +347,13 @@ func (r *Router) followUpMessage(evt *event.Event, expandedBody string, isDM boo
 	if !ok || flow.surface != surfaceAssistant {
 		return ChatMessage{}, false
 	}
+	feature := flow.feature
+	if flow.kind == pendingClarify && flow.clarification.Action != nil && flow.clarification.Action.Feature != "" {
+		feature = flow.clarification.Action.Feature
+	}
 	msg := ChatMessage{
 		Event: evt, RoomID: evt.RoomID, Actor: evt.Sender, Body: text, Length: length,
-		IsDM: isDM, Received: r.now(), Feature: flow.feature,
+		IsDM: isDM, Received: r.now(), Feature: feature,
 	}
 	if flow.kind == pendingClarify {
 		clarification := flow.clarification
@@ -348,33 +445,53 @@ func (r *Router) SubmitToolCall(ctx context.Context, msg ChatMessage, call ToolC
 	return r.submitChatTarget(ctx, msg, prep.manifest, prep.spec, prep.args, prep.plan.target)
 }
 
+// ToolProposalRejection is a safe, non-sensitive reason category returned by
+// ValidateToolProposal for one bounded correction turn. It never contains
+// permission internals, target names or handler details.
+type ToolProposalRejection string
+
+const (
+	ProposalRejectedInvalidAction    ToolProposalRejection = "invalid_action"
+	ProposalRejectedUnavailable      ToolProposalRejection = "unavailable_here"
+	ProposalRejectedInvalidArguments ToolProposalRejection = "invalid_arguments"
+	ProposalRejectedNotAllowed       ToolProposalRejection = "not_allowed"
+	ProposalRejectedPrecondition     ToolProposalRejection = "precondition_failed"
+)
+
 // ValidateToolProposal performs the non-mutating structural checks used by the
 // assistant before a proposed action is submitted. It shares preparation with
 // SubmitToolCall and never sends a reply or runs a handler. The caller may use
-// a false result for one bounded corrective model turn; submission repeats the
-// preparation and execution still revalidates authorization.
-func (r *Router) ValidateToolProposal(ctx context.Context, msg ChatMessage, call ToolCall) bool {
+// a non-empty rejection for one bounded corrective model turn; submission
+// repeats preparation and execution still revalidates authorization.
+func (r *Router) ValidateToolProposal(ctx context.Context, msg ChatMessage, call ToolCall) ToolProposalRejection {
 	prep := r.prepareToolCall(ctx, msg, call)
 	if prep.problem != "" {
-		return false
+		if prep.rejection != "" {
+			return prep.rejection
+		}
+		return ProposalRejectedInvalidAction
 	}
 	if prep.plan.needsChoice {
-		return true
+		return ""
 	}
 	role, problem := r.authorizationError(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, surfaceAssistant)
 	if problem != "" {
-		return false
+		return ProposalRejectedNotAllowed
 	}
-	return r.runPreflight(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, role) == nil
+	if err := r.runPreflight(ctx, prep.o, prep.manifest, prep.spec, prep.plan.target, prep.args, role); err != nil {
+		return ProposalRejectedPrecondition
+	}
+	return ""
 }
 
 type preparedToolCall struct {
-	o        origin
-	manifest framework.Manifest
-	spec     framework.CommandSpec
-	args     framework.Arguments
-	plan     targetPlan
-	problem  string
+	o         origin
+	manifest  framework.Manifest
+	spec      framework.CommandSpec
+	args      framework.Arguments
+	plan      targetPlan
+	problem   string
+	rejection ToolProposalRejection
 }
 
 // prepareToolCall is the single structural preparation shared by validation
@@ -383,26 +500,26 @@ type preparedToolCall struct {
 func (r *Router) prepareToolCall(ctx context.Context, msg ChatMessage, call ToolCall) preparedToolCall {
 	o, ok := r.originForMessage(msg)
 	if !ok {
-		return preparedToolCall{problem: "That command is not available."}
+		return preparedToolCall{problem: "That command is not available.", rejection: ProposalRejectedInvalidAction}
 	}
 	if msg.Feature != "" && call.Feature != msg.Feature {
-		return preparedToolCall{problem: "That feature is not available in this conversation."}
+		return preparedToolCall{problem: "That feature is not available in this conversation.", rejection: ProposalRejectedUnavailable}
 	}
 	spec, manifest, ok := r.registry.Command(call.Command)
 	if !ok || manifest.Key != call.Feature {
-		return preparedToolCall{problem: "That command is not available."}
+		return preparedToolCall{problem: "That command is not available.", rejection: ProposalRejectedInvalidAction}
 	}
 	spec, ok = r.resolveModelSpec(ctx, o, manifest, spec)
 	if !ok {
-		return preparedToolCall{problem: "That command is not available to you here."}
+		return preparedToolCall{problem: "That command is not available to you here.", rejection: ProposalRejectedUnavailable}
 	}
 	args, err := spec.ValidateArguments(call.Arguments)
 	if err != nil {
-		return preparedToolCall{problem: "Invalid arguments: " + err.Error()}
+		return preparedToolCall{problem: "Invalid arguments: " + err.Error(), rejection: ProposalRejectedInvalidArguments}
 	}
 	plan, ok := r.chatPlan(ctx, o, manifest, spec, args)
 	if !ok {
-		return preparedToolCall{problem: "That command is not available to you here."}
+		return preparedToolCall{problem: "That command is not available to you here.", rejection: ProposalRejectedUnavailable}
 	}
 	return preparedToolCall{o: o, manifest: manifest, spec: spec, args: args, plan: plan}
 }
@@ -473,6 +590,14 @@ func (r *Router) submitChatTarget(ctx context.Context, msg ChatMessage, manifest
 // earlier pending prompt for the same actor and room. The note is untrusted
 // model output; it is never executed and never grants authority.
 func (r *Router) AskChatQuestion(ctx context.Context, msg ChatMessage, question, remember, users string) bool {
+	return r.AskChatQuestionWithAction(ctx, msg, question, remember, users, nil)
+}
+
+// AskChatQuestionWithAction stores an optional structured pending action next
+// to the question so the next turn can complete the same intent without
+// relying on free-text recall. The action is prompt context only and is
+// revalidated when any proposal reaches the command boundary.
+func (r *Router) AskChatQuestionWithAction(ctx context.Context, msg ChatMessage, question, remember, users string, action *PendingAction) bool {
 	if _, ok := r.originForMessage(msg); !ok {
 		return false
 	}
@@ -484,11 +609,16 @@ func (r *Router) AskChatQuestion(ctx context.Context, msg ChatMessage, question,
 		Question: question,
 		Remember: cleanClarificationRemember(remember),
 		Users:    normalizeClarificationUsers(users),
+		Action:   cleanPendingAction(action),
+	}
+	feature := msg.Feature
+	if clarification.Action != nil && clarification.Action.Feature != "" {
+		feature = clarification.Action.Feature
 	}
 	key := pendingKey{room: msg.RoomID, actor: msg.Actor}
 	if !r.setPending(key, pendingFlow{
 		kind: pendingClarify, surface: surfaceAssistant,
-		feature: msg.Feature, clarification: clarification,
+		feature: feature, clarification: clarification,
 		expires: r.now().Add(pendingTTL),
 	}) {
 		_, sent := r.send(ctx, msg.Event, "Too many pending requests. Finish or cancel an earlier request first.", surfaceAssistant.origin())
@@ -499,6 +629,35 @@ func (r *Router) AskChatQuestion(ctx context.Context, msg ChatMessage, question,
 		r.clearClarification(key, clarification)
 	}
 	return sent
+}
+
+// cleanPendingAction detaches and bounds the optional pending action. Values
+// are model-proposed and remain untrusted; only names, keys and bounded
+// strings are kept here and execution still runs full validation.
+func cleanPendingAction(action *PendingAction) *PendingAction {
+	if action == nil || action.Name == "" || action.Feature == "" || action.Command == "" {
+		return nil
+	}
+	clean := &PendingAction{
+		Name:    plaintext.Normalize(action.Name, framework.MaxModelActionNameLength),
+		Feature: plaintext.Normalize(action.Feature, framework.MaxParameterValueRunes),
+		Command: plaintext.Normalize(action.Command, framework.MaxParameterValueRunes),
+	}
+	if clean.Name == "" || clean.Feature == "" || clean.Command == "" {
+		return nil
+	}
+	if len(action.Arguments) > 0 {
+		clean.Arguments = make(map[string]string, len(action.Arguments))
+		for key, value := range action.Arguments {
+			key = plaintext.Normalize(key, framework.MaxParameterValueRunes)
+			value = plaintext.Normalize(value, maxPendingActionArgRunes)
+			if key == "" || value == "" {
+				continue
+			}
+			clean.Arguments[key] = value
+		}
+	}
+	return clean
 }
 
 func cleanClarificationRemember(text string) string {

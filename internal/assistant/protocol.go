@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -30,16 +29,203 @@ type parsedTurn struct {
 	Action *command.ToolCall
 	Ask    *command.Clarification
 	Reply  string
+	Help   bool
 }
 
-// parseModelTurn accepts only one explicit protocol branch. Structured action
-// calls are the sole way model output can reach SubmitToolCall; action-like
-// prose in a reply is rejected rather than reinterpreted or sent to chat.
-func parseModelTurn(content string, catalog turnCatalog) (parsedTurn, error) {
-	content = strings.TrimSpace(content)
+// parseModelTurn accepts one explicit branch from the model: a native tool
+// call, one ask_user call, or a plain conversational reply. The legacy JSON
+// envelope is still accepted as a constrained fallback when the server returns
+// JSON content instead of tool_calls, but it is never advertised to the model.
+func parseModelTurn(response modelResponse, catalog turnCatalog) (parsedTurn, error) {
+	content := strings.TrimSpace(response.Content)
+	if len(response.ToolCalls) > 0 {
+		if content != "" {
+			return parsedTurn{}, errors.New("model returned both text and a tool call")
+		}
+		if len(response.ToolCalls) != 1 {
+			return parsedTurn{}, errors.New("model must return exactly one tool call")
+		}
+		call := response.ToolCalls[0]
+		if call.Type != "" && call.Type != "function" {
+			return parsedTurn{}, errors.New("model returned an unsupported tool call type")
+		}
+		name := strings.TrimSpace(call.Function.Name)
+		if name == "" {
+			return parsedTurn{}, errors.New("model tool call is missing a name")
+		}
+		if name == toolNameAskUser {
+			return parseNativeAsk(call.Function.Arguments, catalog)
+		}
+		if name == toolNameHelp {
+			arguments, err := decodeArgumentsObject(call.Function.Arguments)
+			if err != nil || len(arguments) != 0 {
+				return parsedTurn{}, errors.New("butler_help does not accept arguments")
+			}
+			return parsedTurn{Help: true}, nil
+		}
+		entry, ok := catalog.byName[name]
+		if !ok {
+			return parsedTurn{}, errors.New("model selected an unknown action")
+		}
+		arguments, err := decodeArgumentsObject(call.Function.Arguments)
+		if err != nil {
+			return parsedTurn{}, err
+		}
+		action, err := parseActionArguments(entry, arguments, false)
+		if err != nil {
+			return parsedTurn{}, err
+		}
+		return parsedTurn{Action: action}, nil
+	}
 	if content == "" {
 		return parsedTurn{}, errors.New("model returned empty content")
 	}
+	if strings.HasPrefix(content, "{") {
+		return parseLegacyModelTurn(content, catalog)
+	}
+	if replyLooksLikeAction(content, catalog) {
+		return parsedTurn{}, errors.New("model returned an action as text instead of a tool call")
+	}
+	return parsedTurn{Reply: content}, nil
+}
+
+func parseNativeAsk(raw json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
+	arguments, err := decodeArgumentsObject(raw)
+	if err != nil {
+		return parsedTurn{}, err
+	}
+	if err := rejectUnknownKeys(arguments, "question", "action", "args", "remember", "users"); err != nil {
+		return parsedTurn{}, err
+	}
+	question, err := decodeJSONString(arguments["question"])
+	if err != nil || strings.TrimSpace(question) == "" {
+		return parsedTurn{}, errors.New("model question is empty")
+	}
+	ask := &command.Clarification{Question: question}
+	if rawRemember, exists := arguments["remember"]; exists {
+		value, err := decodeJSONString(rawRemember)
+		if err != nil {
+			return parsedTurn{}, errors.New("model clarification note must be a string")
+		}
+		ask.Remember = value
+	}
+	if rawUsers, exists := arguments["users"]; exists {
+		value, err := decodeJSONString(rawUsers)
+		if err != nil {
+			return parsedTurn{}, errors.New("model clarification users must be a string")
+		}
+		ask.Users = value
+	}
+	if rawAction, exists := arguments["action"]; exists {
+		name, err := decodeJSONString(rawAction)
+		if err != nil || strings.TrimSpace(name) == "" {
+			return parsedTurn{}, errors.New("model pending action must be a non-empty string")
+		}
+		entry, ok := catalog.byName[strings.TrimSpace(name)]
+		if !ok {
+			return parsedTurn{}, errors.New("model pending action is unknown")
+		}
+		partial := map[string]json.RawMessage{}
+		if rawArgs, hasArgs := arguments["args"]; hasArgs {
+			partial, err = decodeArgumentsObject(rawArgs)
+			if err != nil {
+				return parsedTurn{}, errors.New("model pending action arguments must be an object")
+			}
+		}
+		action, err := parseActionArguments(entry, partial, true)
+		if err != nil {
+			return parsedTurn{}, err
+		}
+		ask.Action = &command.PendingAction{
+			Name:      entry.item.Model.Name,
+			Feature:   entry.item.Feature,
+			Command:   entry.item.Command,
+			Arguments: action.Arguments,
+		}
+	} else if _, hasArgs := arguments["args"]; hasArgs {
+		return parsedTurn{}, errors.New("model supplied pending arguments without a pending action")
+	}
+	return parsedTurn{Ask: ask}, nil
+}
+
+func parseActionArguments(entry catalogCommand, given map[string]json.RawMessage, partial bool) (*command.ToolCall, error) {
+	action := &command.ToolCall{
+		Feature: entry.item.Feature, Command: entry.item.Command,
+		Arguments: make(map[string]string),
+	}
+	if len(entry.item.Parameters) == 0 && len(given) > 0 {
+		return nil, errors.New("model supplied arguments for a zero-argument action")
+	}
+	params := make(map[string]framework.Parameter, len(entry.item.Parameters))
+	for _, p := range entry.item.Parameters {
+		params[p.Name] = p
+	}
+	for key, rawValue := range given {
+		param, exists := params[key]
+		if !exists {
+			return nil, errors.New("model supplied an unknown action argument")
+		}
+		value, err := decodeJSONString(rawValue)
+		if err != nil || strings.TrimSpace(value) == "" {
+			return nil, errors.New("model action argument must be a non-empty string")
+		}
+		value = strings.TrimSpace(value)
+		if len(param.Values) > 0 {
+			canonical := ""
+			for _, allowed := range param.Values {
+				if strings.EqualFold(allowed, value) {
+					canonical = allowed
+					break
+				}
+			}
+			if canonical == "" {
+				return nil, errors.New("model action argument is outside its allowed values")
+			}
+			value = canonical
+		}
+		action.Arguments[key] = value
+	}
+	if !partial {
+		for _, p := range entry.item.Parameters {
+			if p.Required {
+				if _, exists := action.Arguments[p.Name]; !exists {
+					return nil, errors.New("model action is missing a required argument")
+				}
+			}
+		}
+	}
+	return action, nil
+}
+
+// decodeArgumentsObject accepts both a JSON object and a JSON string containing
+// an object, because llama.cpp chat templates differ in how they encode tool
+// call arguments.
+func decodeArgumentsObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]json.RawMessage{}, nil
+	}
+	if trimmed[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(trimmed, &encoded); err != nil {
+			return nil, errors.New("model tool arguments must be a JSON object")
+		}
+		if strings.TrimSpace(encoded) == "" {
+			return map[string]json.RawMessage{}, nil
+		}
+		trimmed = []byte(encoded)
+	}
+	object, err := decodeJSONObject(trimmed)
+	if err != nil {
+		return nil, errors.New("model tool arguments must be a JSON object")
+	}
+	return object, nil
+}
+
+// parseLegacyModelTurn retains constrained-JSON compatibility for servers or
+// tests that return the older envelope as message content. It is never part of
+// the model-facing instruction or tool catalog.
+func parseLegacyModelTurn(content string, catalog turnCatalog) (parsedTurn, error) {
 	raw, err := decodeJSONObject([]byte(content))
 	if err != nil {
 		return parsedTurn{}, fmt.Errorf("decode model response: %w", err)
@@ -57,15 +243,15 @@ func parseModelTurn(content string, catalog turnCatalog) (parsedTurn, error) {
 		return parsedTurn{}, errors.New("model response must contain exactly one of do, ask or say")
 	}
 	if hasDo {
-		return parseModelAction(raw, catalog)
+		return parseLegacyAction(raw, catalog)
 	}
 	if hasAsk {
-		return parseModelQuestion(raw)
+		return parseLegacyQuestion(raw)
 	}
-	return parseModelReply(raw, catalog)
+	return parseLegacyReply(raw, catalog)
 }
 
-func parseModelAction(raw map[string]json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
+func parseLegacyAction(raw map[string]json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
 	if err := rejectUnknownKeys(raw, protocolDo, protocolArgs); err != nil {
 		return parsedTurn{}, err
 	}
@@ -77,48 +263,21 @@ func parseModelAction(raw map[string]json.RawMessage, catalog turnCatalog) (pars
 	if !ok {
 		return parsedTurn{}, errors.New("model selected an unknown action")
 	}
-	action := &command.ToolCall{
-		Feature: entry.item.Feature, Command: entry.item.Command,
-		Arguments: make(map[string]string),
-	}
+	arguments := map[string]json.RawMessage{}
 	if rawArgs, exists := raw[protocolArgs]; exists {
-		if len(entry.item.Parameters) == 0 {
-			return parsedTurn{}, errors.New("model supplied arguments for a zero-argument action")
-		}
-		given, err := decodeJSONObject(rawArgs)
+		arguments, err = decodeJSONObject(rawArgs)
 		if err != nil {
 			return parsedTurn{}, errors.New("model action arguments must be an object")
 		}
-		params := make(map[string]framework.Parameter, len(entry.item.Parameters))
-		for _, p := range entry.item.Parameters {
-			params[p.Name] = p
-		}
-		for key, rawValue := range given {
-			param, exists := params[key]
-			if !exists {
-				return parsedTurn{}, errors.New("model supplied an unknown action argument")
-			}
-			value, err := decodeJSONString(rawValue)
-			if err != nil || strings.TrimSpace(value) == "" {
-				return parsedTurn{}, errors.New("model action argument must be a non-empty string")
-			}
-			if len(param.Values) > 0 && !slices.Contains(param.Values, value) {
-				return parsedTurn{}, errors.New("model action argument is outside its allowed values")
-			}
-			action.Arguments[key] = value
-		}
 	}
-	for _, p := range entry.item.Parameters {
-		if p.Required {
-			if _, exists := action.Arguments[p.Name]; !exists {
-				return parsedTurn{}, errors.New("model action is missing a required argument")
-			}
-		}
+	action, err := parseActionArguments(entry, arguments, false)
+	if err != nil {
+		return parsedTurn{}, err
 	}
 	return parsedTurn{Action: action}, nil
 }
 
-func parseModelQuestion(raw map[string]json.RawMessage) (parsedTurn, error) {
+func parseLegacyQuestion(raw map[string]json.RawMessage) (parsedTurn, error) {
 	if err := rejectUnknownKeys(raw, protocolAsk, protocolRemember, protocolUsers); err != nil {
 		return parsedTurn{}, err
 	}
@@ -144,7 +303,7 @@ func parseModelQuestion(raw map[string]json.RawMessage) (parsedTurn, error) {
 	return parsedTurn{Ask: ask}, nil
 }
 
-func parseModelReply(raw map[string]json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
+func parseLegacyReply(raw map[string]json.RawMessage, catalog turnCatalog) (parsedTurn, error) {
 	if err := rejectUnknownKeys(raw, protocolSay); err != nil {
 		return parsedTurn{}, err
 	}

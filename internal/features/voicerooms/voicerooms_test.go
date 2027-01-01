@@ -407,7 +407,7 @@ func TestCreateModelRequiresAndGuidesVisibility(t *testing.T) {
 		t.Fatal("create command lacks model metadata")
 	}
 	description := createSpec.Model.Description
-	for _, want := range []string{"ask private or public", "invitees imply private", "default public"} {
+	for _, want := range []string{"temporary room", "without visibility, use private", "use ask_user", "public or private"} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("model description missing %q: %s", want, description)
 		}
@@ -1313,5 +1313,81 @@ func TestModelCapabilitiesFollowConfigurationState(t *testing.T) {
 	}
 	if len(targets) != 1 || targets[0].ID != fx.root {
 		t.Fatalf("configured targets = %+v, want only parent Space %s", targets, fx.root)
+	}
+}
+
+func TestChatContextAndApplicabilityReflectLiveVoiceState(t *testing.T) {
+	fx := newFixture(t, 12, false)
+	ctx := context.Background()
+	query := func(room id.RoomID) framework.TargetQuery {
+		return framework.TargetQuery{Actor: fx.alice, SourceRoom: room}
+	}
+	facts := strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
+	if !strings.Contains(facts, "cannot be created here") {
+		t.Fatalf("unconfigured context facts = %q", facts)
+	}
+	if fx.f.createApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("create was applicable before configuration")
+	}
+	if fx.f.inviteApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		fx.f.moveApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		fx.f.closeApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("room management was applicable without a room")
+	}
+
+	fx.configure(t, "")
+	facts = strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
+	for _, want := range []string{"request channel", "do not currently have a temporary voice room"} {
+		if !strings.Contains(facts, want) {
+			t.Fatalf("configured context facts missing %q: %q", want, facts)
+		}
+	}
+	if !fx.f.createApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("create was not applicable in a configured request channel")
+	}
+	if fx.f.inviteApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		fx.f.moveApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		fx.f.closeApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("room management was applicable before creating a room")
+	}
+
+	if _, err := createForTest(fx.f, ctx, userCtx(fx.alice, fx.global, map[string]string{
+		"visibility": "private", "subspace": "Gaming",
+	})); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	facts = strings.Join(fx.f.chatContext(ctx, query(fx.global)), " | ")
+	for _, want := range []string{"You have active temporary voice room", "visibility: private", "request channel"} {
+		if !strings.Contains(facts, want) {
+			t.Fatalf("owned-room context missing %q: %q", want, facts)
+		}
+	}
+	if fx.f.createApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("create stayed applicable for an owner with an active room")
+	}
+	if !fx.f.inviteApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		!fx.f.moveApplicable(ctx, userCtx(fx.alice, fx.global, nil)) ||
+		!fx.f.closeApplicable(ctx, userCtx(fx.alice, fx.global, nil)) {
+		t.Fatal("owned-room management was not applicable")
+	}
+	if fx.f.inviteApplicable(ctx, userCtx(fx.bob, fx.global, nil)) ||
+		fx.f.closeApplicable(ctx, userCtx(fx.bob, fx.global, nil)) {
+		t.Fatal("another member was offered management of the owner's room")
+	}
+
+	dmFacts := strings.Join(fx.f.chatContext(ctx, framework.TargetQuery{
+		Actor: fx.alice, SourceRoom: id.RoomID("!dm:test"), InDM: true,
+	}), " | ")
+	if !strings.Contains(dmFacts, "not in a direct chat") {
+		t.Fatalf("DM context facts = %q", dmFacts)
+	}
+	// A protected room is never described by the provider.
+	protected := id.RoomID("!protected-voice:test")
+	testsupport.Room(t, fx.fx.Bot, protected, "Protected", "room", event.JoinRuleInvite, fx.owner,
+		map[id.UserID]int{fx.owner: 100, fx.fx.Bot.UserID(): 100, "@conduit:test": 100})
+	if facts := fx.f.chatContext(ctx, framework.TargetQuery{
+		Actor: fx.alice, SourceRoom: protected,
+	}); len(facts) != 0 {
+		t.Fatalf("protected room context leaked: %+v", facts)
 	}
 }

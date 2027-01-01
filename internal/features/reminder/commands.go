@@ -23,12 +23,13 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Applicable: f.setApplicable, Preflight: f.preflightSet,
 			Model: &framework.ModelHint{
 				Name:        "reminder_set",
-				Description: "Set the requesting user's reminder in this conversation (1m to 24h, one active reminder, five-minute cooldown)",
+				Description: "Set the user's reminder in this conversation for 1 minute to 24 hours from now (one active reminder, five-minute cooldown).",
+				Examples:    []string{"remind me in 10 minutes to call mom", "set a reminder for 1 hour"},
 				Priority:    framework.ModelPriorityCommon,
 			},
 			Parameters: []framework.Parameter{
-				{Name: "duration", Summary: "Duration such as 10m, 90s or 1h30m", Type: framework.ParameterWord, Required: true},
-				{Name: "content", Summary: "Optional reminder text (at most 500 characters)", Type: framework.ParameterText},
+				{Name: "duration", Summary: "Duration such as 10m, 90s or 1h30m", ModelSummary: "When to remind the user, such as 10m, 90s or 1h30m.", Type: framework.ParameterWord, Required: true},
+				{Name: "content", Summary: "Optional reminder text (at most 500 characters)", ModelSummary: "Optional reminder message text to show when the reminder fires.", Type: framework.ParameterText},
 			},
 			Handler: f.cmdSet,
 		},
@@ -43,7 +44,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Applicable: f.cancelApplicable, Preflight: f.preflightCancel,
 			Model: &framework.ModelHint{
 				Name:        "reminder_cancel",
-				Description: "Cancel the requesting user's active reminder",
+				Description: "Cancel the user's active reminder in this conversation.",
+				Examples:    []string{"cancel my reminder", "remove my reminder"},
 				Priority:    framework.ModelPriorityCommon,
 			},
 			Handler: f.cmdCancel,
@@ -54,7 +56,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Applicable: f.scopeApplicable,
 			Model: &framework.ModelHint{
 				Name:        "reminder_list",
-				Description: "List active reminders for an administered room or Space (direct chat only)",
+				Description: "List active reminders for an administered room or Space (direct chat only).",
+				Examples:    []string{"show reminders in this Space"},
 			},
 			Handler: f.cmdList,
 		},
@@ -65,10 +68,11 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Applicable: f.scopeApplicable, Preflight: f.preflightRemove,
 			Model: &framework.ModelHint{
 				Name:        "reminder_remove",
-				Description: "Remove one or more users' active reminders in an administered room or Space (direct chat only)",
+				Description: "Remove active reminders for one or more users in an administered room or Space (direct chat only).",
+				Examples:    []string{"remove alice's reminder"},
 			},
 			Parameters: []framework.Parameter{
-				{Name: "users", Summary: "Users whose reminders to remove", Type: framework.ParameterList, Required: true},
+				{Name: "users", Summary: "Users whose reminders to remove", ModelSummary: "Users whose reminders to remove, as a comma-separated list of usernames.", Type: framework.ParameterList, Required: true},
 			},
 			Handler: f.cmdRemove,
 		},
@@ -79,7 +83,8 @@ func (f *Feature) commands() []framework.CommandSpec {
 			Applicable: f.scopeApplicable, Preflight: f.preflightClear,
 			Model: &framework.ModelHint{
 				Name:        "reminder_clear",
-				Description: "Remove every active reminder in an administered room or Space (direct chat only)",
+				Description: "Remove every active reminder in an administered room or Space (direct chat only).",
+				Examples:    []string{"clear all reminders in this room"},
 			},
 			Handler: f.cmdClear,
 		},
