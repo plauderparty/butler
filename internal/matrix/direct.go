@@ -4,9 +4,11 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -15,7 +17,7 @@ import (
 
 // classifyDirectRoom restores the common two-person direct-chat shape when
 // m.direct account data is absent and the invite's is_direct flag was lost
-// after the room joined. It only marks unnamed invite-only rooms with no Space
+// after the room joined. It only marks invite-only rooms with no Space
 // relation and exactly Butler plus one other joined member; once detected the
 // marker remains part of the disposable room projection.
 func (b *Bot) classifyDirectRoom(roomID id.RoomID) {
@@ -72,9 +74,9 @@ func (b *Bot) classifyDirectRoom(roomID id.RoomID) {
 // m.direct account data so the marker survives restarts and room metadata
 // refreshes, matching how Matrix clients persist direct chats.
 func (b *Bot) rememberDirectInvite(evt *event.Event) {
-	if evt == nil || evt.RoomID == "" || evt.StateKey == nil || *evt.StateKey != string(b.UserID()) ||
-		evt.Sender == b.UserID() || evt.Content.AsMember().Membership != event.MembershipInvite ||
-		!evt.Content.AsMember().IsDirect {
+	if evt == nil || evt.Type != event.StateMember || evt.RoomID == "" || evt.StateKey == nil ||
+		*evt.StateKey != string(b.UserID()) || evt.Sender == b.UserID() ||
+		evt.Content.AsMember().Membership != event.MembershipInvite || !evt.Content.AsMember().IsDirect {
 		return
 	}
 	b.rememberDirectChat(evt.RoomID, evt.Sender)
@@ -85,21 +87,19 @@ func (b *Bot) rememberDirectChat(roomID id.RoomID, peer id.UserID) {
 		return
 	}
 	b.directMu.Lock()
-	if b.directRooms[roomID] {
+	if _, exists := b.directRooms[roomID]; exists {
 		b.directMu.Unlock()
 		return
 	}
 	if b.directRooms == nil {
-		b.directRooms = make(map[id.RoomID]bool)
+		b.directRooms = make(map[id.RoomID]id.UserID)
 	}
-	if b.directPeers == nil {
-		b.directPeers = make(map[id.RoomID]id.UserID)
-	}
-	b.directRooms[roomID] = true
-	b.directPeers[roomID] = peer
+	b.directRooms[roomID] = peer
 	chats := make(map[string][]id.RoomID)
-	for knownRoom, knownPeer := range b.directPeers {
-		chats[string(knownPeer)] = append(chats[string(knownPeer)], knownRoom)
+	for knownRoom, knownPeer := range b.directRooms {
+		if knownPeer != "" {
+			chats[string(knownPeer)] = append(chats[string(knownPeer)], knownRoom)
+		}
 	}
 	b.directMu.Unlock()
 	b.mutateRoom(roomID, func(info *RoomInfo) {
@@ -119,4 +119,80 @@ func (b *Bot) rememberDirectChat(roomID id.RoomID, peer id.UserID) {
 			b.log.Debug().Err(err).Str("room_id", string(roomID)).Msg("failed to persist m.direct account data")
 		}
 	}()
+}
+
+func (b *Bot) handleAccountData(evt *event.Event) {
+	if evt.Type != event.AccountDataDirectChats || evt.Content.Raw == nil {
+		return
+	}
+	b.applyDirectChatsRaw(evt.Content.Raw)
+}
+
+// loadDirectChats reads Butler's own m.direct account data before room
+// projections are rebuilt from homeserver state. Missing or malformed account
+// data is non-fatal; sync may deliver it later and structural DM detection
+// still runs after member caches are loaded.
+func (b *Bot) loadDirectChats(ctx context.Context) {
+	cli := b.Client()
+	if cli == nil {
+		return
+	}
+	var raw map[string]any
+	loadCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := cli.GetAccountData(loadCtx, event.AccountDataDirectChats.Type, &raw)
+	if err != nil {
+		if !errors.Is(err, mautrix.MNotFound) {
+			b.log.Debug().Err(err).Msg("failed to load m.direct account data")
+		}
+		return
+	}
+	b.applyDirectChatsRaw(raw)
+}
+
+func (b *Bot) applyDirectChatsRaw(raw map[string]any) {
+	next := make(map[id.RoomID]id.UserID)
+	for key, value := range raw {
+		rooms, ok := value.([]any)
+		if !ok {
+			// Malformed m.direct must not clear existing DM markers.
+			return
+		}
+		for _, rawRoom := range rooms {
+			room, ok := rawRoom.(string)
+			if !ok {
+				return
+			}
+			if room != "" {
+				next[id.RoomID(room)] = id.UserID(key)
+			}
+		}
+	}
+	b.directMu.Lock()
+	b.directRooms = next
+	b.directMu.Unlock()
+	// Matrix account data is current state, not a separate durable list. Apply
+	// it directly to known room projections and let later room events update
+	// rooms discovered after this account-data event.
+	b.roomsMu.Lock()
+	for roomID, info := range b.rooms {
+		if _, direct := next[roomID]; direct {
+			info.IsDirect = true
+			if info.Type == "" || info.Type == pb.RoomTypeRoom {
+				info.Type = pb.RoomTypeDM
+			}
+		} else if info.IsDirect && info.Type == pb.RoomTypeDM {
+			info.IsDirect = false
+			info.Type = pb.RoomTypeRoom
+		}
+	}
+	b.roomsMu.Unlock()
+}
+
+// IsDirectRoom reports whether the bot's direct-chat markers include roomID.
+func (b *Bot) IsDirectRoom(roomID id.RoomID) bool {
+	b.directMu.RLock()
+	defer b.directMu.RUnlock()
+	_, ok := b.directRooms[roomID]
+	return ok
 }

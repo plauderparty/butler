@@ -63,8 +63,7 @@ type Bot struct {
 
 	protectedUsers  []id.UserID
 	directMu        sync.RWMutex
-	directRooms     map[id.RoomID]bool
-	directPeers     map[id.RoomID]id.UserID
+	directRooms     map[id.RoomID]id.UserID
 	roomsMu         sync.RWMutex
 	rooms           map[id.RoomID]*RoomInfo
 	members         map[id.RoomID]map[id.UserID]MemberState
@@ -130,8 +129,7 @@ func New(cfg *config.Config, app core.App, log zerolog.Logger) (*Bot, error) {
 		app:             app,
 		log:             logger,
 		settings:        settings,
-		directRooms:     make(map[id.RoomID]bool),
-		directPeers:     make(map[id.RoomID]id.UserID),
+		directRooms:     make(map[id.RoomID]id.UserID),
 		rooms:           make(map[id.RoomID]*RoomInfo),
 		members:         make(map[id.RoomID]map[id.UserID]MemberState),
 		membersComplete: make(map[id.RoomID]bool),
