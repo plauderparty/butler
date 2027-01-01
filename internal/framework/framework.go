@@ -47,6 +47,11 @@ type Manifest struct {
 	// ChannelAccess controls whether the feature is available in channels by
 	// default or only after an owner adds an explicit channel policy.
 	ChannelAccess ChannelAccess
+	// RequiresEnable makes the feature opt-in per target: outside Butler's
+	// direct chat (and before delivering scheduled messages) the feature is
+	// unavailable until an owner enables it for the governing Space or
+	// standalone room. Missing settings mean disabled.
+	RequiresEnable bool
 }
 
 // ChannelAccess determines the default channel-policy behavior. Channel

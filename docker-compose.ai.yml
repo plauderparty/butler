@@ -7,7 +7,7 @@
 # dedicated "ai" network; explicit !butler commands keep working if the model
 # is downloading, restarting or unavailable.
 x-ai-context-env: &ai-context-env
-  AI_CHAT_CONTEXT_TOKENS: ${AI_CHAT_CONTEXT_TOKENS:-16384}
+  AI_CHAT_CONTEXT_TOKENS: ${AI_CHAT_CONTEXT_TOKENS:-20480}
 
 services:
   butler:

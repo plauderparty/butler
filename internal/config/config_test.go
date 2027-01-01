@@ -105,8 +105,8 @@ func TestDefaultsDisableAssistant(t *testing.T) {
 	if cfg.Assistant.MaxTokens != 128 {
 		t.Fatalf("assistant max tokens = %d, want 128", cfg.Assistant.MaxTokens)
 	}
-	if cfg.Assistant.ContextTokens != 16384 {
-		t.Fatalf("assistant context tokens = %d, want 16384", cfg.Assistant.ContextTokens)
+	if cfg.Assistant.ContextTokens != 20480 {
+		t.Fatalf("assistant context tokens = %d, want 20480", cfg.Assistant.ContextTokens)
 	}
 }
 

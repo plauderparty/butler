@@ -80,7 +80,7 @@ func (r *Router) ChatView(ctx context.Context, msg ChatMessage) ChatView {
 		if msg.Feature != "" && manifest.Key != msg.Feature {
 			continue
 		}
-		if !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
+		if !r.chatFeatureAllowed(ctx, manifest, msg.RoomID, msg.IsDM) {
 			continue
 		}
 		for _, spec := range r.registry.Commands(manifest.Key) {
@@ -129,7 +129,7 @@ func (r *Router) chatContext(ctx context.Context, msg ChatMessage) ChatContext {
 		if msg.Feature != "" && manifest.Key != msg.Feature {
 			continue
 		}
-		if !manifest.Chat || !r.chatFeatureAllowed(manifest, msg.RoomID, msg.IsDM) {
+		if !manifest.Chat || !r.chatFeatureAllowed(ctx, manifest, msg.RoomID, msg.IsDM) {
 			continue
 		}
 		provider, ok := r.registry.ChatContext(manifest.Key)
@@ -214,19 +214,35 @@ func (r *Router) resolveModelSpec(ctx context.Context, o origin, manifest framew
 	return spec, true
 }
 
-func (r *Router) chatFeatureAllowed(manifest framework.Manifest, roomID id.RoomID, isDM bool) bool {
+func (r *Router) chatFeatureAllowed(ctx context.Context, manifest framework.Manifest, roomID id.RoomID, isDM bool) bool {
 	if !manifest.Chat {
 		return false
 	}
 	if isDM {
 		return true
 	}
+	if !r.featureEnabledForRoom(ctx, manifest, roomID) {
+		return false
+	}
 	ok, _ := r.channelPolicy(manifest, roomID, nil, true)
 	return ok
 }
 
+// featureEnabledForRoom is the single group-surface activation check for
+// opt-in features. Direct chats remain available for owner configuration.
+func (r *Router) featureEnabledForRoom(ctx context.Context, manifest framework.Manifest, roomID id.RoomID) bool {
+	if !manifest.RequiresEnable {
+		return true
+	}
+	if r.registry == nil || r.registry.Store() == nil {
+		return false
+	}
+	enabled, err := framework.FeatureEnabledForRoom(ctx, r.bot, r.spaces, r.registry.Store(), manifest.Key, roomID)
+	return err == nil && enabled
+}
+
 func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Manifest, roomID id.RoomID, actor id.UserID, isDM bool) bool {
-	if !manifest.Chat || !r.chatFeatureAllowed(manifest, roomID, isDM) {
+	if !manifest.Chat || !r.chatFeatureAllowed(ctx, manifest, roomID, isDM) {
 		return false
 	}
 	o := origin{Actor: actor, RoomID: roomID, IsDM: isDM}
@@ -253,7 +269,7 @@ func (r *Router) featureChatAvailable(ctx context.Context, manifest framework.Ma
 // assistant can actually submit it; target choice remains framework-owned.
 func (r *Router) chatPlan(ctx context.Context, o origin, manifest framework.Manifest, spec framework.CommandSpec, args framework.Arguments) (targetPlan, bool) {
 	if !o.valid() || spec.HiddenFromChat || (spec.DirectOnly && !o.IsDM) ||
-		!r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
+		!r.chatFeatureAllowed(ctx, manifest, o.RoomID, o.IsDM) {
 		return targetPlan{}, false
 	}
 	if o.IsDM {

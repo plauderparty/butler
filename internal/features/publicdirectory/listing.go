@@ -45,13 +45,17 @@ func (s *listingSettings) get(kind framework.Kind, roomID id.RoomID) (framework.
 	return st, ok
 }
 
-// listed applies the tri-state rule: public entries list automatically,
-// explicit list opts in non-public entries, and explicit unlist hides anything.
+// listed applies the owner-opt-in rule. Top-level Spaces and standalone rooms
+// must be listed explicitly; inside a listed community, absent room settings
+// still follow public visibility unless an explicit unlist overrides it.
 // Room opt-ins are scoped optionally to one top-level community via
 // config.space_id; an empty scope marks a standalone listed room.
-func (s *listingSettings) listed(kind framework.Kind, roomID, rootID id.RoomID, public bool) (bool, error) {
+func (s *listingSettings) listed(kind framework.Kind, roomID, rootID id.RoomID, public, topLevel bool) (bool, error) {
 	st, explicit := s.get(kind, roomID)
 	if !explicit {
+		if topLevel {
+			return false, nil
+		}
 		return public, nil
 	}
 	if !st.Enabled {

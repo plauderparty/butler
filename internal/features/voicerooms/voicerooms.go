@@ -87,11 +87,12 @@ func New(maxInvites int) *Feature {
 
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
-		Key:         Key,
-		Name:        "Temporary voice rooms",
-		Description: "Let Space members request temporary voice rooms owned by them, with optional bot-managed invitations, destination Space placement and automatic cleanup after calls end.",
-		Role:        framework.Owner,
-		Chat:        true,
+		Key:            Key,
+		Name:           "Temporary voice rooms",
+		Description:    "Let Space members request temporary voice rooms owned by them, with optional bot-managed invitations, destination Space placement and automatic cleanup after calls end.",
+		Role:           framework.Owner,
+		Chat:           true,
+		RequiresEnable: true,
 	}
 }
 

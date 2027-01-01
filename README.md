@@ -24,13 +24,13 @@ Butler is a helpful bot for Matrix communities. It takes care of the everyday ch
 - **Brings members to the right rooms.** Butler can add the members of a Space and its sub-Spaces to the matching channels, all at once or one person at a time. It respects people who left or were banned, only adds people from your own server, and tells you what it did.
 - **Makes room for a quick call.** Members can ask Butler for a temporary voice room. Butler asks whether it should be public or private, treats named invitees as a private room, and makes the room public when no choice is given. Members can invite others and move the room to another part of the community. Butler tidies it away when the call is over or when the owner closes it.
 - **Cleans up broken links.** Deleted or replaced rooms can leave dead entries inside a Space. Butler scans for them, shows what it found and removes only the broken links you confirm.
-- **Opens a window to the public.** An optional website shows your public communities, their channels and public standalone rooms. Visitors can see descriptions, avatars, member counts and who is currently in a voice call. Private places stay hidden unless an owner chooses to list them, and hiding a community also hides its sub-Spaces and channels.
+- **Opens a window to the public.** An optional website shows listed public communities, their channels and listed standalone rooms. Visitors can see descriptions, avatars, member counts and who is currently in a voice call. Nothing is listed until an owner chooses to list it in a direct chat with Butler, and hiding a community also hides its sub-Spaces and channels.
 - **Lets you ask in plain language.** The optional assistant understands everyday requests. It only offers things the person is allowed to do and asks before changing anything. Normal commands keep working when the assistant is unavailable.
 - **Keeps control with the owners.** Owners choose which features are on for a Space and can limit what is available in individual channels. Butler follows your community's rules, never grants extra rights and starts with all optional features switched off.
 
 ## Using Butler
 
-Invite Butler to the Space or channel where you want it to help, then say `!butler help` in a channel or in a private chat. Most features stay off until an owner turns them on. The public website and the assistant are optional extras that the person running the server can enable.
+Invite Butler to the Space or channel where you want it to help, then say `!butler help` in a channel or in a private chat. All optional features stay off for a newly joined Space or standalone room—including reminders and public directory listings—until an owner enables them in a direct chat with Butler. The public website and the assistant are optional extras that the person running the server can enable.
 
 ---
 

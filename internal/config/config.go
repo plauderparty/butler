@@ -172,7 +172,7 @@ func Defaults() *Config {
 			BaseURL:       "http://ai:8080",
 			Timeout:       60 * time.Second,
 			MaxTokens:     128,
-			ContextTokens: 16384,
+			ContextTokens: 20480,
 		},
 	}
 }

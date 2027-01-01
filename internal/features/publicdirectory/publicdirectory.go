@@ -109,26 +109,35 @@ func (f *Feature) requireEnabled() error {
 	return nil
 }
 
+func (f *Feature) currentlyListed(target framework.Target) (bool, error) {
+	settings, err := loadListingSettings(f.host)
+	if err != nil {
+		return false, err
+	}
+	st, explicit := settings.get(target.Kind, target.ID)
+	if explicit {
+		return st.Enabled, nil
+	}
+	if len(f.host.Spaces().Parents(target.ID)) == 0 {
+		return false, nil
+	}
+	return newJoinRuleCache(f.host.Rooms()).isPublicRoom(target.ID), nil
+}
+
 func (f *Feature) listApplicable(_ context.Context, c *framework.CommandContext) bool {
 	if c == nil || !f.host.DirectoryEnabled() {
 		return false
 	}
-	st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID)
-	if err != nil {
-		return false
-	}
-	return !ok || !st.Enabled
+	listed, err := f.currentlyListed(c.Target)
+	return err == nil && !listed
 }
 
 func (f *Feature) unlistApplicable(_ context.Context, c *framework.CommandContext) bool {
 	if c == nil || !f.host.DirectoryEnabled() {
 		return false
 	}
-	st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID)
-	if err != nil {
-		return false
-	}
-	return !ok || st.Enabled
+	listed, err := f.currentlyListed(c.Target)
+	return err == nil && listed
 }
 
 func (f *Feature) preflightList(ctx context.Context, c *framework.CommandContext) error {
@@ -203,8 +212,12 @@ func (f *Feature) cmdUnlist(_ context.Context, c *framework.CommandContext) (fra
 	if err := f.requireEnabled(); err != nil {
 		return framework.Response{}, err
 	}
-	if st, ok, err := f.host.Setting(c.Target.Kind, c.Target.ID); err == nil && ok && !st.Enabled {
-		return framework.Response{Text: fmt.Sprintf("%s is already hidden from the public directory.", f.host.TargetLabel(c.Target))}, nil
+	listed, err := f.currentlyListed(c.Target)
+	if err != nil {
+		return framework.Response{}, err
+	}
+	if !listed {
+		return framework.Response{Text: fmt.Sprintf("%s is not listed in the public directory.", f.host.TargetLabel(c.Target))}, nil
 	}
 	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, false, nil, c.Actor); err != nil {
 		return framework.Response{}, err
@@ -218,16 +231,13 @@ func (f *Feature) cmdStatus(_ context.Context, c *framework.CommandContext) (fra
 	if err != nil {
 		return framework.Response{}, err
 	}
-	public := newJoinRuleCache(f.host.Rooms()).isPublicRoom(c.Target.ID)
 	st, explicit := settings.get(c.Target.Kind, c.Target.ID)
-	state := "not listed"
+	state := "not listed (owner opt-in required)"
 	switch {
 	case explicit && !st.Enabled:
 		state = "explicitly unlisted"
 	case explicit && st.Enabled:
 		state = "explicitly listed"
-	case public:
-		state = "listed automatically (public)"
 	}
 	kind := "Room"
 	position := ""
@@ -258,7 +268,7 @@ func (f *Feature) listedCommunityFor(roomID id.RoomID) (id.RoomID, bool, error) 
 		if !ok || !info.IsSpace() || !f.host.Rooms().Fresh(root) {
 			continue
 		}
-		listed, err := settings.listed(framework.KindSpace, root, root, rules.isPublicRoom(root))
+		listed, err := settings.listed(framework.KindSpace, root, root, rules.isPublicRoom(root), true)
 		if err != nil {
 			return "", false, err
 		}
@@ -330,7 +340,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 			continue
 		}
 		public := build.rules.isPublic(roomID, framework.JoinRuleStateFromRoomInfo(info))
-		listed, err := build.settings.listed(framework.KindSpace, roomID, roomID, public)
+		listed, err := build.settings.listed(framework.KindSpace, roomID, roomID, public, true)
 		if err != nil {
 			return nil, err
 		}
@@ -361,7 +371,7 @@ func (f *Feature) Build(ctx context.Context) (*publicsite.Snapshot, error) {
 			continue
 		}
 		public := build.rules.isPublic(roomID, framework.JoinRuleStateFromRoomInfo(info))
-		listed, err := build.settings.listed(framework.KindRoom, roomID, "", public)
+		listed, err := build.settings.listed(framework.KindRoom, roomID, "", public, true)
 		if err != nil {
 			return nil, err
 		}
@@ -447,7 +457,7 @@ func (d *directoryBuild) addChild(parentID id.RoomID, parent *publicsite.Entry, 
 	if info.IsSpace() {
 		kind = framework.KindSpace
 	}
-	listed, err := d.settings.listed(kind, info.RoomID, d.rootID, public)
+	listed, err := d.settings.listed(kind, info.RoomID, d.rootID, public, false)
 	if err != nil {
 		return nil, err
 	}

@@ -546,7 +546,7 @@ func TestMetadataRefreshUpdatesRulesAndStaleRoomsStayHidden(t *testing.T) {
 
 }
 
-func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {
+func TestPublicTopLevelCommunitiesRequireOwnerListingAndUnlistOverrides(t *testing.T) {
 	fx := newFixture(t, true)
 	publicSpace := id.RoomID("!publicspace:test")
 	privateSpace := id.RoomID("!privatespace:test")
@@ -562,8 +562,8 @@ func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {
 		return false
 	}
 	snap := buildSnapshot(t, fx.f)
-	if !contains(snap, publicSpace) {
-		t.Fatal("public top-level Space was not listed automatically")
+	if contains(snap, publicSpace) {
+		t.Fatal("new public top-level Space was listed without owner opt-in")
 	}
 	if contains(snap, privateSpace) {
 		t.Fatal("private top-level Space was listed without an owner decision")
@@ -571,7 +571,15 @@ func TestPublicTopLevelCommunitiesAreAutomaticAndUnlistOverrides(t *testing.T) {
 	if !contains(snap, fx.root) {
 		t.Fatal("explicitly listed private top-level Space is missing")
 	}
-
+	if _, err := fx.f.cmdList(context.Background(), &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: spaces.KindSpace, ID: publicSpace},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(buildSnapshot(t, fx.f), publicSpace) {
+		t.Fatal("explicit list did not publish a top-level Space")
+	}
 	if err := fx.f.host.SetEnabled(spaces.KindSpace, publicSpace, false, nil, fx.owner); err != nil {
 		t.Fatal(err)
 	}
@@ -1000,7 +1008,7 @@ func TestChannelListingFindsCommunityThroughOneSidedParent(t *testing.T) {
 	}
 }
 
-func TestStandalonePublicRoomsAreListedIndependently(t *testing.T) {
+func TestStandaloneRoomsRequireExplicitOwnerListing(t *testing.T) {
 	fx := newFixture(t, true)
 	standalone := id.RoomID("!lobby:test")
 	private := id.RoomID("!private-room:test")
@@ -1010,11 +1018,8 @@ func TestStandalonePublicRoomsAreListedIndependently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Rooms) != 1 || snap.Rooms[0].RoomID != standalone || !snap.Rooms[0].Public {
-		t.Fatalf("standalone public rooms = %+v", snap.Rooms)
-	}
-	if err := fx.f.host.SetEnabled(feature.KindSpace, fx.root, true, nil, fx.owner); err != nil {
-		t.Fatal(err)
+	if len(snap.Rooms) != 0 {
+		t.Fatalf("new standalone rooms were listed without owner opt-in: %+v", snap.Rooms)
 	}
 	// Explicitly list the standalone private room; its config has no community.
 	resp, err := fx.f.cmdList(context.Background(), &feature.CommandContext{
@@ -1024,18 +1029,28 @@ func TestStandalonePublicRoomsAreListedIndependently(t *testing.T) {
 	if err != nil || !strings.Contains(resp.Text, "standalone") {
 		t.Fatalf("standalone list failed: resp=%q err=%v", resp.Text, err)
 	}
+	resp, err = fx.f.cmdList(context.Background(), &feature.CommandContext{
+		Feature: Key, Actor: fx.owner, Role: access.Owner,
+		Target: feature.Target{Kind: feature.KindRoom, ID: standalone},
+	})
+	if err != nil || !strings.Contains(resp.Text, "standalone") {
+		t.Fatalf("standalone public list failed: resp=%q err=%v", resp.Text, err)
+	}
 	snap, err = fx.f.Build(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	foundPrivate, foundPublic := false, false
 	for _, room := range snap.Rooms {
-		if room.RoomID == private {
-			found = true
+		switch room.RoomID {
+		case private:
+			foundPrivate = true
+		case standalone:
+			foundPublic = true
 		}
 	}
-	if !found {
-		t.Fatalf("explicit standalone room missing: %+v", snap.Rooms)
+	if !foundPrivate || !foundPublic {
+		t.Fatalf("explicit standalone rooms missing: private=%t public=%t rooms=%+v", foundPrivate, foundPublic, snap.Rooms)
 	}
 	// Public standalone rooms can be unlisted as well.
 	if err := fx.f.host.SetEnabled(feature.KindRoom, standalone, false, nil, fx.owner); err != nil {

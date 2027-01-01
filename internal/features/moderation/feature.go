@@ -64,11 +64,12 @@ func New() *Feature {
 
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
-		Key:         Key,
-		Name:        "Moderation",
-		Description: "Kick and ban users from a Space and its rooms, or from a standalone room, with optional message cleanup.",
-		Role:        framework.Moderator,
-		Chat:        false,
+		Key:            Key,
+		Name:           "Moderation",
+		Description:    "Kick and ban users from a Space and its rooms, or from a standalone room, with optional message cleanup.",
+		Role:           framework.Moderator,
+		Chat:           false,
+		RequiresEnable: true,
 	}
 }
 
@@ -82,7 +83,22 @@ func (f *Feature) Register(host *framework.Host) error {
 	if err := host.CommandGroup(framework.CommandGroupSpec{Path: []string{"moderation"}, Summary: "Moderate a Space or a standalone room", Order: 55}); err != nil {
 		return err
 	}
+	owner := &framework.AccessRule{Role: framework.Owner}
 	specs := []framework.CommandSpec{
+		{
+			Group: []string{"moderation"}, Order: 5, Name: "enable",
+			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
+			Access: owner, Applicable: f.host.EnabledTargetApplicability(false), Effect: framework.EffectChange,
+			Summary: "Enable automatic adoption of native Matrix moderation events for a Space or standalone room",
+			Handler: f.cmdEnable,
+		},
+		{
+			Group: []string{"moderation"}, Order: 6, Name: "disable",
+			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
+			Access: owner, Applicable: f.host.EnabledTargetApplicability(true), Effect: framework.EffectChange,
+			Summary: "Disable automatic adoption of native Matrix moderation events for a Space or standalone room",
+			Handler: f.cmdDisable,
+		},
 		{
 			Group: []string{"moderation"}, Order: 10, Name: "ban",
 			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
@@ -167,6 +183,20 @@ func (f *Feature) Register(host *framework.Host) error {
 	host.RegisterFollowUp(f.onFollowUp)
 	host.OnStart(f.run)
 	return nil
+}
+
+func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, true, nil, c.Actor); err != nil {
+		return framework.Response{}, err
+	}
+	return framework.Response{Text: fmt.Sprintf("Moderation enabled for %s. Butler will adopt native bans, kicks and unbans in scope.", f.host.TargetLabel(c.Target))}, nil
+}
+
+func (f *Feature) cmdDisable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, false, nil, c.Actor); err != nil {
+		return framework.Response{}, err
+	}
+	return framework.Response{Text: fmt.Sprintf("Moderation disabled for %s. Native moderation events will no longer be adopted; explicit moderation commands still work.", f.host.TargetLabel(c.Target))}, nil
 }
 
 func (f *Feature) Wake() {
@@ -608,12 +638,15 @@ func (f *Feature) policyScopeState(policy framework.ModerationPolicy) (exists, k
 	return true, true
 }
 
-func (f *Feature) onMember(_ context.Context, evt framework.Event) error {
+func (f *Feature) onMember(ctx context.Context, evt framework.Event) error {
 	if !f.host.Ready() || evt.Replayed || evt.Type != event.StateMember || evt.Member == "" || evt.Actor == f.host.UserID() {
 		return nil
 	}
 	target := evt.Member
 	if f.host.IsProtectedUser(target) || f.host.Rooms().Protected(evt.RoomID) {
+		return nil
+	}
+	if enabled, err := f.host.EnabledForRoom(ctx, evt.RoomID); err != nil || !enabled {
 		return nil
 	}
 	switch {

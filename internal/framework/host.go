@@ -223,6 +223,13 @@ func (h *Host) SetEnabled(targetType Kind, targetID id.RoomID, enabled bool, cfg
 	return h.store.Set(h.key, targetType, targetID, enabled, cfg, actor)
 }
 
+// EnabledForRoom applies the shared room activation rule: an explicit setting
+// on the room itself wins, otherwise a governing verified Space may enable the
+// feature. Missing settings mean disabled.
+func (h *Host) EnabledForRoom(ctx context.Context, roomID id.RoomID) (bool, error) {
+	return FeatureEnabledForRoom(ctx, h.bot, h.spacesSvc, h.store, h.key, roomID)
+}
+
 // Enabled reports whether this feature is enabled for one target.
 func (h *Host) Enabled(targetType Kind, targetID id.RoomID) (bool, error) {
 	if h.bot.IsProtectedRoom(targetID) {
@@ -244,6 +251,18 @@ func (h *Host) EnabledSpaceApplicability(enabled bool) CommandApplicability {
 			return false
 		}
 		current, err := h.Enabled(KindSpace, c.Target.ID)
+		return err == nil && current == enabled
+	}
+}
+
+// EnabledTargetApplicability is the Space-or-standalone-room variant of the
+// standard enable/disable discovery rule.
+func (h *Host) EnabledTargetApplicability(enabled bool) CommandApplicability {
+	return func(_ context.Context, c *CommandContext) bool {
+		if c == nil || (c.Target.Kind != KindSpace && c.Target.Kind != KindRoom) {
+			return false
+		}
+		current, err := h.Enabled(c.Target.Kind, c.Target.ID)
 		return err == nil && current == enabled
 	}
 }

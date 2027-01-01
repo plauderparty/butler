@@ -9,6 +9,7 @@ Audience: coding agents adding or changing compiled features. This file is not r
 - MUST use `Host.CommandGroup` only for display summary/order. Groups own nothing and inherit no access, surface, chat or policy.
 - MAY share a group prefix with another feature. MUST keep the owning feature's manifest, access, policy, model metadata and handler.
 - MUST give sibling commands explicit useful `Order` when the semantic sequence is not alphabetical.
+- MUST declare `Manifest.RequiresEnable` for room-facing features that must default off per target, plus an owner-only direct-chat enable/disable or setup flow. Missing settings mean disabled; direct-chat configuration and explicit owner commands remain available.
 - MUST NOT encode an action choice as a parameter enum when actions differ in effect, permission, confirmation, applicability or parameters. Register separate leaves.
 
 ## Surface

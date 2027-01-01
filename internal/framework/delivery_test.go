@@ -46,7 +46,7 @@ func TestDeliveryGuardUsesCurrentMembershipAndPolicy(t *testing.T) {
 		map[id.UserID]int{alice: 100, botID: 100})
 	hs.SetMemberState(room, botID, event.MembershipJoin)
 	hs.SetMemberState(room, alice, event.MembershipJoin)
-	guard := newDeliveryGuard(fx.Bot, st, reg)
+	guard := newDeliveryGuard(fx.Bot, sp, st, reg)
 
 	check := func() (bool, string, error) {
 		return guard.CheckDelivery(context.Background(), room, alice, "probe")
@@ -75,5 +75,49 @@ func TestDeliveryGuardUsesCurrentMembershipAndPolicy(t *testing.T) {
 	hs.SetMemberState(room, botID, event.MembershipLeave)
 	if skip, _, err := check(); err != nil || !skip {
 		t.Fatalf("removed bot skipped=%v err=%v", skip, err)
+	}
+}
+
+type deliveryOptInFeature struct{}
+
+func (deliveryOptInFeature) Manifest() Manifest {
+	return Manifest{Key: "opt-in-delivery", Name: "Opt-in delivery", Role: Member, RequiresEnable: true}
+}
+
+func (deliveryOptInFeature) Register(*Host) error { return nil }
+
+func TestDeliveryGuardSkipsOptInFeatureUntilEnabled(t *testing.T) {
+	fx := testsupport.NewBot(t)
+	hs := testsupport.NewFakeHomeserver(t)
+	testsupport.AttachFakeClient(t, fx.Bot, hs.Server.URL)
+	log := zerolog.Nop()
+	sp := spaces.New(fx.Bot, log)
+	st := NewStore(fx.App)
+	reg := NewRegistry()
+	if err := reg.Add(deliveryOptInFeature{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.RegisterAll(fx.Bot, sp, forcedjoin.New(fx.Bot), events.New(log, 8), st); err != nil {
+		t.Fatal(err)
+	}
+	room := id.RoomID("!room:test")
+	alice := id.UserID("@alice:test")
+	botID := fx.Bot.UserID()
+	testsupport.Room(t, fx.Bot, room, "Room", "room", event.JoinRuleInvite, alice,
+		map[id.UserID]int{alice: 100, botID: 100})
+	hs.SetMemberState(room, botID, event.MembershipJoin)
+	hs.SetMemberState(room, alice, event.MembershipJoin)
+	guard := newDeliveryGuard(fx.Bot, sp, st, reg)
+	check := func() (bool, string, error) {
+		return guard.CheckDelivery(context.Background(), room, alice, "opt-in-delivery")
+	}
+	if skip, reason, err := check(); err != nil || !skip || reason != "feature is not enabled here" {
+		t.Fatalf("disabled opt-in delivery skip=%v reason=%q err=%v", skip, reason, err)
+	}
+	if err := st.Set("opt-in-delivery", KindRoom, room, true, nil, alice); err != nil {
+		t.Fatal(err)
+	}
+	if skip, reason, err := check(); err != nil || skip {
+		t.Fatalf("enabled opt-in delivery skip=%v reason=%q err=%v", skip, reason, err)
 	}
 }

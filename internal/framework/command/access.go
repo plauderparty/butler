@@ -119,9 +119,12 @@ func (r *Router) authorizationError(ctx context.Context, o origin, manifest fram
 		}
 	}
 	if surface.chat() {
-		if spec.HiddenFromChat || !r.chatFeatureAllowed(manifest, o.RoomID, o.IsDM) {
+		if spec.HiddenFromChat || !r.chatFeatureAllowed(ctx, manifest, o.RoomID, o.IsDM) {
 			return access.Member, "That command is not available to chat."
 		}
+	}
+	if !o.IsDM && manifest.RequiresEnable && !r.featureEnabledForRoom(ctx, manifest, o.RoomID) {
+		return access.Member, "This feature is not enabled here. A Space owner can enable it in a direct chat with Butler."
 	}
 	if !r.targetAllowed(spec, target.Kind) {
 		need := "a Space"

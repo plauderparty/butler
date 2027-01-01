@@ -11,6 +11,7 @@ import (
 
 	"github.com/plauderparty/butler/internal/framework/store"
 	"github.com/plauderparty/butler/internal/matrix"
+	"github.com/plauderparty/butler/internal/spaces"
 )
 
 // deliveryGuard rechecks current Matrix state and the owner-configured channel
@@ -18,12 +19,13 @@ import (
 // state may nominate work, but it never authorizes delivery.
 type deliveryGuard struct {
 	bot      *matrix.Bot
+	spaces   *spaces.Service
 	store    *store.Store
 	registry *Registry
 }
 
-func newDeliveryGuard(bot *matrix.Bot, st *store.Store, registry *Registry) *deliveryGuard {
-	return &deliveryGuard{bot: bot, store: st, registry: registry}
+func newDeliveryGuard(bot *matrix.Bot, sp *spaces.Service, st *store.Store, registry *Registry) *deliveryGuard {
+	return &deliveryGuard{bot: bot, spaces: sp, store: st, registry: registry}
 }
 
 func (g *deliveryGuard) CheckDelivery(
@@ -35,6 +37,15 @@ func (g *deliveryGuard) CheckDelivery(
 	manifest, ok := g.registry.Manifest(feature)
 	if !ok {
 		return true, "feature no longer exists", nil
+	}
+	if manifest.RequiresEnable {
+		enabled, err := FeatureEnabledForRoom(ctx, g.bot, g.spaces, g.store, manifest.Key, roomID)
+		if err != nil {
+			return false, "", err
+		}
+		if !enabled {
+			return true, "feature is not enabled here", nil
+		}
 	}
 	allowed, reason, err := g.policyAllows(ctx, manifest, roomID)
 	if err != nil {

@@ -69,6 +69,12 @@ func newFixture(t *testing.T) *fixture {
 	testsupport.Room(t, fx.Bot, ff.other, "Other", "room", event.JoinRuleInvite, ff.owner, users)
 	testsupport.Child(t, fx.Bot, ff.space, ff.room1, true)
 	testsupport.Child(t, fx.Bot, ff.space, ff.room2, true)
+	if err := f.host.SetEnabled(framework.KindSpace, ff.space, true, nil, ff.owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.host.SetEnabled(framework.KindRoom, ff.other, true, nil, ff.owner); err != nil {
+		t.Fatal(err)
+	}
 	return ff
 }
 
@@ -391,5 +397,46 @@ func TestAssistantNeverSeesStatus(t *testing.T) {
 	}
 	if got := names(); got["reminder/set"] || got["reminder/status"] || got["reminder/cancel"] {
 		t.Fatalf("assistant actions during cooldown = %+v", got)
+	}
+}
+
+func TestRemindersRequireExplicitEnablePerTarget(t *testing.T) {
+	ff := newFixture(t)
+	ctx := context.Background()
+	if err := ff.f.host.SetEnabled(framework.KindSpace, ff.space, false, nil, ff.owner); err != nil {
+		t.Fatal(err)
+	}
+	target := framework.Target{Kind: framework.KindRoom, ID: ff.room1}
+	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target, map[string]string{"duration": "10m"})); err == nil ||
+		!strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("disabled room accepted reminder: %v", err)
+	}
+	router := commandpkg.New(ff.bot, ff.sp, ff.reg, zerolog.Nop())
+	view := router.ChatView(ctx, commandpkg.ChatMessage{RoomID: ff.room1, Actor: ff.alice, IsDM: false})
+	for _, item := range view.Commands {
+		if item.Feature == Key {
+			t.Fatalf("disabled reminder feature was offered to chat: %+v", item)
+		}
+	}
+	// A newly joined standalone room is disabled until its owner enables it.
+	standalone := id.RoomID("!new-standalone:test")
+	testsupport.Room(t, ff.bot, standalone, "New", "room", event.JoinRuleInvite, ff.owner,
+		map[id.UserID]int{ff.owner: 100, ff.alice: 0})
+	if _, err := ff.f.cmdSet(ctx, command(ff.alice, standalone, framework.Target{Kind: framework.KindRoom, ID: standalone}, map[string]string{"duration": "10m"})); err == nil ||
+		!strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("new standalone room accepted reminder: %v", err)
+	}
+	if _, err := ff.f.cmdEnable(ctx, command(ff.owner, ff.room1, framework.Target{Kind: framework.KindSpace, ID: ff.space}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ff.f.cmdSet(ctx, command(ff.alice, ff.room1, target, map[string]string{"duration": "10m"})); err != nil {
+		t.Fatalf("enabled Space rejected reminder: %v", err)
+	}
+	if _, err := ff.f.cmdDisable(ctx, command(ff.owner, ff.room1, framework.Target{Kind: framework.KindSpace, ID: ff.space}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ff.f.cmdStatus(ctx, command(ff.alice, ff.room1, target, nil)); err == nil ||
+		!strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("disabled Space allowed status: %v", err)
 	}
 }

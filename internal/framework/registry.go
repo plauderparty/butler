@@ -172,7 +172,7 @@ func (r *Registry) RegisterAll(bot *matrix.Bot, sp *spaces.Service, fj *forcedjo
 	r.store = st
 	r.mu.Unlock()
 	if bot != nil {
-		bot.SetDeliveryGuard(newDeliveryGuard(bot, st, r))
+		bot.SetDeliveryGuard(newDeliveryGuard(bot, sp, st, r))
 	}
 	return nil
 }

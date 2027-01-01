@@ -48,11 +48,12 @@ func New() *Feature {
 
 func (f *Feature) Manifest() framework.Manifest {
 	return framework.Manifest{
-		Key:         Key,
-		Name:        "Reminders",
-		Description: "Set one personal reminder and get notified in the same conversation when it finishes.",
-		Role:        framework.Member,
-		Chat:        true,
+		Key:            Key,
+		Name:           "Reminders",
+		Description:    "Set one personal reminder and get notified in the same conversation when it finishes.",
+		Role:           framework.Member,
+		Chat:           true,
+		RequiresEnable: true,
 	}
 }
 

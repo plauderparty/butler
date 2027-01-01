@@ -16,7 +16,28 @@ import (
 
 func (f *Feature) commands() []framework.CommandSpec {
 	admin := &framework.AccessRule{Role: framework.Admin}
+	owner := &framework.AccessRule{Role: framework.Owner}
 	return []framework.CommandSpec{
+		{
+			Group: []string{"reminder"}, Order: 5, Name: "enable", Summary: "Enable reminders for a Space or standalone room",
+			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
+			Access: owner, Applicable: f.host.EnabledTargetApplicability(false), Effect: framework.EffectChange,
+			Model: &framework.ModelHint{
+				Name: "reminder_enable", Description: "Enable user reminders for a Space or standalone room; disabled by default on newly joined targets.",
+				Examples: []string{"enable reminders in this Space", "allow reminders in this room"},
+			},
+			Handler: f.cmdEnable,
+		},
+		{
+			Group: []string{"reminder"}, Order: 6, Name: "disable", Summary: "Disable reminders for a Space or standalone room",
+			DirectOnly: true, Targets: []framework.Kind{framework.KindSpace, framework.KindRoom},
+			Access: owner, Applicable: f.host.EnabledTargetApplicability(true), Effect: framework.EffectChange,
+			Model: &framework.ModelHint{
+				Name: "reminder_disable", Description: "Disable user reminders for a Space or standalone room; pending reminders are not delivered.",
+				Examples: []string{"disable reminders in this Space"},
+			},
+			Handler: f.cmdDisable,
+		},
 		{
 			Group: []string{"reminder"}, Order: 10, Name: "set", Summary: "Set your reminder for 1 minute to 24 hours from now",
 			ContextOnly: true, Effect: framework.EffectChange, Default: true,
@@ -125,6 +146,38 @@ func remainingCeil(d time.Duration) time.Duration {
 	return rounded
 }
 
+func (f *Feature) cmdEnable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, true, nil, c.Actor); err != nil {
+		return framework.Response{}, err
+	}
+	return framework.Response{Text: fmt.Sprintf("Reminders enabled for %s.", f.host.TargetLabel(c.Target))}, nil
+}
+
+func (f *Feature) cmdDisable(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.host.SetEnabled(c.Target.Kind, c.Target.ID, false, nil, c.Actor); err != nil {
+		return framework.Response{}, err
+	}
+	return framework.Response{Text: fmt.Sprintf("Reminders disabled for %s. Pending reminders will not be delivered.", f.host.TargetLabel(c.Target))}, nil
+}
+
+func (f *Feature) requireRoomEnabled(ctx context.Context, c *framework.CommandContext) error {
+	roomID := c.SourceRoom
+	if roomID == "" {
+		roomID = c.Target.ID
+	}
+	if info, ok := f.host.Rooms().Info(roomID); ok && info.IsDM() {
+		return nil
+	}
+	enabled, err := f.host.EnabledForRoom(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return errors.New("reminders are not enabled in this conversation; a Space owner can enable them in a direct chat with Butler")
+	}
+	return nil
+}
+
 func (f *Feature) setApplicable(ctx context.Context, c *framework.CommandContext) bool {
 	if _, exists, err := f.ownReminder(ctx, c.Actor); err != nil || exists {
 		return false
@@ -138,6 +191,9 @@ func (f *Feature) preflightSet(ctx context.Context, c *framework.CommandContext)
 }
 
 func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.requireRoomEnabled(ctx, c); err != nil {
+		return framework.Response{}, err
+	}
 	now := f.now().UTC()
 	_, due, err := f.configure(ctx, c.Actor, c.Arguments.String("duration"), now)
 	if err != nil {
@@ -178,6 +234,9 @@ func (f *Feature) cmdSet(ctx context.Context, c *framework.CommandContext) (fram
 }
 
 func (f *Feature) cmdStatus(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.requireRoomEnabled(ctx, c); err != nil {
+		return framework.Response{}, err
+	}
 	now := f.now().UTC()
 	reminder, exists, err := f.ownReminder(ctx, c.Actor)
 	if err != nil {
@@ -210,6 +269,9 @@ func (f *Feature) preflightCancel(ctx context.Context, c *framework.CommandConte
 }
 
 func (f *Feature) cmdCancel(ctx context.Context, c *framework.CommandContext) (framework.Response, error) {
+	if err := f.requireRoomEnabled(ctx, c); err != nil {
+		return framework.Response{}, err
+	}
 	current, exists, err := f.ownReminder(ctx, c.Actor)
 	if err != nil {
 		return framework.Response{}, err
